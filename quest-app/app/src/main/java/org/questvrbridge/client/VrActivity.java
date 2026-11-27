@@ -70,6 +70,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native String nativeStats();
     static native String nativeWidgetStats();
     static native void nativeSetMenuAtDock(boolean on);
+    static native void nativeSetClosable(int id, boolean on);
     static native void nativeSetLayoutFile(String path);
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
@@ -790,6 +791,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         int dw = Math.max(400, Math.round(w * k)), dh = Math.max(300, Math.round(h * k));
         Panel p = createPanel(id, dw, dh, 1.6f * dw / 1300f, false);
         if (p == null) return;
+        nativeSetClosable(id, true);
         p.win = new WindowUi(p.pres.getContext(), new WindowUi.Host() {
             @Override public boolean inVR() { return true; }
             @Override public void close() { closeWindow(id); }
@@ -811,6 +813,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (tv != null) return tv;
         tv = createPanel(TV_ID, 1600, 1000, 2.2f, true);
         if (tv == null) return null;
+        nativeSetClosable(TV_ID, true);
         tv.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // (sin barras negras: ver MenuUi.reportDesk)
         tv.menu = new MenuUi(tv.pres.getContext(), this);
         show(tv, tv.menu.view());
@@ -838,48 +841,64 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
     private String menuTab = "";
 
+    private java.util.List<Widgets.Info> widgetList = new java.util.ArrayList<>();
+    private final Map<Integer, String> widgetTrees = new HashMap<>();   // lo último que mostró cada widget (para volver a armar el grupo)
+
     private void startWidgets() {
-        java.util.List<Widgets.Info> list = Widgets.builtIn(this);
+        widgetList = Widgets.builtIn(this);
+        Widgets.start(this, widgetList, new Widgets.Listener() {
+            @Override public void onShow(int id, String tree) {
+                widgetTrees.put(id, tree);
+                FrameLayout slot = widgetSlots.get(id);
+                Panel gp = panels.get(Widgets.GROUP_ID);
+                if (slot == null || gp == null) return;
+                fillSlot(gp.pres.getContext(), slot, id, tree);
+            }
+            @Override public void onLog(int id, String msg) { }
+        }, this::widgetData);
+    }
+
+    private void fillSlot(Context c, FrameLayout slot, int id, String tree) {
+        slot.removeAllViews();
+        if ("null".equals(tree)) { slot.setVisibility(View.GONE); return; }   // (el widget se apagó)
+        slot.addView(WidgetKit.build(c, tree, a -> Widgets.tap(id, a)));
+    }
+
+    /// El grupo de widgets (aparece al agregarlos desde el inicio; el puntito de abajo lo saca)
+    private void createWidgetGroup() {
+        if (panels.containsKey(Widgets.GROUP_ID)) return;
+        java.util.List<Widgets.Info> list = widgetList;
         final int cardW = 300, cardH = 190, gap = 14, barH = 24;
         int n = Math.max(1, list.size());
         int gw = n * cardW + (n - 1) * gap, gh = barH + 10 + cardH;
         Panel g = createPanel(Widgets.GROUP_ID, gw, gh, 0.26f * gw / cardW, false);
-        if (g != null) {
-            g.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            Context c = g.pres.getContext();
-            android.widget.LinearLayout col = new android.widget.LinearLayout(c);
-            col.setOrientation(android.widget.LinearLayout.VERTICAL);
-            String name = prefs().getString("groupName.widgets", "");   // (los grupos no tienen nombre salvo que le pongas uno)
-            android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(-2, WidgetKit.dp(c, name.isEmpty() ? 6 : 24));
-            bp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
-            bp.topMargin = WidgetKit.dp(c, name.isEmpty() ? 8 : 0);
-            col.addView(WidgetKit.groupBar(c, name), bp);
-            android.widget.LinearLayout row = new android.widget.LinearLayout(c);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            for (int k = 0; k < list.size(); k++) {
-                FrameLayout slot = new FrameLayout(c);
-                slot.addView(WidgetKit.build(c, null, null));
-                android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(WidgetKit.dp(c, cardW), WidgetKit.dp(c, cardH));
-                if (k > 0) lp.leftMargin = WidgetKit.dp(c, gap);
-                row.addView(slot, lp);
-                widgetSlots.put(list.get(k).id, slot);
-            }
-            android.widget.LinearLayout.LayoutParams rp = new android.widget.LinearLayout.LayoutParams(-1, -2);
-            rp.topMargin = WidgetKit.dp(c, 10);
-            col.addView(row, rp);
-            show(g, col);
+        if (g == null) return;
+        nativeSetClosable(Widgets.GROUP_ID, true);
+        Context c = g.pres.getContext();
+        android.widget.LinearLayout col = new android.widget.LinearLayout(c);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL);
+        String name = prefs().getString("groupName.widgets", "");   // (los grupos no tienen nombre salvo que le pongas uno)
+        android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(-2, WidgetKit.dp(c, name.isEmpty() ? 6 : 24));
+        bp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        bp.topMargin = WidgetKit.dp(c, name.isEmpty() ? 8 : 0);
+        col.addView(WidgetKit.groupBar(c, name), bp);
+        android.widget.LinearLayout row = new android.widget.LinearLayout(c);
+        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        widgetSlots.clear();
+        for (int k = 0; k < list.size(); k++) {
+            FrameLayout slot = new FrameLayout(c);
+            int wid = list.get(k).id;
+            String t = widgetTrees.get(wid);
+            if (t != null) fillSlot(c, slot, wid, t); else slot.addView(WidgetKit.build(c, null, null));
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(WidgetKit.dp(c, cardW), WidgetKit.dp(c, cardH));
+            if (k > 0) lp.leftMargin = WidgetKit.dp(c, gap);
+            row.addView(slot, lp);
+            widgetSlots.put(wid, slot);
         }
-        Widgets.start(this, list, new Widgets.Listener() {
-            @Override public void onShow(int id, String tree) {
-                FrameLayout slot = widgetSlots.get(id);
-                Panel gp = panels.get(Widgets.GROUP_ID);
-                if (slot == null || gp == null) return;
-                slot.removeAllViews();
-                if (tree.equals("null")) { slot.setVisibility(View.GONE); return; }   // (el widget se apagó)
-                slot.addView(WidgetKit.build(gp.pres.getContext(), tree, a -> Widgets.tap(id, a)));
-            }
-            @Override public void onLog(int id, String msg) { }
-        }, this::widgetData);
+        android.widget.LinearLayout.LayoutParams rp = new android.widget.LinearLayout.LayoutParams(-1, -2);
+        rp.topMargin = WidgetKit.dp(c, 10);
+        col.addView(row, rp);
+        show(g, col);
     }
 
     // ------------------------------------------------------------------ inicio y centro de control (como visionOS)
@@ -930,9 +949,17 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void setWidgetsHidden(boolean on) {
         widgetsHidden = on;
         prefs().edit().putBoolean("widgetsOn", !on).apply();
-        Panel g = panels.get(Widgets.GROUP_ID);
-        if (g != null && g.root != null) g.root.setVisibility(on ? View.INVISIBLE : View.VISIBLE);
-        nativeSetPanelNoTouch(Widgets.GROUP_ID, on);
+        if (on) { widgetSlots.clear(); closePanel(Widgets.GROUP_ID); } else createWidgetGroup();
+    }
+
+    /// Tocaste el puntito para cerrar una ventana (lo avisa la parte nativa)
+    void onCloseDot(int id) {
+        runOnUiThread(() -> {
+            if (id == TV_ID) closeTv();
+            else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
+            else if (id >= Widgets.BASE_ID && id < Widgets.BASE_ID + 0x100) closePanel(id);
+            else if (panels.containsKey(id) && panels.get(id).win != null) closeWindow(id);
+        });
     }
 
     /// Miraste hacia arriba (lo avisa la parte nativa): aparece la flechita del centro de control; al bajar la vista, se va
@@ -982,6 +1009,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         int h = id == GAMES_ID || id == BROWSER_ID ? 680 : id == NOTES_ID ? 560 : id == MAC_ID ? 620 : 520;
         Panel p = createPanel(id, w, h, 1.3f * w / 1000f, false);
         if (p == null) return;
+        nativeSetClosable(id, true);
         appKey = "";
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));

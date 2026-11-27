@@ -834,6 +834,7 @@ static void javaConnection(bool c, const std::string &name) {
 
 static jmethodID g_jInputLock = nullptr;
 static jmethodID g_jLookUp = nullptr;   // VRmin OS: miraste hacia arriba (centro de control)
+static jmethodID g_jClose = nullptr;    // VRmin OS: tocaste el puntito para cerrar una ventana
 static jmethodID g_jMacs = nullptr, g_jWatch = nullptr, g_jAuth = nullptr, g_jGameState = nullptr, g_jGameMenu = nullptr, g_jPortalDone = nullptr;
 static void javaMacs(const std::string &json) {
     JNIEnv *e = jenv();
@@ -1172,6 +1173,14 @@ Java_org_questvrbridge_client_VrActivity_nativeRecenter(JNIEnv *, jclass) { g_re
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetFrameGen(JNIEnv *, jclass, jint mode) { g_frameGenMode = std::max(0, std::min(2, (int)mode)); g_frameGenSent = false; }
 
+/// VRmin OS: el puntito de una ventana se tocó
+static void javaClose(int id) {
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jClose) return;
+    e->CallVoidMethod(g_act, g_jClose, (jint)id);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
+
 /// VRmin OS: mirar hacia arriba un momento muestra la flechita del centro de control; bajar la vista la saca
 static void lookUpCheck(const float fwd[3], float dt) {
     static bool up = false;
@@ -1253,6 +1262,8 @@ struct UiPanel {
     bool follow = false, folInit = false;   // fijada a la vista: te sigue suavemente cuando girás
     double openAt = 0, closeAt = 0;         // animaciones: cuándo apareció (y cuándo se empezó a cerrar)
     float barK = 0, grabK = 0;              // barrita: 0 quieta · 0,5 apuntada · 1 agarrada; ventana «levantada» al moverla
+    bool closable = false;                  // VRmin OS: un puntito al lado de la barrita la cierra (como en visionOS)
+    float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     float liftX = 0, liftV = 0;             // agarrada: se acerca; al soltarla vuelve con un resorte (posición y velocidad)
     float folOff[3] = {0, 0, 0};            // dónde está respecto de tu cabeza (derecha, arriba, adelante)
     float str3d = 0.009f;
@@ -1505,6 +1516,12 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLayoutFile(JNIEnv *env, jclass
     while (fscanf(f, "%d %f %f %f %f %f %f %f", &id, &q.position.x, &q.position.y, &q.position.z,
                   &q.orientation.x, &q.orientation.y, &q.orientation.z, &q.orientation.w) == 8) g_layout[id] = q;
     fclose(f);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetClosable(JNIEnv *, jclass, jint id, jboolean on) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id) p->closable = on;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -7475,14 +7492,17 @@ static void markHot(int id) {
     }
 }
 
-/// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo
+/// VRmin OS: el inicio, la flechita y el centro de control no tienen barrita (aparecen adonde mirás)
+static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x84; }
+static const float CLOSE_DOT_X = 0.135f;   // VRmin OS: el puntito para cerrar, a la izquierda de la barrita (metros desde el centro)
+/// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo, 3 el puntito para cerrar
 static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t, float &u, float &v) {
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     float ax[3], ay[3], n[3];
     rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ey, ay); rotate(p->pose.orientation, ez, n);
     float c[3] = {p->pose.position.x, p->pose.position.y, p->pose.position.z};
     // (el menú del reloj, mientras sigue al reloj, no tiene barrita: se mueve con el reloj)
-    float barY = p->id == WRIST_MENU_ID && g_wristFollow ? -1000.f : -(p->hm / 2 + 0.05f);
+    float barY = (p->id == WRIST_MENU_ID && g_wristFollow) || noBarOs(p) ? -1000.f : -(p->hm / 2 + 0.05f);
     if (p->curved && p->radius > 0.3f) {
         // Ventana curva: parte de un cilindro vertical; vos estás cerca del centro
         float R = p->radius;
@@ -7512,6 +7532,7 @@ static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t,
     float lx = dot3(q, ax), ly = dot3(q, ay);
     u = lx / p->wm + 0.5f; v = 0.5f - ly / p->hm;
     if (fabsf(lx) <= p->wm / 2 && fabsf(ly) <= p->hm / 2) return 1;
+    if (p->closable && fabsf(lx + CLOSE_DOT_X) <= 0.022f && fabsf(ly - barY) <= 0.025f) return 3;   // (antes que la barrita: están al lado)
     if (fabsf(lx) <= 0.16f && fabsf(ly - barY) <= 0.03f) return 2;
     return 0;
 }
@@ -7702,6 +7723,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (r.hidden && hp.grab < 0) { hitPanel[h] = -1; hitKind[h] = 0; r.hit = false; }   // (lo de atrás no se toca a través de esa pantalla)
         // Portal: dibujando el círculo (pellizco o gatillo fuera de las ventanas)
         if (hp.down < 0 && portalInput(h, byHand, r.o, pressed, released, hitPanel[h] >= 0 || noTouchT < 1e8f)) { hp.hover = -1; continue; }
+        // VRmin OS: el puntito cierra la ventana
+        if (pressed && hitKind[h] == 3 && hp.down < 0) { uiPulse(h, 0.2f, 10); javaClose(hitPanel[h]); continue; }
         // Agarrar la barrita para mover
         if (pressed && hitKind[h] == 2 && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
@@ -7749,6 +7772,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     for (UiPanel *p : g_ui) {
         if (p->dead || !p->ready || !p->placed || p->parent || p->hud || (p->tv && fixedScreenEnv())) continue;
         if (p->id == WRIST_MENU_ID && g_wristFollow) continue;
+        if (noBarOs(p)) continue;
         if (g_inGameNow && (!p->inGame || p->id == GAME_MENU_ID)) continue;
         if (hiddenByLoading(p) || p->id == LOADING_ID) continue;   // (la pantalla de carga no se mueve)
         Bar b;
@@ -7768,6 +7792,15 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (p->closeAt > 0) b.a *= std::max(0.f, 1.f - (float)(nowMs() - p->closeAt) / 150.f);
         if (p->openAt > 0 && nowMs() - p->openAt < 320) b.a *= (float)(nowMs() - p->openAt) / 320.f;
         bars.push_back(b);
+        if (p->closable && !grabbed) {
+            bool dhot = (hitPanel[0] == p->id && hitKind[0] == 3) || (hitPanel[1] == p->id && hitKind[1] == 3);
+            p->dotK += ((dhot ? 1.f : 0.f) - p->dotK) * std::min(1.f, barDt * 14.f);
+            Bar d = b;
+            for (int k = 0; k < 3; k++) d.c[k] = b.c[k] - b.ax[k] * CLOSE_DOT_X;
+            d.hw = d.hh = 0.0085f + 0.004f * p->dotK;   // (un cuadradito con bordes suaves: un puntito)
+            d.a = (0.4f + 0.55f * p->dotK) * (b.a > 0 ? std::min(1.f, b.a / 0.32f) : 0.f);
+            bars.push_back(d);
+        }
     }
     // La ventana que movés se acerca un poco (y al soltarla se asienta con un resorte)
     for (UiPanel *p : g_ui) {
@@ -9464,6 +9497,7 @@ void android_main(android_app *a) {
     g_jMacs = env->GetMethodID(ac, "onMacs", "(Ljava/lang/String;)V");
     g_jWatch = env->GetMethodID(ac, "onWatch", "()V");
     g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
+    g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");
     g_jPortalDone = env->GetMethodID(ac, "onPortalDone", "()V");
     g_jAuth = env->GetMethodID(ac, "authFor", "(Ljava/lang/String;)Ljava/lang/String;");
     g_jGameState = env->GetMethodID(ac, "onGameState", "(Z)V");
