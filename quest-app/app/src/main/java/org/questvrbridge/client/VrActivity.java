@@ -1393,7 +1393,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), new BrowserApp.Host() {
                 @Override public void keyboard(KeyboardUi.Target t) { localKeyboard(t); }
-                @Override public void videoShape(float a) { videoShape(BROWSER_ID, a); }
+                @Override public void videoShape(float a) { VrActivity.this.videoShape(BROWSER_ID, a); }
             }, prefs().getString("browserUrl", ""));
             browser.onMedia(this::mediaChanged);
             showCropped(p, browser.view());
