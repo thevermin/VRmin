@@ -17,6 +17,10 @@ jobs:
         env: { KS: "${{ secrets.VRMIN_KEYSTORE_B64 }}" }
         run: |
           if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/tienda.jks"; echo "VRMIN_KEYSTORE=$RUNNER_TEMP/tienda.jks" >> "$GITHUB_ENV"; echo "Firma de la tienda: sí"; else echo "Firma de la tienda: no (firma fija de prueba)"; fi
+      - name: Firma fija de prueba (así cada versión se instala encima de la anterior)
+        env: { TK: "${{ secrets.VRMIN_TEST_KEYSTORE_B64 }}" }
+        run: |
+          if [ -n "$TK" ]; then mkdir -p quest-app/keystore; echo "$TK" | base64 -d > quest-app/keystore/debug.keystore; echo "Firma fija: sí"; else echo "::warning::Sin VRMIN_TEST_KEYSTORE_B64: cada versión sale con otra firma (hay que desinstalar antes de instalar)"; fi
       - name: Compilar APK
         working-directory: quest-app
         shell: bash
