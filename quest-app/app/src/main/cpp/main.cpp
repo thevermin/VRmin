@@ -1351,7 +1351,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 8 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 9 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -6933,7 +6933,186 @@ struct TvInfo { XrPosef pose; float wm, hm; };
 
 static void renderLake(App &app, const XrView &view);
 static bool renderPano(App &app, const XrView &view);
+// ---------------------------------------------------------------- VRmin OS: Aurora (la sala propia)
+// Un lago de noche con aurora boreal: estás parado en un muelle de madera; cerca hay pinos (a 42 y 85 m: se mueven
+// distinto cuando movés la cabeza), atrás montañas con nieve y la luna. La aurora ondula, las estrellas titilan y el
+// agua (40 cm debajo del muelle) lo refleja todo con olitas. Todo se dibuja en el procesador gráfico, sin texturas.
+static GLuint g_auProg = 0;
+static GLint g_auTan = -1, g_auRot = -1, g_auEye = -1, g_auOrg = -1, g_auFwd = -1, g_auRgt = -1, g_auTime = -1;
+static void renderAurora(App &app, const XrView &view) {
+    if (!g_auProg) {
+        const char *vs = R"(#version 300 es
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    uv = (p + 1.0) * 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+        const char *fs = R"(#version 300 es
+precision highp float;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 eye, org, fwd, rgt;
+uniform float time;
+in vec2 uv;
+out vec4 o;
+float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
+float n2(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = h2(i), b = h2(i + vec2(1.0, 0.0)), c = h2(i + vec2(0.0, 1.0)), d = h2(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm2(vec2 p) { return 0.5 * n2(p) + 0.25 * n2(p * 2.03 + vec2(1.7, -0.9)); }
+float fbm3(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 3; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
+float fbm4(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 4; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
+float ridge(float az, float fr, float seed) {
+    vec2 c = vec2(cos(az), sin(az));
+    float a = 0.0, m = 0.5;
+    for (int i = 0; i < 5; i++) { a += m * (1.0 - abs(n2(c * fr + vec2(seed, seed * 1.3)) * 2.0 - 1.0)); fr *= 2.03; m *= 0.5; }
+    return a;
+}
+vec3 aurora(vec3 d, int layers) {
+    vec3 col = vec3(0.0);
+    float up = max(d.y, 0.02);
+    vec2 s = d.xz / up;
+    float streak = pow(clamp(fbm3(vec2(s.x * 3.2 + s.y * 1.1 + time * 0.12, 0.5)) * 1.6 - 0.35, 0.0, 1.0), 1.5);
+    float fade0 = smoothstep(0.0, 0.10, d.y);
+    for (int k = 0; k < 6; k++) {
+        if (k >= layers) break;
+        float fk = float(k);
+        vec2 p = s * (1.0 + fk * 0.09);
+        float w = p.y * 0.35 + sin(p.x * 0.22 + time * 0.05) * 1.3 + fbm3(vec2(p.x * 0.18 + time * 0.02, p.y * 0.18)) * 1.6;
+        float b1 = fract(w * 0.12) - 0.5, b2 = fract(w * 0.12 + 0.37) - 0.5;
+        float band = exp(-b1 * b1 * 256.0) + 0.4 * exp(-b2 * b2 * 576.0);
+        float inten = band * streak * exp(-length(p) * 0.05) * fade0 * pow(1.0 - fk / 6.0, 1.3);
+        col += inten * mix(vec3(0.15, 1.0, 0.55), vec3(0.55, 0.25, 0.95), fk / 5.0) * 1.1 * 6.0 / float(layers);
+    }
+    return col;
+}
+const vec3 MOON = vec3(0.5525, 0.2210, -0.8036);
+vec3 sky(vec3 d, bool stars, int layers) {
+    float e = asin(clamp(d.y, -1.0, 1.0));
+    vec3 c = mix(vec3(0.020, 0.035, 0.075), vec3(0.002, 0.005, 0.016), pow(clamp(e, 0.0, 1.0), 0.5));
+    if (stars) {
+        vec3 g = d * 260.0, i = floor(g), f = g - i - 0.5;
+        float r = fract(sin(i.x * 12.9898 + i.y * 78.233 + i.z * 37.719) * 43758.5453);
+        float tw = 0.6 + 0.4 * sin(time * (1.5 + r * 3.0) + r * 40.0);
+        if (r > 0.985) c += vec3(0.9, 0.95, 1.0) * 1.4 * exp(-dot(f, f) * 40.0) * (r - 0.985) / 0.015 * tw * smoothstep(0.0, 0.15, d.y);
+    }
+    float cm = dot(d, MOON);
+    c += vec3(1.0, 0.97, 0.9) * 1.6 * exp((cm - 1.0) * 4000.0) + vec3(0.6, 0.7, 1.0) * 0.06 * exp((cm - 1.0) * 30.0);
+    return c + aurora(d, layers);
+}
+vec3 mountains(vec3 d, vec3 c) {
+    float az = atan(d.x, -d.z), e = asin(clamp(d.y, -1.0, 1.0));
+    if (e < -0.02 || e > 0.25) return c;
+    for (int k = 0; k < 3; k++) {
+        float hgt = k == 0 ? 0.20 : k == 1 ? 0.12 : 0.06, fr = k == 0 ? 1.1 : k == 1 ? 1.9 : 3.1, seed = k == 0 ? 3.0 : k == 1 ? 7.0 : 11.0;
+        vec3 col = k == 0 ? vec3(0.030, 0.045, 0.085) : k == 1 ? vec3(0.014, 0.022, 0.045) : vec3(0.006, 0.010, 0.020);
+        float top = 0.012 + hgt * pow(ridge(az, fr, seed), 1.6);
+        float m = smoothstep(top + 0.002, top - 0.002, e);
+        float snow = smoothstep(top - 0.06, top - 0.008, e) * (0.5 + 0.5 * n2(vec2(az * 40.0, e * 60.0)));
+        c = mix(c, col + snow * vec3(0.16, 0.19, 0.25) * (hgt / 0.20), m);
+    }
+    return c;
+}
+// pinos sobre un círculo de radio R alrededor tuyo (con paralaje de verdad)
+bool pines(vec3 d, vec3 e, float R, float spacing, float seed) {
+    float A = dot(d.xz, d.xz), B = 2.0 * dot(e.xz, d.xz), C = dot(e.xz, e.xz) - R * R;
+    float t = (-B + sqrt(max(B * B - 4.0 * A * C, 0.0))) / (2.0 * max(A, 1e-6));
+    vec3 p = e + d * t;
+    float py = p.y + 0.5;
+    if (py < -0.5 || py > 17.0) return false;
+    float u = atan(p.x, -p.z) * R / spacing, cell = floor(u);
+    float f = (u - cell - 0.5 - (h2(vec2(cell, seed + 5.0)) - 0.5) * 0.5) * spacing;
+    float grove = smoothstep(0.35, 0.55, n2(vec2(cell * 0.11, seed)));
+    float hgt = (6.0 + 10.0 * pow(h2(vec2(cell, seed)), 1.5)) * grove;
+    if (hgt < 0.5) return false;
+    float y = py / hgt;
+    if (y >= 1.0) return false;
+    float tier = fract(y * 7.0 + h2(vec2(cell, seed + 2.0)));
+    float w = pow(max(1.0 - y, 0.0), 0.9) * (0.30 + 0.16 * tier) * hgt * 0.42 * (0.85 + 0.3 * n2(vec2(py * 3.0 + cell, f * 2.0)));
+    return abs(f) < w || (abs(f) < 0.12 && y < 0.12);
+}
+vec3 trees(vec3 d, vec3 e, vec3 c) {
+    if (abs(d.y) > 0.45) return c;
+    if (pines(d, e, 42.0, 2.6, 1.0)) return vec3(0.004, 0.007, 0.009);
+    if (pines(d, e, 85.0, 3.2, 9.0)) return mix(vec3(0.006, 0.010, 0.014), vec3(0.025, 0.035, 0.06), 0.45);
+    return c;
+}
+void main() {
+    vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    vec3 dw = rot * dv;
+    // a la sala: x a tu derecha, -z adelante (adonde mirabas al entrar), y para arriba desde el piso
+    vec3 d = vec3(dot(dw, rgt), dw.y, -dot(dw, fwd));
+    vec3 rel = eye - org;
+    vec3 e = vec3(dot(rel, rgt), eye.y, -dot(rel, fwd));
+    vec3 c;
+    if (d.y >= -0.0005) {
+        c = trees(d, e, mountains(d, sky(d, true, 6)));
+    } else {
+        const float WY = -0.4;
+        float t = (e.y - WY) / -d.y;
+        vec2 g = e.xz + d.xz * t;
+        vec2 sh = g - vec2(0.0, 16.0);
+        bool behind = length(sh) < 13.0 + 3.0 * fbm3(vec2(atan(sh.x, sh.y) * 2.5, 2.0));
+        if (behind) {
+            c = vec3(0.10, 0.12, 0.16) * (0.7 + 0.5 * fbm4(g * 1.5)) * exp(-t * 0.01);
+        } else {
+            vec2 n = vec2(0.0);
+            if (t < 150.0) n = (vec2(fbm3(g * 1.3 + vec2(time * 0.35, 0.0)), fbm3(g * 1.3 + vec2(7.0, -time * 0.3))) - 0.5) * 0.05 * exp(-t * 0.02);
+            vec3 r = normalize(vec3(d.x + n.x, -d.y, d.z + n.y));
+            vec3 rc = trees(r, vec3(g.x, WY, g.y), mountains(r, sky(r, false, 3)));
+            float fres = 0.2 + 0.8 * pow(1.0 - clamp(-d.y, 0.0, 1.0), 5.0);
+            c = rc * fres + vec3(0.002, 0.005, 0.008);
+        }
+        // el muelle: 1,6 m de ancho, desde atrás tuyo hasta 7 m adelante, a la altura del piso
+        float td = e.y / -d.y;
+        vec2 q = e.xz + d.xz * td;
+        if (abs(q.x) < 0.8 && q.y < 3.0 && q.y > -7.0) {
+            float plank = fract(q.y / 0.16);
+            vec3 wood = vec3(0.075, 0.055, 0.042) * (0.75 + 0.5 * fbm3(vec2(q.x * 18.0, q.y * 1.5)))
+                      * (0.55 + 0.45 * smoothstep(0.0, 0.06, plank) * smoothstep(1.0, 0.94, plank));
+            wood = mix(wood, vec3(0.14, 0.16, 0.20), smoothstep(0.55, 0.75, fbm3(vec2(q.x * 3.0 + 2.0, q.y * 3.0))) * 0.8);
+            c = wood * (0.6 + 0.4 * smoothstep(0.8, 0.74, abs(q.x)));
+        }
+    }
+    o = vec4(min(c * 1.25, vec3(1.0)), 1.0);
+})";
+        g_auProg = glCreateProgram();
+        GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, fs);
+        glAttachShader(g_auProg, v); glAttachShader(g_auProg, f);
+        glLinkProgram(g_auProg);
+        glDeleteShader(v); glDeleteShader(f);
+        GLint ok = 0; glGetProgramiv(g_auProg, GL_LINK_STATUS, &ok);
+        if (!ok) { char log[1024]; glGetProgramInfoLog(g_auProg, sizeof log, nullptr, log); LOGE("Aurora: %s", log); sendLog("Aurora: el shader no compiló: %s", log); }
+        g_auTan = glGetUniformLocation(g_auProg, "tanLRDU"); g_auRot = glGetUniformLocation(g_auProg, "rot");
+        g_auEye = glGetUniformLocation(g_auProg, "eye"); g_auOrg = glGetUniformLocation(g_auProg, "org");
+        g_auFwd = glGetUniformLocation(g_auProg, "fwd"); g_auRgt = glGetUniformLocation(g_auProg, "rgt");
+        g_auTime = glGetUniformLocation(g_auProg, "time");
+    }
+    glClearColor(0, 0, 0, 1);
+    glClearDepthf(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(g_auProg);
+    glUniform4f(g_auTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(g_auRot, 1, GL_FALSE, m);
+    glUniform3f(g_auEye, view.pose.position.x, view.pose.position.y, view.pose.position.z);
+    glUniform3f(g_auOrg, app.anc[0], 0, app.anc[2]);
+    glUniform3f(g_auFwd, app.fwd[0], 0, app.fwd[2]);
+    glUniform3f(g_auRgt, -app.fwd[2], 0, app.fwd[0]);
+    glUniform1f(g_auTime, (float)fmod(nowMs() / 1000.0, 10000.0));
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+}
+
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
+    if (g_env == 9) { renderAurora(app, view); return; }   // VRmin OS: la sala propia, con movimiento
     if (g_env >= 5) { if (!renderPano(app, view)) renderLake(app, view); return; }   // (la foto, o el lago dibujado mientras carga)
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
@@ -7964,7 +8143,7 @@ static void palmMenuUpdate(App &app, XrTime time, const XrView &head) {
     g_watchProg = showHand >= 0 ? 1.f : 0.f;   // (el puntito se dibuja entero mientras mirás la palma)
 }
 
-// ---------------------------------------------------------------- VRmin OS: ventanas pegadas como imán
+// ---------------------------------------------------------------- VRmin OS: ejes de una ventana
 static void axesOf(const UiPanel *p, float ax[3], float ay[3], float n[3]) {
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ey, ay); rotate(p->pose.orientation, ez, n);
@@ -8052,7 +8231,17 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 float e = ey * ey + ep * ep;
                 if (e < bestE) { bestE = e; nearL = l; }
             }
-            if (y0 < y1 && p0 < p1) {
+            // sobre una ventana (o su barrita, su puntito o sus esquinas) no hay ningún límite: el puntero va libre
+            bool onWin = false;
+            {
+                const float cpch = cosf(mPitch), d[3] = {sinf(mYaw) * cpch, sinf(mPitch), -cosf(mYaw) * cpch};
+                for (UiPanel *p : g_ui) {
+                    if (onWin || p->dead || p->closeAt > 0 || !p->ready || !p->placed || !panelShown(p) || p->hud || hiddenByLoading(p)) continue;
+                    float t, u, v;
+                    if (hitUi(p, hpos, d, t, u, v) > 0) onWin = true;
+                }
+            }
+            if (!onWin && y0 < y1 && p0 < p1) {
                 mYaw += std::max(y0, std::min(y1, 0.f));
                 mPitch = std::max(p0, std::min(p1, mPitch));
                 mYaw = remainderf(mYaw, 6.2831853f);
@@ -9993,9 +10182,9 @@ static void renderFrame(App &app) {
         app.roomMsSum += nowMs() - roomT0; app.roomMsN++;
         static double lastLog = 0;
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
-            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña"};
+            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña", "aurora"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 8 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 9 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }

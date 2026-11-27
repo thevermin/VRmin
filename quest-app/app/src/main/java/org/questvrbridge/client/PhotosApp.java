@@ -569,7 +569,8 @@ final class PhotosApp implements Link.PhotoSink {
             pinch.onTouchEvent(e);
             taps.onTouchEvent(e);
             if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                if (scale <= 1.05f && Math.abs(swipe) > getWidth() * 0.15f) flip.accept(swipe < 0 ? 1 : -1);
+                // (después de terminar con este toque: cambiar de foto rearma la pantalla, y hacerlo durante el toque cerraba la app)
+                if (scale <= 1.05f && Math.abs(swipe) > getWidth() * 0.15f) { final int dir = swipe < 0 ? 1 : -1; post(() -> flip.accept(dir)); }
                 swipe = 0;
                 invalidate();
             }

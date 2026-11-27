@@ -82,8 +82,28 @@ final class BuiltinDim {
     }
     func restoreNow() { lock.lock(); want = false; lock.unlock(); apply(false) }
 
+    /// Los monitores externos también se apagan, como en visionOS: su imagen se pone en negro (la captura no cambia, y
+    /// macOS la vuelve a la normalidad solo si VRmin OS Host se cierra)
+    private var externalOff = false
+    private func externals(_ on: Bool) {
+        if on {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            var k = 0
+            for d in ids.prefix(Int(n)) where CGDisplayIsBuiltin(d) == 0 {
+                if CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1) == .success { k += 1 }
+            }
+            if k > 0 { externalOff = true; print("[pantalla] \(k) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor") }
+        } else if externalOff {
+            CGDisplayRestoreColorSyncSettings()
+            externalOff = false
+            print("[pantalla] Monitores externos prendidos otra vez")
+        }
+    }
+
     private func apply(_ on: Bool) {
         lock.lock(); defer { lock.unlock() }
+        externals(on)
         guard let id = builtin(), let getB, let setB else { return }
         if on {
             guard saved < 0 else { return }
