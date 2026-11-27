@@ -867,7 +867,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// El grupo de widgets (aparece al agregarlos desde el inicio; el puntito de abajo lo saca)
     private void createWidgetGroup() {
         if (panels.containsKey(Widgets.GROUP_ID)) return;
-        java.util.List<Widgets.Info> list = widgetList;
+        java.util.List<Widgets.Info> list = new java.util.ArrayList<>();
+        for (Widgets.Info w : widgetList) if (prefs().getBoolean("widget." + w.file, false)) list.add(w);   // (los que agregaste)
+        if (list.isEmpty()) return;
         final int cardW = 300, cardH = 190, gap = 14, barH = 24;
         int n = Math.max(1, list.size());
         int gw = n * cardW + (n - 1) * gap, gh = barH + 10 + cardH;
@@ -924,8 +926,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Context c = p.pres.getContext();
         HomeUi.Item[][] rows;
         if (homeTab == 1) {
-            rows = new HomeUi.Item[][]{{
-                    new HomeUi.Item(widgetsHidden ? "eye" : "watch", I18n.t(widgetsHidden ? "Mostrar widgets" : "Esconder widgets"), false, () -> { setWidgetsHidden(!widgetsHidden); showHome(p); })}};
+            // Cada widget se agrega o se saca tocándolo (los agregados, en ámbar); van todos juntos en un grupo
+            HomeUi.Item[] r = new HomeUi.Item[widgetList.size()];
+            for (int k = 0; k < r.length; k++) {
+                Widgets.Info w = widgetList.get(k);
+                boolean on = prefs().getBoolean("widget." + w.file, false);
+                String icon = w.file.startsWith("battery") ? "bulb" : w.file.startsWith("performance") ? "stats" : "watch";
+                r[k] = new HomeUi.Item(icon, I18n.t(widgetName(w.name)), on, () -> { toggleWidget(w); showHome(p); });
+            }
+            rows = new HomeUi.Item[][]{r};
         } else if (homeTab == 2) {
             int env = prefs().getInt("env", 3);
             String[][] places = {{"3", "eye", "Tu cuarto"}, {"1", "studio", "Espacio"}, {"0", "room", "Living"}, {"2", "display", "Cine"}};
@@ -944,6 +953,17 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                      new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openApp(SETTINGS_ID); })}};
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
+    }
+
+    private void toggleWidget(Widgets.Info w) {
+        prefs().edit().putBoolean("widget." + w.file, !prefs().getBoolean("widget." + w.file, false)).apply();
+        widgetSlots.clear();
+        closePanel(Widgets.GROUP_ID);
+        setWidgetsHidden(false);
+    }
+
+    private static String widgetName(String n) {
+        switch (n) { case "Clock": return "Reloj"; case "Battery": return "Batería"; case "Performance": return "Rendimiento"; case "Focus": return "Enfoque"; default: return n; }
     }
 
     private void setWidgetsHidden(boolean on) {
@@ -1328,10 +1348,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             top.say.accept(on ? I18n.t("Fijada a tu vista: te sigue cuando girás") : I18n.t("Suelta: se queda en su lugar"));
         });
         paintFollow.run();
-        top.btn("recenter", () -> nativeResetPanel(id));
-        TextView bx = top.btn("close", null);
-        if (tv) bx.setOnClickListener(v -> closeTv());   // (VRmin OS: la pantalla de la Mac también se cierra; vuelve con «Ver pantalla»)
-        else bx.setOnClickListener(v -> closeWindow(id));
+        // (VRmin OS: cerrar y centrar van por el punto nativo y la barra de agarre)
 
         // ---- abajo: la imagen
         Context c = bot.c;
@@ -1368,7 +1385,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         zm.setOnSeekBarChangeListener(seekListener(p -> { owner.zoomP = p; nativeSetZoom(id, 1f + 3f * p / 100f); paint3D[0].run(); }));
         pop.addView(p3, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP));
         // paneles de tamaño y curva: control en %, de a poco (arrastrar es relativo y suave; − / + de a un paso)
-        Object[] sz = stepPanel(c, pop, I18n.t("Tamaño"), () -> sizePos(owner), v -> setSize(id, owner, v), 1, 12f);
         Object[] cv = stepPanel(c, pop, I18n.t("Curva"), () -> owner.curveP, v -> setCurve(id, owner, v), 2, 30f);
         for (Object[] o : new Object[][]{sz, cv}) {   // (se abren hacia abajo, pegados a la barra)
             View v = (View) o[0];
@@ -1399,12 +1415,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 () -> { if (mode3D(id, owner) == 0) setMode3D(id, owner, 1); },   // mantener = intensidad de la IA (apagado → IA)
                 p -> { if (mode3D(id, owner) == 1) setStrength3D(id, owner, p); }, paint3D[0]);
         // Tamaño y curva (en la pantalla principal de un ambiente fijo, en gris)
-        TextView bs = bot.btn("size", null), bc = bot.btn("curve", null);
+        // (VRmin OS: el tamaño se cambia con las esquinas)
+        TextView bc = bot.btn("curve", null);
         if (fixed) {
-            grey(bs, () -> bot.say.accept(I18n.t("Esta pantalla tiene tamaño fijo")));
             grey(bc, () -> bot.say.accept(I18n.t("Esta pantalla no se puede curvar")));
         } else {
-            holdButton(bs, root, pop, (View) sz[0], null, (android.widget.SeekBar) sz[1], 12f, null, v -> setSize(id, owner, v), (Runnable) sz[2]);
             holdButton(bc, root, pop, (View) cv[0], null, (android.widget.SeekBar) cv[1], 30f, null, v -> setCurve(id, owner, v), (Runnable) cv[2]);
         }
         // Cambiar de monitor (pantalla principal y ventanas de pantalla): principal → otros monitores → monitor virtual (si
@@ -1611,7 +1626,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Tamaño en %: 0% = ×0,5 · 25% = tamaño original · 100% = ×2,5 (parejo en todo el recorrido)
     private static float sizeFactor(int p) { return 0.5f + 2f * p / 100f; }
-    private static int sizePos(Panel p) { return p.sizeP >= 0 ? p.sizeP : 25; }
 
     private void setCurve(int id, Panel p, int pos) {
         pos = Math.max(0, Math.min(100, pos));

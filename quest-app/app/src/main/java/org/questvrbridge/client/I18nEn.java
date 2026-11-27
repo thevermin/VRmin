@@ -11,6 +11,9 @@ final class I18nEn {
         m.put("Espacio", "Space");
         m.put("Juego", "Game");
         m.put("Inicio", "Home");
+        m.put("Reloj", "Clock");
+        m.put("Batería", "Battery");
+        m.put("Enfoque", "Focus");
         m.put("Navegador", "Browser");
         m.put("Notas", "Notes");
         m.put("Buscar o escribir una dirección", "Search or type an address");
