@@ -543,8 +543,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
         } catch (Exception ignored) { }
         Link.I.setBridgeMacs(list);
-        runOnUiThread(this::refreshApps);
+        runOnUiThread(() -> {
+            // VRmin OS: sin ventana previa, se conecta sola a la Mac de siempre (una ya emparejada), salvo que la hayas desconectado
+            if (Link.I.target() == null && !userDisconnected) {
+                String last = prefs().getString("lastMac", "");
+                Link.Mac pick = null;
+                for (Link.Mac m : list) if (Link.I.isPaired(m.name) && (pick == null || m.name.equals(last))) pick = m;
+                if (pick != null) Link.I.connectTo(pick);
+            }
+            refreshApps();
+        });
     }
+    private boolean userDisconnected = false;
 
     /** Puntero de un control sobre un panel: 0 mover, 1 apretar, 2 arrastrar, 3 soltar, 4 rueda, 5 salió. */
     void onPointer(int id, int action, float u, float v, float scroll) {
@@ -996,8 +1006,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void play(String gameId) { Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
         @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
         @Override public void quitGame() { Link.I.send("{\"type\":\"quitgame\"}"); }
-        @Override public void connect(Link.Mac m) { Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID); }
-        @Override public void disconnect() { Link.I.disconnect(); appKey = ""; renderApp(MAC_ID); }
+        @Override public void connect(Link.Mac m) { userDisconnected = false; prefs().edit().putString("lastMac", m.name).apply(); Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID); }
+        @Override public void disconnect() { userDisconnected = true; Link.I.disconnect(); appKey = ""; renderApp(MAC_ID); }
         @Override public void showMacScreen() { closePanel(MAC_ID); openMenuTab("desk"); }
         @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
@@ -1009,6 +1019,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (p == null) return;
         release(p);
         nativeDestroyPanel(id);
+    }
+
+    /// Cerrar la pantalla de la Mac (deja de mandarse; «Ver pantalla» la vuelve a abrir)
+    private void closeTv() {
+        Link.I.send("{\"type\":\"desk\",\"on\":false}");
+        removeToolbars(TV_ID);
+        closePanel(TV_ID);
     }
 
     private void openMenuTab(String tab) {
@@ -1239,25 +1256,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         toolbars2.put(id, tidBot);
 
         // ---- arriba: la ventana
-        top.btn("menu", () -> { MenuUi m = mainMenu(); if (m != null) m.togglePanel(); });   // el menú está en la pantalla principal
+        // (VRmin OS: sin el botón del menú, ni el del láser, ni el de pausar: nada que te deje sin láser)
         top.btn("keyboard", () -> { toggleKeyboardFor(id); top.say.accept(panels.containsKey(KEYBOARD_ID) ? I18n.t("Teclado abierto") : I18n.t("Teclado cerrado")); });
-        final TextView[] bl = new TextView[1];
-        final Runnable paintLaser = () -> {
-            boolean off = noTouch.contains(id);
-            bl[0].setBackground(Ui.hoverable(top.c, off ? Ui.ACCENT : Color.argb(30, 255, 255, 255), 12, false));
-            bl[0].setForeground(Icons.of(top.c, off ? "laserOff" : "laser", 22, off ? Ui.ACCENT_DARK : Ui.TEXT));
-        };
-        bl[0] = top.btn("laser", () -> {
-            boolean off = !noTouch.contains(id);
-            if (off) noTouch.add(id); else noTouch.remove(id);
-            nativeSetPanelNoTouch(id, off);
-            paintLaser.run();
-            top.say.accept(off ? I18n.t("El láser no toca esta pantalla (sus botones sí)") : I18n.t("El láser toca esta pantalla"));
-        });
-        paintLaser.run();
-        nativeSetPanelNoTouch(id, noTouch.contains(id));
-        // Pausar controles y manos (para mirar algo y comer o usar el celular): el aviso dice cómo volver
-        top.btn("pause", VrActivity::nativeToggleInputLock);
+        nativeSetPanelNoTouch(id, false);
         // Fijar a la vista: la ventana te sigue suavemente cuando girás la cabeza
         final TextView[] bf = new TextView[1];
         final Runnable paintFollow = () -> {
@@ -1275,7 +1276,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         paintFollow.run();
         top.btn("recenter", () -> nativeResetPanel(id));
         TextView bx = top.btn("close", null);
-        if (tv) grey(bx, () -> top.say.accept(I18n.t("La pantalla principal no se cierra")));
+        if (tv) bx.setOnClickListener(v -> closeTv());   // (VRmin OS: la pantalla de la Mac también se cierra; vuelve con «Ver pantalla»)
         else bx.setOnClickListener(v -> closeWindow(id));
 
         // ---- abajo: la imagen
@@ -1352,7 +1353,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             holdButton(bs, root, pop, (View) sz[0], null, (android.widget.SeekBar) sz[1], 12f, null, v -> setSize(id, owner, v), (Runnable) sz[2]);
             holdButton(bc, root, pop, (View) cv[0], null, (android.widget.SeekBar) cv[1], 30f, null, v -> setCurve(id, owner, v), (Runnable) cv[2]);
         }
-        bot.btn("filter", () -> { MenuUi m = mainMenu(); if (m != null) bot.say.accept(m.nextImageFromBar()); });
         // Cambiar de monitor (pantalla principal y ventanas de pantalla): principal → otros monitores → monitor virtual (si
         // está abierto) → principal. Apuntándole un segundo dice a cuál cambiaría.
         final boolean isDisp = tv || ((id & 0x40000000) != 0 && id != WindowUi.MONITOR_ID);
@@ -1377,19 +1377,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             bot.say.accept(next <= 0 ? I18n.t("Pantalla normal") : next < 3 ? I18n.t("Ultrawide 21:9") : I18n.t("Ultrawide 32:9"));
         });
         bot.btn("addDisplay", () -> { MenuUi m = mainMenu(); if (m != null) bot.say.accept(m.addMonitorFromBar()); });
-        TextView bh = bot.btn("stats", () -> {
-            MenuUi m = mainMenu();
-            if (m != null) m.setHudFromBar(hud == null);
-            bot.say.accept(hud != null ? I18n.t("Rendimiento: visible (arriba a la izquierda)") : I18n.t("Rendimiento: oculto"));
-        });
-        owner.hudPaint = () -> {
-            bh.setBackground(Ui.hoverable(c, hud != null ? Ui.ACCENT : Color.argb(30, 255, 255, 255), 12, false));
-            bh.setForeground(Icons.of(c, "stats", 22, hud != null ? Ui.ACCENT_DARK : Ui.TEXT));
-        };
-        owner.hudPaint.run();
-        // Ajustes (el último): abre el menú en «Escritorio y ventanas»
-        bot.btn("sliders", () -> { MenuUi m = mainMenu(); if (m != null) m.openSettings("desk"); });
-
         top.show();
         bot.show();
     }

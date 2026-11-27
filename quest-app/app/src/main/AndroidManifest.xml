@@ -43,10 +43,6 @@
             android:resizeableActivity="true"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
             <layout android:defaultWidth="1540dp" android:defaultHeight="1000dp" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
 
         <!-- Una ventana de una app de la Mac (se pueden abrir varias a la vez) -->
@@ -59,7 +55,7 @@
             <layout android:defaultWidth="1200dp" android:defaultHeight="800dp" />
         </activity>
 
-        <!-- Parte inmersiva (VR) para jugar: en su propio proceso, se abre desde la ventana -->
+        <!-- VRmin OS: la sala inmersiva es la app (se abre directo desde la biblioteca del Quest) -->
         <activity
             android:name=".VrActivity"
             android:process=":vr"
@@ -68,12 +64,12 @@
             android:taskAffinity="org.questvrbridge.client.vr"
             android:screenOrientation="landscape"
             android:resizeableActivity="false"
-            android:excludeFromRecents="true"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="qvbclient" />
             <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />   <!-- VRmin OS: se abre directo en VR, sin ventana -->
                 <category android:name="com.oculus.intent.category.VR" />
                 <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
             </intent-filter>

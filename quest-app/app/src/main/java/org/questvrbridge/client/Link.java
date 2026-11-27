@@ -355,6 +355,13 @@ final class Link {
         } catch (Exception ignored) { }
     }
 
+    /** VRmin OS: ya se emparejó con esa Mac (tiene su clave guardada). */
+    boolean isPaired(String mac) {
+        if (app == null || mac == null) return false;
+        JSONObject toks = pairFile().optJSONObject("macs");
+        return toks != null && toks.has(mac);
+    }
+
     /** Primer mensaje al conectarse a esa Mac, o null si hay que esperar a que el usuario escriba el código. */
     String authJson(String mac) {
         if (app == null) return null;
