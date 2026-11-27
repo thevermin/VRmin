@@ -14,6 +14,7 @@ final class I18nEn {
         m.put("Reloj", "Clock");
         m.put("Batería", "Battery");
         m.put("Enfoque", "Focus");
+        m.put("Calculadora", "Calculator");
         m.put("Navegador", "Browser");
         m.put("Notas", "Notes");
         m.put("Buscar o escribir una dirección", "Search or type an address");

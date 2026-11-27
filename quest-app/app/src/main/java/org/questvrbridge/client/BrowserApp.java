@@ -22,7 +22,7 @@ import android.widget.LinearLayout;
 final class BrowserApp {
     interface Host { void keyboard(KeyboardUi.Target target); }
 
-    private static final String HOME = "https://duckduckgo.com";
+    private static final String HOME = "file:///android_asset/start.html";   // (los accesos directos y la hora)
     private final WebView web;
     private final EditText address;
     private final View root;
@@ -79,6 +79,10 @@ final class BrowserApp {
         al.leftMargin = WidgetKit.dp(c, 8);
         al.rightMargin = WidgetKit.dp(c, 8);
         bar.addView(address, al);
+        bar.addView(HomeUi.round(c, "room", 40, Color.argb(30, 255, 255, 255), WidgetKit.text(), false, v -> web.loadUrl(HOME)),
+                new LinearLayout.LayoutParams(WidgetKit.dp(c, 40), WidgetKit.dp(c, 40)));
+        View gap = new View(c);
+        bar.addView(gap, new LinearLayout.LayoutParams(WidgetKit.dp(c, 8), 1));
         bar.addView(HomeUi.round(c, "keyboard", 40, Color.argb(30, 255, 255, 255), WidgetKit.text(), false, v -> host.keyboard(LocalInput.web(web))),
                 new LinearLayout.LayoutParams(WidgetKit.dp(c, 40), WidgetKit.dp(c, 40)));
 
@@ -117,7 +121,7 @@ final class BrowserApp {
     }
 
     private static String shortUrl(String u) {
-        if (u == null) return "";
+        if (u == null || u.startsWith("file:")) return "";
         String s = u.replaceFirst("^https?://(www\\.)?", "");
         return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
     }

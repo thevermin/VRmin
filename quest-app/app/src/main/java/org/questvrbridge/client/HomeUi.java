@@ -104,8 +104,9 @@ final class HomeUi {
         Toggle(String icon, String name, boolean on, Runnable action) { this.icon = icon; this.name = name; this.on = on; this.action = action; }
     }
 
-    /** Hora, batería y Mac arriba; botones redondos; y el volumen. */
-    static View control(Context c, String status, Toggle[] toggles, int volume, int volumeMax, java.util.function.IntConsumer setVolume) {
+    /** Hora, batería y Mac arriba; botones redondos; el volumen; y la perilla del ambiente (blend < 0: en tu cuarto no va). */
+    static View control(Context c, String status, Toggle[] toggles, int volume, int volumeMax, java.util.function.IntConsumer setVolume,
+                        int blend, java.util.function.IntConsumer setBlend) {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(c, 18);
@@ -145,8 +146,15 @@ final class HomeUi {
             cell.addView(l, tl);
             row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1f));
         }
+        slider(c, col, I18n.t("Volumen"), volume, volumeMax, setVolume);
+        if (blend >= 0) slider(c, col, I18n.t("Ambiente"), blend, 100, setBlend);
+        return col;
+    }
+
+    /** Un control deslizante con su nombre arriba. */
+    static void slider(Context c, LinearLayout col, String name, int value, int max, java.util.function.IntConsumer set) {
         TextView vl = new TextView(c);
-        vl.setText(I18n.t("Volumen"));
+        vl.setText(name);
         vl.setTextColor(Color.WHITE);
         vl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         vl.setTypeface(WidgetKit.MEDIUM);
@@ -154,18 +162,17 @@ final class HomeUi {
         vlp.topMargin = dp(c, 18);
         col.addView(vl, vlp);
         SeekBar sk = new SeekBar(c);
-        sk.setMax(Math.max(1, volumeMax));
-        sk.setProgress(volume);
+        sk.setMax(Math.max(1, max));
+        sk.setProgress(value);
         sk.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
         sk.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)));
         sk.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
         sk.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int v, boolean user) { if (user) setVolume.accept(v); }
+            @Override public void onProgressChanged(SeekBar s, int v, boolean user) { if (user) set.accept(v); }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
         col.addView(sk, new LinearLayout.LayoutParams(-1, dp(c, 40)));
-        return col;
     }
 
     // ---------------------------------------------------------------- piezas

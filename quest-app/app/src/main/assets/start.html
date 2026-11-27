@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #1d1d20; color: #fff; font-family: sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  h1 { font-weight: 500; font-size: 64px; letter-spacing: -1px; margin: 0; }
+  p { color: rgba(255,255,255,.55); margin: 6px 0 40px; font-size: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 120px); gap: 28px 36px; }
+  a { color: #fff; text-decoration: none; display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 16px; }
+  a span { width: 84px; height: 84px; border-radius: 50%; background: rgba(255,255,255,.12); display: flex; align-items: center;
+           justify-content: center; font-size: 32px; font-weight: 600; transition: background .15s; }
+  a:hover span, a:active span { background: rgb(242,182,90); color: #2a1c06; }
+</style>
+</head>
+<body>
+  <h1 id="t"></h1>
+  <p id="d"></p>
+  <div class="grid">
+    <a href="https://www.google.com"><span>G</span>Google</a>
+    <a href="https://www.youtube.com"><span>Y</span>YouTube</a>
+    <a href="https://mail.google.com"><span>M</span>Gmail</a>
+    <a href="https://calendar.google.com"><span>C</span>Calendar</a>
+    <a href="https://www.wikipedia.org"><span>W</span>Wikipedia</a>
+    <a href="https://open.spotify.com"><span>S</span>Spotify</a>
+    <a href="https://claude.ai"><span>A</span>Claude</a>
+    <a href="https://news.google.com"><span>N</span>News</a>
+  </div>
+<script>
+  // La hora y la fecha, en el idioma del visor
+  function tick() {
+    const n = new Date();
+    document.getElementById("t").textContent = n.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    document.getElementById("d").textContent = n.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  }
+  tick(); setInterval(tick, 10000);
+</script>
+</body>
+</html>

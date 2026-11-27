@@ -1321,6 +1321,10 @@ static const int WIDGET_BASE_ID = 0x2E000000;   // widgets de VRmin OS (Widgets.
 static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
+/// La perilla: cuánto del ambiente se ve encima de tu cuarto real (1 = todo el ambiente, 0 = solo tu cuarto)
+static std::atomic<float> g_envBlend{1.f};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
     g_envUser = e >= 0 && e <= 4 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
@@ -9177,6 +9181,18 @@ static void renderFrame(App &app) {
             renderRoom(app, views[e], haveTv ? &tvInfo : nullptr);
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
+            float bl = g_envBlend.load();
+            if (bl < 0.999f && app.hasPassthrough) {
+                // la perilla: toda la sala (color y transparencia) se multiplica por cuánto del ambiente se ve
+                glUseProgram(app.maskProg);
+                glUniform1f(app.mAng, 0.f);
+                glEnable(GL_BLEND);
+                glBlendColor(bl, bl, bl, bl);
+                glBlendFunc(GL_ZERO, GL_CONSTANT_COLOR);
+                glBindVertexArray(app.vao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glDisable(GL_BLEND);
+            }
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));
@@ -9232,7 +9248,7 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    if ((reveal < 1.f || (g_env == 3 && app.anchor)) && !showVideo) {
+    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f)) && !showVideo) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         if (app.hasPassthrough && app.ptLayer) {
             ptl.layerHandle = app.ptLayer;

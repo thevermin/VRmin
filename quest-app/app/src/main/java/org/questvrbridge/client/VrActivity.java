@@ -113,6 +113,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
+    static native void nativeSetEnvBlend(float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetPanel3D(int id, int mode, float strength);
@@ -163,6 +164,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
+        nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -931,7 +933,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             for (int k = 0; k < r.length; k++) {
                 Widgets.Info w = widgetList.get(k);
                 boolean on = prefs().getBoolean("widget." + w.file, false);
-                String icon = w.file.startsWith("battery") ? "bulb" : w.file.startsWith("performance") ? "stats" : "watch";
+                String icon = w.file.startsWith("battery") ? "bulb" : w.file.startsWith("performance") ? "stats" : w.file.startsWith("calculator") ? "plus" : "watch";
                 r[k] = new HomeUi.Item(icon, I18n.t(widgetName(w.name)), on, () -> { toggleWidget(w); showHome(p); });
             }
             rows = new HomeUi.Item[][]{r};
@@ -963,7 +965,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private static String widgetName(String n) {
-        switch (n) { case "Clock": return "Reloj"; case "Battery": return "Batería"; case "Performance": return "Rendimiento"; case "Focus": return "Enfoque"; default: return n; }
+        switch (n) { case "Clock": return "Reloj"; case "Battery": return "Batería"; case "Performance": return "Rendimiento"; case "Focus": return "Enfoque"; case "Calculator": return "Calculadora"; default: return n; }
     }
 
     private void setWidgetsHidden(boolean on) {
@@ -995,7 +997,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openControl() {
         closePanel(CHEVRON_ID);
         Panel p = panels.get(CONTROL_ID);
-        if (p == null) { p = createPanel(CONTROL_ID, 520, 380, 0.5f, false); if (p == null) return; }
+        if (p == null) { p = createPanel(CONTROL_ID, 520, 450, 0.5f, false); if (p == null) return; }
         showControl(p);
     }
 
@@ -1010,13 +1012,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         String status = time + "   ·   " + I18n.t("Visor ") + bat + "%   ·   " + (mac ? I18n.t("Mac conectada") : I18n.t("Sin Mac"));
         boolean hands = prefs().getBoolean("realHands", true);
         HomeUi.Toggle[] t = {
-                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); openMenuTab(mac ? "desk" : "macs"); }),
+                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); openApp(MAC_ID); }),
                 new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
                 new HomeUi.Toggle("hand", I18n.t("Manos"), hands, () -> { prefs().edit().putBoolean("realHands", !hands).apply(); nativeSetRealHands(!hands); showControl(p); }),
                 new HomeUi.Toggle("stats", I18n.t("Rendimiento"), hud != null, () -> { setHud(hud == null); showControl(p); }),
-                new HomeUi.Toggle("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); openMenuTab("settings"); }),
+                new HomeUi.Toggle("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); openApp(SETTINGS_ID); }),
         };
-        show(p, HomeUi.control(c, status, t, am.getStreamVolume(vs), am.getStreamMaxVolume(vs), v -> am.setStreamVolume(vs, v, 0)));
+        int env = prefs().getInt("env", 3);
+        show(p, HomeUi.control(c, status, t, am.getStreamVolume(vs), am.getStreamMaxVolume(vs), v -> am.setStreamVolume(vs, v, 0),
+                env == 3 ? -1 : prefs().getInt("envBlend", 100), v -> { prefs().edit().putInt("envBlend", v).apply(); nativeSetEnvBlend(v / 100f); }));
     }
 
     // ------------------------------------------------------------------ las pantallas de VRmin OS (Juegos, Mac, Ajustes)
@@ -1386,7 +1390,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         pop.addView(p3, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP));
         // paneles de tamaño y curva: control en %, de a poco (arrastrar es relativo y suave; − / + de a un paso)
         Object[] cv = stepPanel(c, pop, I18n.t("Curva"), () -> owner.curveP, v -> setCurve(id, owner, v), 2, 30f);
-        for (Object[] o : new Object[][]{sz, cv}) {   // (se abren hacia abajo, pegados a la barra)
+        for (Object[] o : new Object[][]{cv}) {   // (se abren hacia abajo, pegados a la barra)
             View v = (View) o[0];
             if (v.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams) ((android.widget.FrameLayout.LayoutParams) v.getLayoutParams()).gravity = android.view.Gravity.TOP;
         }
@@ -1625,7 +1629,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     /// Tamaño en %: 0% = ×0,5 · 25% = tamaño original · 100% = ×2,5 (parejo en todo el recorrido)
-    private static float sizeFactor(int p) { return 0.5f + 2f * p / 100f; }
 
     private void setCurve(int id, Panel p, int pos) {
         pos = Math.max(0, Math.min(100, pos));
@@ -1680,12 +1683,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         pop.addView(box, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         paint.run();
         return new Object[]{box, rail, paint};
-    }
-
-    private void setSize(int id, Panel p, int pos) {
-        pos = Math.max(0, Math.min(100, pos));
-        p.sizeP = pos;
-        nativeSizePanel(id, sizeFactor(pos));
     }
 
     private void closeWindow(int id) {
