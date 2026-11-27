@@ -7151,7 +7151,7 @@ static void placePanel(App &app, UiPanel *p) {
             float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
             if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
-            float d = n == 0x90 ? 1.5f : 1.2f;
+            float d = n == 0x90 || n == 0x93 ? 1.55f : n == 0x94 ? 1.4f : 1.25f;   // (las ventanas grandes, un poco más lejos)
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);

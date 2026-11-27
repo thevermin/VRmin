@@ -55,11 +55,17 @@ final class KeyboardUi {
             {"<", ">", "[", "]", "{", "}", "\\", "|", "^", "~"},
             {"€", "°", "`", "´", "¨", "·", "ç", "…", "«", "»"}};
 
+    /** VRmin OS: cuando escribís en algo del Quest (el navegador, las notas), las teclas van ahí y no a la Mac. */
+    interface Target { void text(String t); void key(String k, String... mods); }
+    static Target local;
+
     private void send(String json) { Link.I.send(json); }
     private void text(String t) {
+        if (local != null) { local.text(t); return; }
         try { send(new JSONObject().put("type", "kb").put("text", t).toString()); } catch (Exception ignored) { }
     }
     private void key(String k, String... mods) {
+        if (local != null) { local.key(k, mods); return; }
         try {
             JSONObject o = new JSONObject().put("type", "kb").put("k", k);
             if (mods.length > 0) { JSONArray a = new JSONArray(); for (String m : mods) a.put(m); o.put("mods", a); }

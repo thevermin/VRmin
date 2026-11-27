@@ -43,6 +43,10 @@ final class OsScreens {
         void openMac();
         void setRealHands(boolean on);
         void moreSettings();
+        void setEnvironment(int env);
+        void setOpacity(float a);
+        void setUltrawide(double aspect);
+        void openMacWindow(int id, String app, String title, int w, int h);
     }
 
     // ---------------------------------------------------------------- Juegos
@@ -125,6 +129,7 @@ final class OsScreens {
         Link.Mac t = Link.I.target();
         boolean conn = Link.I.isConnected();
         if (conn && t != null) {
+            JSONObject st = Link.I.state();
             LinearLayout r = row(c);
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -133,13 +138,44 @@ final class OsScreens {
             s.setTextColor(WidgetKit.sub());
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-            r.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
-            View d = button(c, I18n.t("Desconectar"), false, v -> a.disconnect());
-            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2);
-            dl.leftMargin = dp(c, 8);
-            r.addView(d, dl);
+            r.addView(button(c, I18n.t("Desconectar"), false, v -> a.disconnect()));
             body.addView(r, new LinearLayout.LayoutParams(-1, -2));
-            return window(c, I18n.t("Mac"), body, false);
+            // la pantalla, y su forma (normal o ultrawide, como en visionOS)
+            body.addView(section(c, I18n.t("Pantalla")));
+            LinearLayout sr = row(c);
+            double uw = st == null ? 0 : st.optDouble("ultrawide", 0);
+            sr.addView(chips(c, new String[]{I18n.t("Normal"), "21:9", "32:9"}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
+                    k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
+            sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
+            body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+            // las ventanas de la Mac, cada una suelta en tu cuarto
+            JSONArray ws = st == null ? null : st.optJSONArray("windows");
+            int n = ws == null ? 0 : ws.length();
+            body.addView(section(c, I18n.t("Apps de la Mac")));
+            if (n == 0) body.addView(note(c, I18n.t("No hay ventanas abiertas en la Mac.")));
+            for (int i = 0; i < n && i < 12; i++) {
+                JSONObject w = ws.optJSONObject(i);
+                if (w == null) continue;
+                final int id = w.optInt("id"), ww = w.optInt("w"), hh = w.optInt("h");
+                final String app = w.optString("app"), title = w.optString("title");
+                LinearLayout wr = row(c);
+                LinearLayout wc = new LinearLayout(c);
+                wc.setOrientation(LinearLayout.VERTICAL);
+                wc.addView(text(c, app, 15, true));
+                if (!title.isEmpty()) { TextView tt = text(c, title, 13, false); tt.setTextColor(WidgetKit.sub()); tt.setSingleLine(true); tt.setEllipsize(android.text.TextUtils.TruncateAt.END); wc.addView(tt); }
+                wr.addView(wc, new LinearLayout.LayoutParams(0, -2, 1f));
+                wr.addView(button(c, I18n.t("Abrir"), false, v -> a.openMacWindow(id, app, title, ww, hh)));
+                LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(-1, -2);
+                wl.bottomMargin = dp(c, 6);
+                body.addView(wr, wl);
+            }
+            LinearLayout mr = row(c);
+            mr.addView(text(c, I18n.t("Una pantalla más, solo en el visor"), 15, true), new LinearLayout.LayoutParams(0, -2, 1f));
+            mr.addView(button(c, I18n.t("Agregar"), false, v -> a.openMacWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", 1600, 1000)));
+            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-1, -2);
+            ml.topMargin = dp(c, 10);
+            body.addView(mr, ml);
+            return window(c, I18n.t("Mac"), body, true);
         }
         java.util.List<Link.Mac> list = Link.I.macs();
         if (list.isEmpty()) {
@@ -165,20 +201,50 @@ final class OsScreens {
     }
 
     // ---------------------------------------------------------------- Ajustes (lo justo; el resto, en «Más ajustes»)
-    static View settings(Context c, boolean hands, Actions a) {
+    static View settings(Context c, boolean hands, int env, float opacity, Actions a) {
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout r = row(c);
-        r.addView(text(c, I18n.t("Ver tus manos reales"), 17, true), new LinearLayout.LayoutParams(0, -2, 1f));
-        r.addView(button(c, hands ? I18n.t("Sí") : I18n.t("No"), hands, v -> a.setRealHands(!hands)));
-        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
-        rl.bottomMargin = dp(c, 8);
-        body.addView(r, rl);
+        body.addView(section(c, I18n.t("Lugar")));
+        int[] envs = {3, 1, 0, 2};
+        int at = 0;
+        for (int i = 0; i < envs.length; i++) if (envs[i] == env) at = i;
+        body.addView(chips(c, new String[]{I18n.t("Tu cuarto"), I18n.t("Espacio"), I18n.t("Living"), I18n.t("Cine")}, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
+        body.addView(section(c, I18n.t("Transparencia de las ventanas")));
+        float[] ops = {0.5f, 0.66f, 0.8f, 0.95f};
+        int oi = 1;
+        for (int i = 0; i < ops.length; i++) if (Math.abs(ops[i] - opacity) < 0.03f) oi = i;
+        body.addView(chips(c, new String[]{I18n.t("Mucha"), I18n.t("Normal"), I18n.t("Poca"), I18n.t("Nada")}, oi, k -> a.setOpacity(ops[k])), wrap(c, 0));
+        body.addView(section(c, I18n.t("Manos")));
+        body.addView(chips(c, new String[]{I18n.t("Tus manos reales"), I18n.t("Manos virtuales")}, hands ? 0 : 1, k -> a.setRealHands(k == 0)), wrap(c, 0));
         LinearLayout m = row(c);
-        m.addView(text(c, I18n.t("Más ajustes"), 17, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        m.addView(text(c, I18n.t("Más ajustes"), 16, true), new LinearLayout.LayoutParams(0, -2, 1f));
         m.addView(button(c, I18n.t("Abrir"), false, v -> a.moreSettings()));
-        body.addView(m, new LinearLayout.LayoutParams(-1, -2));
-        return window(c, I18n.t("Ajustes"), body, false);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-1, -2);
+        ml.topMargin = dp(c, 22);
+        body.addView(m, ml);
+        return window(c, I18n.t("Ajustes"), body, true);
+    }
+
+    /** Título chico de una parte de la pantalla. */
+    private static TextView section(Context c, String s) {
+        TextView t = text(c, s, 14, true);
+        t.setTextColor(WidgetKit.sub());
+        t.setPadding(dp(c, 6), dp(c, 18), 0, dp(c, 8));
+        return t;
+    }
+
+    /** Opciones en una fila de píldoras (la elegida, en ámbar). */
+    private static View chips(Context c, String[] names, int on, java.util.function.IntConsumer pick) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < names.length; i++) {
+            final int k = i;
+            TextView b = button(c, names[i], i == on, v -> pick.accept(k));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            if (i > 0) lp.leftMargin = dp(c, 8);
+            r.addView(b, lp);
+        }
+        return r;
     }
 
     // ---------------------------------------------------------------- piezas

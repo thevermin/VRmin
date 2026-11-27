@@ -1,0 +1,84 @@
+package org.questvrbridge.client;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.webkit.WebView;
+import android.widget.EditText;
+
+/** VRmin OS: lo que escribís con el teclado del visor, en un campo del Quest (una nota, la dirección) o en una página web. */
+final class LocalInput {
+    /** Escribe en un campo de texto. enter: qué hacer con «⏎» (null: salto de línea). */
+    static KeyboardUi.Target edit(EditText e, Runnable enter) {
+        return new KeyboardUi.Target() {
+            @Override public void text(String t) {
+                int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd())), b = Math.max(0, Math.max(e.getSelectionStart(), e.getSelectionEnd()));
+                e.getText().replace(a, b, t);
+            }
+            @Override public void key(String k, String... mods) {
+                boolean cmd = mods.length > 0 && "cmd".equals(mods[0]);
+                int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd())), b = Math.max(0, Math.max(e.getSelectionStart(), e.getSelectionEnd()));
+                ClipboardManager cb = (ClipboardManager) e.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cmd) {
+                    switch (k) {
+                        case "a": e.selectAll(); return;
+                        case "c": case "x":
+                            if (b > a) cb.setPrimaryClip(ClipData.newPlainText("texto", e.getText().subSequence(a, b)));
+                            if (k.equals("x") && b > a) e.getText().delete(a, b);
+                            return;
+                        case "v": {
+                            ClipData d = cb.getPrimaryClip();
+                            if (d != null && d.getItemCount() > 0) e.getText().replace(a, b, d.getItemAt(0).coerceToText(e.getContext()));
+                            return;
+                        }
+                        default: return;
+                    }
+                }
+                switch (k) {
+                    case "delete": if (b > a) e.getText().delete(a, b); else if (a > 0) e.getText().delete(a - 1, a); return;
+                    case "return": if (enter != null) enter.run(); else e.getText().replace(a, b, "\n"); return;
+                    case "tab": e.getText().replace(a, b, "\t"); return;
+                    case "left": e.setSelection(Math.max(0, a - 1)); return;
+                    case "right": e.setSelection(Math.min(e.length(), b + 1)); return;
+                    default:
+                }
+            }
+        };
+    }
+
+    /** Escribe en el campo que tenga el foco dentro de una página web. */
+    static KeyboardUi.Target web(WebView w) {
+        return new KeyboardUi.Target() {
+            @Override public void text(String t) {
+                w.evaluateJavascript("document.execCommand('insertText', false, " + org.json.JSONObject.quote(t) + ")", null);
+            }
+            @Override public void key(String k, String... mods) {
+                boolean cmd = mods.length > 0 && "cmd".equals(mods[0]);
+                if (cmd) {
+                    String c = k.equals("a") ? "selectAll" : k.equals("c") ? "copy" : k.equals("x") ? "cut" : k.equals("v") ? "paste" : k.equals("z") ? "undo" : null;
+                    if (c != null) w.evaluateJavascript("document.execCommand('" + c + "')", null);
+                    return;
+                }
+                int code;
+                switch (k) {
+                    case "delete": code = KeyEvent.KEYCODE_DEL; break;
+                    case "return": code = KeyEvent.KEYCODE_ENTER; break;
+                    case "tab": code = KeyEvent.KEYCODE_TAB; break;
+                    case "escape": code = KeyEvent.KEYCODE_ESCAPE; break;
+                    case "left": code = KeyEvent.KEYCODE_DPAD_LEFT; break;
+                    case "right": code = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+                    case "up": code = KeyEvent.KEYCODE_DPAD_UP; break;
+                    case "down": code = KeyEvent.KEYCODE_DPAD_DOWN; break;
+                    default: return;
+                }
+                long now = SystemClock.uptimeMillis();
+                w.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0));
+                w.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0));
+            }
+        };
+    }
+
+    private LocalInput() { }
+}

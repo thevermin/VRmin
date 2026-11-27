@@ -162,6 +162,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
+        WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
         ui.postDelayed(() -> { if (!panels.containsKey(HOME_ID)) toggleHome(); }, 800);   // (se entra al inicio, como en visionOS)
@@ -290,7 +291,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     @Override public void toggleKeyboard() { toggleKeyboardFor(lastMacPanel); }
-    private void toggleKeyboardFor(int anchor) { if (panels.containsKey(KEYBOARD_ID)) closeKeyboard(); else { openKeyboard(anchor); kbAutoOpened = false; } }
+    private void toggleKeyboardFor(int anchor) { if (panels.containsKey(KEYBOARD_ID)) closeKeyboard(); else { KeyboardUi.local = null; openKeyboard(anchor); kbAutoOpened = false; } }
 
     /// Abre el teclado debajo de esa pantalla o ventana (más chico que una ventana: unos 48 cm de ancho)
     /// Ángulo de las manos y el láser en los juegos, por mano
@@ -345,6 +346,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     @Override public void closeKeyboard() {
         kbAutoOpened = false;
+        KeyboardUi.local = null;
         Panel p = panels.remove(KEYBOARD_ID);
         if (p == null) return;
         release(p);
@@ -884,7 +886,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private static final int HOME_ID = Widgets.BASE_ID + 0x82, CHEVRON_ID = Widgets.BASE_ID + 0x83, CONTROL_ID = Widgets.BASE_ID + 0x84;
     private int homeTab = 0;
     private boolean widgetsHidden = false;
-    private static final int GAMES_ID = Widgets.BASE_ID + 0x90, MAC_ID = Widgets.BASE_ID + 0x91, SETTINGS_ID = Widgets.BASE_ID + 0x92;
+    private static final int GAMES_ID = Widgets.BASE_ID + 0x90, MAC_ID = Widgets.BASE_ID + 0x91, SETTINGS_ID = Widgets.BASE_ID + 0x92,
+            BROWSER_ID = Widgets.BASE_ID + 0x93, NOTES_ID = Widgets.BASE_ID + 0x94;
+    private BrowserApp browser;
 
     /// El botón del menú (o mirar el borde de la mano): abre o cierra el inicio delante tuyo
     private void toggleHome() {
@@ -916,7 +920,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             rows = new HomeUi.Item[][]{{
                     new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); openApp(GAMES_ID); }),
                     new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openApp(MAC_ID); }),
-                    new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openApp(SETTINGS_ID); })}};
+                    new HomeUi.Item("globe", I18n.t("Navegador"), false, () -> { closePanel(HOME_ID); openApp(BROWSER_ID); })},
+                    {new HomeUi.Item("panel", I18n.t("Notas"), false, () -> { closePanel(HOME_ID); openApp(NOTES_ID); }),
+                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openApp(SETTINGS_ID); })}};
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
     }
@@ -972,11 +978,25 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Abre una pantalla (si ya estaba abierta, la cierra)
     private void openApp(int id) {
         if (panels.containsKey(id)) { closePanel(id); return; }
-        int w = id == GAMES_ID ? 920 : 620, h = id == GAMES_ID ? 640 : id == MAC_ID ? 380 : 300;
-        Panel p = createPanel(id, w, h, (id == GAMES_ID ? 1.25f : 0.85f), false);
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID ? 900 : 640;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 680 : id == NOTES_ID ? 560 : id == MAC_ID ? 620 : 520;
+        Panel p = createPanel(id, w, h, 1.3f * w / 1000f, false);
         if (p == null) return;
         appKey = "";
+        if (id == BROWSER_ID) {
+            browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
+            show(p, browser.view());
+            return;
+        }
+        if (id == NOTES_ID) { show(p, new NotesApp(p.pres.getContext(), this::localKeyboard).view()); return; }
         renderApp(id);
+    }
+
+    /// El teclado del visor escribe en algo del Quest (target), o se cierra (null)
+    private void localKeyboard(KeyboardUi.Target target) {
+        KeyboardUi.local = target;
+        if (target == null) { closeKeyboard(); return; }
+        if (!panels.containsKey(KEYBOARD_ID)) openKeyboard(panels.containsKey(BROWSER_ID) && target != null ? BROWSER_ID : NOTES_ID);
     }
 
     private void renderApp(int id) {
@@ -985,7 +1005,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Context c = p.pres.getContext();
         View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
                 : id == MAC_ID ? OsScreens.mac(c, osActions)
-                : OsScreens.settings(c, prefs().getBoolean("realHands", true), osActions);
+                : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity, osActions);
         show(p, v);
     }
 
@@ -1012,9 +1032,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void moreSettings() { closePanel(SETTINGS_ID); openMenu("settings"); }
+        @Override public void setEnvironment(int e) { prefs().edit().putInt("env", e).apply(); VrActivity.this.setEnvironment(e); renderApp(SETTINGS_ID); }
+        @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }
+        @Override public void setUltrawide(double aspect) { Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = ""; }
+        @Override public void openMacWindow(int id, String app, String title, int w, int h) { openWindow(id, app, title, w, h); }
     };
 
     private void closePanel(int id) {
+        if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
+        if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);
         if (p == null) return;
         release(p);
