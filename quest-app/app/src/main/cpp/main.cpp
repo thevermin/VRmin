@@ -1616,6 +1616,7 @@ static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
 static bool g_mouseEnterReq = false;
+static bool g_mouseHold = false;   // (la Mac recuperó el mouse con Esc: no se vuelve a pasar al visor hasta mirar la pantalla de la Mac)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeMouse(JNIEnv *, jclass, jint kind, jfloat a, jfloat b) {
     std::lock_guard<std::mutex> lk(g_mouseLock);
@@ -1904,6 +1905,16 @@ static void networkLoop() {
                         if (!g_gameActive) g_gameHidden = false;   // (el próximo juego se ve)
                         javaPacket(buf.data(), n);
                     }
+                    else if (t.find("\"vmouse\"") != std::string::npos) {
+                        // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
+                        std::lock_guard<std::mutex> lk(g_mouseLock);
+                        if (t.find("\"off\":true") != std::string::npos) { g_mouseOn = false; g_mouseBtn = 0; g_mouseHold = true; }
+                        else if (t.find("\"btn\"") != std::string::npos) {
+                            int bit = jsonNum(t, "\"btn\":") == 2 ? 2 : 1;
+                            if (t.find("\"down\":true") != std::string::npos) g_mouseBtn |= bit; else g_mouseBtn &= ~bit;
+                        } else if (t.find("\"scroll\"") != std::string::npos) g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
+                        else { g_mouseDX += (float)jsonNum(t, "\"dx\":"); g_mouseDY += (float)jsonNum(t, "\"dy\":"); }
+                    }
                     else if (t.find("\"vigiahands\"") != std::string::npos) {
                         CamHands c;
                         c.at = nowMs();
@@ -2122,7 +2133,8 @@ struct App {
     float anc[3] = {0, 0, 0}, fwd[3] = {0, 0, -1}, eyeH = 1.5f;
     int placedWindows = 0;
     struct HandPtr { int hover = -1; int down = -1; int grab = -1; bool trig = false; float grabT = 1, off[3] = {0, 0, 0}; int tick = 0;
-                     int resize = -1; float resW0 = 0, resL0 = 0;                   // VRmin OS: cambiando el tamaño desde una esquina
+                     int resize = -1; float resW0 = 0, resL0 = 0, resR0 = 0;        // VRmin OS: cambiando el tamaño desde una esquina
+                     float grabT0 = 0, reach0 = 0, gw0 = 0, gh0 = 0, gd0 = 0;       // VRmin OS: al agarrar (para empujar, tirar y la escala)
                      int grabGroup = 0; std::vector<std::pair<int, std::array<float, 3>>> gOff; } hp[2];   // moviendo un grupo entero
     int lastHover = -1;   // panel que recibió el último "hover" (para avisarle cuando el puntero se va)
     // 3D: imagen de cada ojo armada desde la TV + la profundidad
@@ -7676,6 +7688,20 @@ static void markHot(int id) {
 static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x86; }
 static const float CLOSE_DOT_X = 0.135f;   // VRmin OS: el puntito para cerrar, a la izquierda de la barrita (metros desde el centro)
 /// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo, 3 el puntito para cerrar
+/// VRmin OS: en una ventana curva, a qué distancia del centro (medida sobre la curva) cae el rayo
+static float curvedArc(const UiPanel *p, const float o[3], const float d[3]) {
+    const float ex[3] = {1, 0, 0}, ez[3] = {0, 0, 1};
+    float ax[3], n[3]; rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ez, n);
+    float R = p->radius;
+    float cc[3] = {p->pose.position.x + n[0] * R, p->pose.position.y + n[1] * R, p->pose.position.z + n[2] * R};
+    float oc[3] = {o[0] - cc[0], o[1] - cc[1], o[2] - cc[2]};
+    float ox = dot3(oc, ax), oz = dot3(oc, n), dx = dot3(d, ax), dz = dot3(d, n);
+    float A = dx * dx + dz * dz, B = 2 * (ox * dx + oz * dz), C = ox * ox + oz * oz - R * R, disc = B * B - 4 * A * C;
+    if (A < 1e-6f || disc < 0) return atan2f(dx, -dz) * R;   // (afuera del cilindro: por la dirección)
+    float t = (-B + sqrtf(disc)) / (2 * A);
+    return atan2f(ox + dx * t, -(oz + dz * t)) * R;
+}
+
 static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t, float &u, float &v) {
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     float ax[3], ay[3], n[3];
@@ -7940,6 +7966,41 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     static float mYaw = 0, mPitch = 0;
     static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
     float mScroll = 0;
+    {
+        // VRmin OS, como visionOS: con la pantalla de la Mac abierta, si mirás otra ventana del visor el mouse pasa ahí (el
+        // puntero aparece donde mirás); si mirás la pantalla de la Mac, vuelve a la Mac en ese lugar. (Sin seguimiento de
+        // ojos: cuenta adónde apunta tu cabeza, y tiene que quedarse ahí un momento.)
+        static int gazeId = -1; static double gazeAt = 0; static bool snapped = false;
+        UiPanel *tvp = nullptr;
+        for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) tvp = p;
+        if (tvp && g_deskVisible && !g_inGameNow) {
+            float hf[3]; const float f0[3] = {0, 0, -1}; rotate(head.pose.orientation, f0, hf);
+            int id = -1; float best = 1e9f, gu = 0, gv = 0;
+            for (UiPanel *p : g_ui) {
+                if (p->dead || p->closeAt > 0 || !p->ready || !p->placed || p->parent || p->hud || hiddenByLoading(p) || !windowLike(p)) continue;
+                float t, u, v;
+                if (hitUi(p, hpos, hf, t, u, v) == 1 && t < best) { best = t; id = p->id; gu = u; gv = v; }
+            }
+            if (id != gazeId) { gazeId = id; gazeAt = nowMs(); snapped = false; }
+            const bool still = nowMs() - gazeAt > 350;
+            if (still && id == tvp->id) {
+                g_mouseHold = false;
+                float x0 = g_deskRect[0], y0 = g_deskRect[1], x1 = g_deskRect[2], y1 = g_deskRect[3];
+                if (g_mouseOn && gu > x0 && gu < x1 && gv > y0 && gv < y1 && app.hp[app.activeHand].down < 0)
+                    mouseBack((gu - x0) / std::max(1e-3f, x1 - x0), (gv - y0) / std::max(1e-3f, y1 - y0));
+            } else if (still && id >= 0 && !snapped && !g_mouseHold) {
+                snapped = true;
+                if (!g_mouseOn) {   // la Mac suelta el mouse y el visor lo toma
+                    std::lock_guard<std::mutex> lk(g_mouseLock);
+                    g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true;
+                    sendPacket("{\"type\":\"vmouse\",\"mode\":\"vr\"}");
+                    sendLog("VRmin OS: el mouse de la Mac pasó al visor (miraste otra ventana)");
+                }
+                mYaw = atan2f(hf[0], -hf[2]); mPitch = asinf(std::max(-1.f, std::min(1.f, hf[1])));   // (aparece donde mirás)
+                mArmed = true;
+            }
+        } else if (g_mouseOn && (!tvp || !g_deskVisible)) { g_mouseOn = false; g_mouseBtn = 0; }
+    }
     if (g_mouseOn) {
         std::lock_guard<std::mutex> lk(g_mouseLock);
         if (g_mouseEnterReq) {
@@ -8017,6 +8078,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     float t = dot3(co, n) / den;
                     float q[3] = {r.o[0] + r.d[0] * t - g->pose.position.x, r.o[1] + r.d[1] * t - g->pose.position.y, r.o[2] + r.d[2] * t - g->pose.position.z};
                     float l = fabsf(dot3(q, ax));
+                    if (g->curved && g->radius > 0.3f) l = fabsf(curvedArc(g, r.o, r.d));   // (sobre la curva, como al agarrarla)
                     if (t > 0 && g->freeResize && g->mpp > 0) {
                         float ly = dot3(q, ay);   // (negativo: debajo del centro)
                         float top = g->hm / 2;
@@ -8030,6 +8092,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                         float nw = std::min(6.f, std::max(0.25f, hp.resW0 * l / hp.resL0));
                         g->hm *= nw / g->wm; g->wm = nw;
                         if (g->freeform && g->cw > 0) g->mpp = g->wm / g->cw;   // (recortada: el recorte se agranda igual)
+                        if (hp.resR0 > 0.3f && g->curveAmt > 0.01f) g->curveAmt = std::min(1.f, g->wm / (hp.resR0 * 2.1f));   // (la curva sigue centrada en vos)
                     }
                     r.len = std::max(0.1f, t);
                 }
@@ -8057,10 +8120,28 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             for (UiPanel *p : g_ui) if (p->id == hp.grab && !p->dead) g = p;
             if (!g || released) { if (g) { trySnap(g, hpos); saveLayout(g); } hp.grab = -1; }
             else {
-                hp.grabT = std::min(6.f, std::max(0.6f, hp.grabT * (1.f + stick.y * 0.02f)));
-                float pos[3] = {r.o[0] + r.d[0] * hp.grabT + hp.off[0], r.o[1] + r.d[1] * hp.grabT + hp.off[1], r.o[2] + r.d[2] * hp.grabT + hp.off[2]};
+                // VRmin OS, como visionOS:
+                //  · acercar o alejar el control (o la mano) de tu cabeza tira o empuja la ventana, amplificado (y el joystick también)
+                //  · la ventana sigue con un poco de suavidad (no salta) y siempre gira para mirarte
+                //  · al alejarla se agranda y al acercarla se achica: se ve siempre del mismo tamaño
+                static XrTime lastMove = 0;
+                float mdt = lastMove ? std::min(0.05f, (time - lastMove) * 1e-9f) : 0.011f;
+                lastMove = time;
+                hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * (1.f + stick.y * 0.02f)));
+                float reach = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
+                hp.grabT = std::min(8.f, std::max(0.5f, hp.grabT0 * expf((reach - hp.reach0) * 3.f)));
+                float tgt[3] = {r.o[0] + r.d[0] * hp.grabT + hp.off[0], r.o[1] + r.d[1] * hp.grabT + hp.off[1], r.o[2] + r.d[2] * hp.grabT + hp.off[2]};
+                float k = std::min(1.f, mdt * 16.f);
+                float pos[3] = {g->pose.position.x + (tgt[0] - g->pose.position.x) * k, g->pose.position.y + (tgt[1] - g->pose.position.y) * k,
+                                g->pose.position.z + (tgt[2] - g->pose.position.z) * k};
                 g->pose.position = {pos[0], pos[1], pos[2]};
                 g->pose.orientation = facingTilt(pos, hpos);
+                if (!g->hud && hp.gd0 > 0 && hp.gw0 > 0) {
+                    float dx = pos[0] - hpos[0], dz = pos[2] - hpos[2];
+                    float sc = std::min(4.f, std::max(0.3f, sqrtf(dx * dx + dz * dz) / hp.gd0));
+                    g->wm = hp.gw0 * sc; g->hm = hp.gh0 * sc;
+                    if (g->freeform && g->cw > 0) g->mpp = g->wm / g->cw;
+                }
                 r.len = hp.grabT; r.hit = true;
                 hitPanel[h] = g->id; hitKind[h] = 2;
                 continue;
@@ -8103,7 +8184,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 uiPulse(h, 0.2f, 10);
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 float q[3] = {r.o[0] + r.d[0] * best - p->pose.position.x, r.o[1] + r.d[1] * best - p->pose.position.y, r.o[2] + r.d[2] * best - p->pose.position.z};
-                hp.resize = p->id; hp.resW0 = p->wm; hp.resL0 = fabsf(dot3(q, ax));
+                hp.resize = p->id; hp.resW0 = p->wm; hp.resL0 = fabsf(dot3(q, ax)); hp.resR0 = p->curved ? p->radius : 0;
+                if (p->curved && p->radius > 0.3f) hp.resL0 = fabsf(curvedArc(p, r.o, r.d));
             }
             continue;
         }
@@ -8120,6 +8202,10 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             uiPulse(h, 0.2f, 10);
             for (UiPanel *p : g_ui) if (p->id == hitPanel[h]) {
                 hp.grab = p->id; hp.grabT = best;
+                hp.grabT0 = best;
+                hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
+                hp.gw0 = p->wm; hp.gh0 = p->hm;
+                { float dx = p->pose.position.x - hpos[0], dz = p->pose.position.z - hpos[2]; hp.gd0 = std::max(0.3f, sqrtf(dx * dx + dz * dz)); }
                 hp.off[0] = p->pose.position.x - (r.o[0] + r.d[0] * best);
                 hp.off[1] = p->pose.position.y - (r.o[1] + r.d[1] * best);
                 hp.off[2] = p->pose.position.z - (r.o[2] + r.d[2] * best);

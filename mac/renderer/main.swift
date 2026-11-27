@@ -115,7 +115,6 @@ final class MouseBridge {
     private let lock = NSLock()
     private var active = false, inVR = false
     private var bounds = CGRect.zero
-    private var push: Double = 0
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
 
@@ -130,7 +129,7 @@ final class MouseBridge {
     private func ensureTap() {
         guard tap == nil else { return }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel]
+                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel, .keyDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         let cb: CGEventTapCallBack = { _, type, ev, refcon in
             guard let refcon else { return Unmanaged.passUnretained(ev) }
@@ -157,22 +156,7 @@ final class MouseBridge {
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
-        if !vr {
-            guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
-            let p = ev.location
-            var along = 0.0
-            if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
-            if along == 0 { push = 0; return pass }
-            push += along
-            if push < 60 { return pass }   // (hay que seguir empujando contra el borde: así no pasa sin querer)
-            push = 0
-            lock.lock(); inVR = true; lock.unlock()
-            CGAssociateMouseAndMouseCursorPosition(0)
-            let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
-            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f}", u, v))
-            print("[mouse] El mouse pasó al visor")
-            return nil
-        }
+        if !vr { return pass }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             pendX += dx; pendY += dy
@@ -181,6 +165,14 @@ final class MouseBridge {
             flush()
             let left = type == .leftMouseDown || type == .leftMouseUp, down = type == .leftMouseDown || type == .rightMouseDown
             send("{\"type\":\"vmouse\",\"btn\":\(left ? 1 : 2),\"down\":\(down)}")
+        case .keyDown:
+            // Esc: el mouse vuelve a la Mac (por si algo falla en el visor, la Mac nunca queda sin mouse)
+            if ev.getIntegerValueField(.keyboardEventKeycode) == 53 {
+                send("{\"type\":\"vmouse\",\"off\":true}")
+                back(u: 0.5, v: 0.5)
+                return nil
+            }
+            return pass
         case .scrollWheel:
             let sc = Double(ev.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
             if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f}", sc)) }
@@ -195,6 +187,17 @@ final class MouseBridge {
         if pendX == 0 && pendY == 0 { return }
         send(String(format: "{\"type\":\"vmouse\",\"dx\":%.1f,\"dy\":%.1f}", pendX, pendY))
         pendX = 0; pendY = 0
+    }
+
+    /// El visor pide el mouse (miraste otra ventana del visor): la Mac lo suelta y sus movimientos van al visor
+    func enter() {
+        DispatchQueue.main.async { [self] in
+            lock.lock(); let ok = active && !inVR; if ok { inVR = true }; lock.unlock()
+            guard ok else { if !active { send("{\"type\":\"vmouse\",\"off\":true}") }; return }
+            pendX = 0; pendY = 0
+            CGAssociateMouseAndMouseCursorPosition(0)
+            print("[mouse] El mouse pasó al visor (miraste otra ventana)")
+        }
     }
 
     /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí
@@ -2553,7 +2556,10 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             // Resolución real de la pantalla (píxeles, no puntos), hasta 2560 de ancho para que el texto se lea bien
             let pixW = Double(CGDisplayCopyDisplayMode(d.displayID)?.pixelWidth ?? d.width * 2)
             let pixH = pixW * Double(d.height) / Double(max(d.width, 1))
-            let scale = min(1.0, Double(DESK_MAX_W) / max(pixW, 1))
+            // VRmin OS: el límite es de píxeles (lo que entra en el ancho elegido con forma 16:10), hasta 4096 de ancho
+            // (el máximo del video): así las ultrawide no quedan bajitas (antes 32:9 salía de 2560 × 720)
+            let budget = min(4_800_000.0, Double(DESK_MAX_W) * Double(DESK_MAX_W) * 0.625 * 1.2)
+            let scale = min(1.0, 4096 / max(pixW, 1), (budget / max(pixW * pixH, 1)).squareRoot())
             cfg.width = max(2, Int(pixW * scale) & ~1)
             cfg.height = max(2, Int(pixH * scale) & ~1)
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
@@ -3466,6 +3472,7 @@ final class Lobby {
         case "vmouse":
             // VRmin OS: el puntero del visor volvió a la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
             if m.back == true { MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5)) }
+            else if m.mode == "vr" { MouseBridge.shared.enter() }
         case "ultrawide":
             // VRmin OS: la pantalla principal de la Mac pasa a ser ultrawide (21:9 o 32:9), como en visionOS; 0 = normal
             setUltrawide(m.aspect ?? 0)
@@ -3568,6 +3575,7 @@ final class Lobby {
             DispatchQueue.global(qos: .userInitiated).async { [self] in _ = runScript("cerrar_juego.sh", []) }
         case "desk":
             if let on = m.on, on != desktopOn { toggleDesktop() }
+            if m.on == false && wide.displayID != 0 { setUltrawide(0) }   // VRmin OS: al cerrarla, la pantalla vuelve a la normal
             if m.on == true { deskEncoder.requestKey() }
             last2D = ""
         case "mouse":
@@ -3768,7 +3776,7 @@ final class Lobby {
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
-    func deskOff() { if desktopOn { toggleDesktop() } }
+    func deskOff() { if desktopOn { toggleDesktop() }; if wide.displayID != 0 { setUltrawide(0) } }
 
     // MARK: Por cuadro
     private func vec(_ a: [Float], _ i: Int) -> SIMD3<Float> { SIMD3<Float>(a[i], a[i + 1], a[i + 2]) }

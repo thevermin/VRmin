@@ -117,7 +117,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
-    /// VRmin OS: el mouse de la Mac en el visor: 0 entra (u, v del borde), 1 se mueve (dx, dy), 2 botón (1 izquierdo / 2 derecho, apretado), 3 rueda
+    /// VRmin OS: el mouse de la Mac en el visor (4: se cerró la pantalla de la Mac; lo demás llega directo a la parte nativa)
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
@@ -176,13 +176,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
-        // El mouse de la Mac, cuando sale por un borde de su pantalla, maneja las ventanas del visor (como en visionOS)
-        Link.vmouse = o -> {
-            if (o.optBoolean("enter")) { nativeMouse(0, (float) o.optDouble("u", 0.5), (float) o.optDouble("v", 0.5)); OsLog.i("El mouse de la Mac pasó al visor"); }
-            else if (o.has("btn")) nativeMouse(2, o.optInt("btn", 1), o.optBoolean("down") ? 1 : 0);
-            else if (o.has("scroll")) nativeMouse(3, (float) o.optDouble("scroll", 0), 0);
-            else nativeMouse(1, (float) o.optDouble("dx", 0), (float) o.optDouble("dy", 0));
-        };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -852,6 +845,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
         show(tv, tv.desk.view());
         tv.desk.start();
+        // la forma que elegiste (al cerrar la pantalla, la Mac vuelve a la normal; al abrirla, se pide de nuevo)
+        float uw = prefs().getFloat("ultrawide", 0f);
+        if (uw > 0) Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", uw) + "}");
         return tv;
     }
 
@@ -1369,7 +1365,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }
-        @Override public void setUltrawide(double aspect) { Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = ""; }
+        @Override public void setUltrawide(double aspect) {
+            prefs().edit().putFloat("ultrawide", (float) aspect).apply();   // (se vuelve a pedir cada vez que abrís la pantalla de la Mac)
+            Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = "";
+        }
     };
 
     private void closePanel(int id) {

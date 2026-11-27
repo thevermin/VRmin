@@ -37,8 +37,6 @@ final class Link {
     }
 
     static final Link I = new Link();
-    /** VRmin OS: el mouse de la Mac que pasó al visor (lo maneja la sala VR). */
-    static volatile java.util.function.Consumer<JSONObject> vmouse;
     private static final String TAG = "QVB2D";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -459,7 +457,6 @@ final class Link {
         try {
             JSONObject o = new JSONObject(t);
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
-            if ("vmouse".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> m = vmouse; if (m != null) m.accept(o); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;
             lastState = o;
             ui.post(() -> { for (Listener l : listeners) l.onState(o); });
