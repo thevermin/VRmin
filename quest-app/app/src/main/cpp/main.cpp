@@ -7146,6 +7146,18 @@ static void placePanel(App &app, UiPanel *p) {
         // VRmin OS: el grupo de widgets, un poco más abajo que la vista y más cerca que la pantalla principal; el dock,
         // más abajo y más cerca todavía (inclinado hacia vos); otros paneles, a los costados
         int n = p->id - WIDGET_BASE_ID;
+        if (n >= 0x90 && n <= 0x9F) {
+            // Las pantallas de VRmin OS (Juegos, Mac, Ajustes): delante tuyo, a la altura de la vista
+            float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
+            float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+            if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
+            float d = n == 0x90 ? 1.5f : 1.2f;
+            float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
+            p->pose.position = {pos[0], pos[1], pos[2]};
+            p->pose.orientation = facingTilt(pos, app.headPos);
+            p->placed = true;
+            return;
+        }
         if (n >= 0x82 && n <= 0x84) {
             // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
             float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};

@@ -11,6 +11,18 @@ final class I18nEn {
         m.put("Espacio", "Space");
         m.put("Juego", "Game");
         m.put("Inicio", "Home");
+        m.put("Conectate a tu Mac para ver tus juegos.", "Connect to your Mac to see your games.");
+        m.put("Ver pantalla", "Show screen");
+        m.put("Conectada", "Connected");
+        m.put("Buscando… Abrí VRmin Host en la Mac, en la misma red Wi-Fi.", "Searching… Open VRmin Host on the Mac, on the same Wi-Fi network.");
+        m.put("Por cable USB", "By USB cable");
+        m.put("En tu red", "On your network");
+        m.put("Ver tus manos reales", "See your real hands");
+        m.put("Más ajustes", "More settings");
+        m.put("Abrir", "Open");
+        m.put("Sí", "Yes");
+        m.put("No", "No");
+        m.put("Cerrar", "Close");
         m.put("Apps", "Apps");
         m.put("Lugares", "Places");
         m.put("Mostrar widgets", "Show widgets");

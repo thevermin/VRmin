@@ -163,6 +163,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         startWidgets();
+        setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
+        ui.postDelayed(() -> { if (!panels.containsKey(HOME_ID)) toggleHome(); }, 800);   // (se entra al inicio, como en visionOS)
         askCamera();
         nativeSetGameHands(prefs().getBoolean("gameHands", false));
         nativeSetHandGestures(prefs().getBoolean("handGestures", true));
@@ -190,7 +192,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 // Otro juego: sus propios ángulos de las manos
                 if (o != null) { String g = o.optString("gameName", ""); if (!g.equals(handGame)) { handGame = g; applyHandAngles(); } }
                 if (o != null) loading.onState(o);
-                if (o != null && !panels.containsKey(TV_ID)) ui.post(() -> ensureTv());   // (VRmin OS: al conectarte, la pantalla de la Mac)
+                ui.post(() -> refreshApps());   // (VRmin OS: Juegos y Mac al día)
                 if (o == null || !o.has("typing")) return;
                 boolean t = o.optBoolean("typing");
                 if (t != lastTyping) {
@@ -491,7 +493,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /** Paquete de la Mac para la interfaz (estado, escritorio o ventana). Llega en el hilo de red. */
     void onUiPacket(byte[] data) { Link.I.handlePacket(data, data.length); }
 
-    void onNativeConnection(boolean connected, String name) { Link.I.bridgeConnection(connected, name); }
+    void onNativeConnection(boolean connected, String name) { Link.I.bridgeConnection(connected, name); runOnUiThread(this::refreshApps); }
 
     /** Primer mensaje para esa Mac (clave o código), o "" si hay que esperar el código. Llega en el hilo de red. */
     String authFor(String mac) { String a = Link.I.authJson(mac); return a == null ? "" : a; }
@@ -541,6 +543,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
         } catch (Exception ignored) { }
         Link.I.setBridgeMacs(list);
+        runOnUiThread(this::refreshApps);
     }
 
     /** Puntero de un control sobre un panel: 0 mover, 1 apretar, 2 arrastrar, 3 soltar, 4 rueda, 5 salió. */
@@ -871,6 +874,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private static final int HOME_ID = Widgets.BASE_ID + 0x82, CHEVRON_ID = Widgets.BASE_ID + 0x83, CONTROL_ID = Widgets.BASE_ID + 0x84;
     private int homeTab = 0;
     private boolean widgetsHidden = false;
+    private static final int GAMES_ID = Widgets.BASE_ID + 0x90, MAC_ID = Widgets.BASE_ID + 0x91, SETTINGS_ID = Widgets.BASE_ID + 0x92;
 
     /// El botón del menú (o mirar el borde de la mano): abre o cierra el inicio delante tuyo
     private void toggleHome() {
@@ -899,18 +903,17 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
             rows = new HomeUi.Item[][]{r};
         } else {
-            rows = new HomeUi.Item[][]{
-                    {new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); openMenuTab("games"); }),
-                     new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openMenuTab("desk"); }),
-                     new HomeUi.Item("studio", I18n.t("Studio"), false, () -> { closePanel(HOME_ID); openMenuTab("room"); })},
-                    {new HomeUi.Item("cable", I18n.t("Conexión"), false, () -> { closePanel(HOME_ID); openMenuTab("macs"); }),
-                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openMenuTab("settings"); })}};
+            rows = new HomeUi.Item[][]{{
+                    new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); openApp(GAMES_ID); }),
+                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openApp(MAC_ID); }),
+                    new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openApp(SETTINGS_ID); })}};
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
     }
 
     private void setWidgetsHidden(boolean on) {
         widgetsHidden = on;
+        prefs().edit().putBoolean("widgetsOn", !on).apply();
         Panel g = panels.get(Widgets.GROUP_ID);
         if (g != null && g.root != null) g.root.setVisibility(on ? View.INVISIBLE : View.VISIBLE);
         nativeSetPanelNoTouch(Widgets.GROUP_ID, on);
@@ -952,6 +955,54 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         };
         show(p, HomeUi.control(c, status, t, am.getStreamVolume(vs), am.getStreamMaxVolume(vs), v -> am.setStreamVolume(vs, v, 0)));
     }
+
+    // ------------------------------------------------------------------ las pantallas de VRmin OS (Juegos, Mac, Ajustes)
+    private String appKey = "";
+
+    /// Abre una pantalla (si ya estaba abierta, la cierra)
+    private void openApp(int id) {
+        if (panels.containsKey(id)) { closePanel(id); return; }
+        int w = id == GAMES_ID ? 920 : 620, h = id == GAMES_ID ? 640 : id == MAC_ID ? 380 : 300;
+        Panel p = createPanel(id, w, h, (id == GAMES_ID ? 1.25f : 0.85f), false);
+        if (p == null) return;
+        appKey = "";
+        renderApp(id);
+    }
+
+    private void renderApp(int id) {
+        Panel p = panels.get(id);
+        if (p == null) return;
+        Context c = p.pres.getContext();
+        View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
+                : id == MAC_ID ? OsScreens.mac(c, osActions)
+                : OsScreens.settings(c, prefs().getBoolean("realHands", true), osActions);
+        show(p, v);
+    }
+
+    /// La Mac mandó su estado: se actualizan las pantallas abiertas (solo si cambió lo que muestran)
+    private void refreshApps() {
+        org.json.JSONObject st = Link.I.state();
+        String key = (st == null ? "" : st.optJSONArray("games") + "|" + st.optBoolean("busy") + st.optBoolean("game") + st.optString("gameName"))
+                + "|" + Link.I.isConnected() + Link.I.macs().size() + (Link.I.target() == null ? "" : Link.I.target().name);
+        if (key.equals(appKey)) return;
+        appKey = key;
+        if (panels.containsKey(GAMES_ID)) renderApp(GAMES_ID);
+        if (panels.containsKey(MAC_ID)) renderApp(MAC_ID);
+        // Esa Mac pide el código de emparejamiento: se muestra la pantalla de siempre para escribirlo
+        if (Link.I.pairingMac() != null && !panels.containsKey(WRIST_ID)) openMenu("macs");
+    }
+
+    private final OsScreens.Actions osActions = new OsScreens.Actions() {
+        @Override public void play(String gameId) { Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
+        @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
+        @Override public void quitGame() { Link.I.send("{\"type\":\"quitgame\"}"); }
+        @Override public void connect(Link.Mac m) { Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID); }
+        @Override public void disconnect() { Link.I.disconnect(); appKey = ""; renderApp(MAC_ID); }
+        @Override public void showMacScreen() { closePanel(MAC_ID); openMenuTab("desk"); }
+        @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
+        @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
+        @Override public void moreSettings() { closePanel(SETTINGS_ID); openMenu("settings"); }
+    };
 
     private void closePanel(int id) {
         Panel p = panels.remove(id);
