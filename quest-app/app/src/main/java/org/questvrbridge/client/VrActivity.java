@@ -1079,6 +1079,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 new HomeUi.Row("stats", I18n.t("Rendimiento"), perf, () -> { setWidget("performance.js", !perf); showControl(p); }),
                 new HomeUi.Row("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); bringApp(SETTINGS_ID); }),
         };
+        if (browser != null && browser.media() != null) {   // lo que suena en el navegador
+            final BrowserApp br = browser;
+            d.np = br.media();
+            d.npToggle = () -> br.mediaControl("toggle");
+            d.npNext = () -> br.mediaControl("next");
+            d.npPrev = () -> br.mediaControl("prev");
+        }
         d.volume = am.getStreamVolume(vs);
         d.volumeMax = am.getStreamMaxVolume(vs);
         d.setVolume = v -> am.setStreamVolume(vs, v, 0);
@@ -1315,6 +1322,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         appKey = "";
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
+            browser.onMedia(() -> { Panel cp = panels.get(CONTROL_ID); if (cp != null) showControl(cp); });
             showCropped(p, browser.view());
             return;
         }

@@ -1287,7 +1287,6 @@ struct UiPanel {
     bool freeResize = false;                // (ancho y alto por separado; si no, las esquinas mantienen la forma)
     double cropSentAt = 0;
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
-    int group = 0;                          // VRmin OS: ventanas pegadas como imán (mismo número = mismo grupo)
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
     float cornerPx = 0;                     // el redondeo de su vidrio, en píxeles de su imagen (0 = no se sabe)
     float liftX = 0, liftV = 0;             // agarrada: se acerca; al soltarla vuelve con un resorte (posición y velocidad)
@@ -2159,7 +2158,7 @@ struct App {
     struct HandPtr { int hover = -1; int down = -1; int grab = -1; bool trig = false; float grabT = 1, off[3] = {0, 0, 0}; int tick = 0;
                      int resize = -1; float resW0 = 0, resL0 = 0, resR0 = 0;        // VRmin OS: cambiando el tamaño desde una esquina
                      float grabT0 = 0, reach0 = 0, gw0 = 0, gh0 = 0, gd0 = 0;       // VRmin OS: al agarrar (para empujar, tirar y la escala)
-                     int grabGroup = 0; std::vector<std::pair<int, std::array<float, 3>>> gOff; } hp[2];   // moviendo un grupo entero
+                     } hp[2];
     int lastHover = -1;   // panel que recibió el último "hover" (para avisarle cuando el puntero se va)
     // 3D: imagen de cada ojo armada desde la TV + la profundidad
     // Teletransporte (joystick derecho hacia abajo)
@@ -6262,6 +6261,14 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             float k = 0.0045f * std::max(0.6f, r.len);
             float q[20];
             const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+            // una sombrita suave abajo (sobre fondos blancos no se pierde)
+            for (int j = 0; j < 4; j++) {
+                for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * (cr[j][1] - 0.25f)) * k * 2.1f;
+                q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
+            }
+            glUniform1f(app.uRound, 3); glUniform1f(app.uAspect, 1); glUniform1f(app.uSoft, 0.85f);
+            glUniform4f(app.uCol, 0, 0, 0, r.hit ? 0.45f : 0.3f);
+            drawQuad(app, q);
             for (int j = 0; j < 4; j++) {
                 for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * cr[j][1]) * k;
                 q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
@@ -7955,82 +7962,9 @@ static void palmMenuUpdate(App &app, XrTime time, const XrView &head) {
 }
 
 // ---------------------------------------------------------------- VRmin OS: ventanas pegadas como imán
-// Al soltar una ventana al lado de otra, se acomoda pegada a ella y quedan en grupo: una barrita debajo del grupo las
-// mueve juntas. Mover una sola (con su propia barrita) y soltarla lejos la saca del grupo.
-static int g_nextGroup = 1;
-static int g_groupHot[2] = {0, 0};   // la barrita de qué grupo apunta cada mano
-static bool groupable(const UiPanel *p) {
-    return p->closable && !p->curved && !p->parent && !p->hud && p->placed && !p->dead && p->closeAt == 0 && !(p->tv && fixedScreenEnv());
-}
 static void axesOf(const UiPanel *p, float ax[3], float ay[3], float n[3]) {
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ey, ay); rotate(p->pose.orientation, ez, n);
-}
-static void leaveGroup(UiPanel *g) {
-    int gid = g->group;
-    if (!gid) return;
-    g->group = 0;
-    int n = 0; UiPanel *last = nullptr;
-    for (UiPanel *p : g_ui) if (p->group == gid) { n++; last = p; }
-    if (n == 1) last->group = 0;   // (una sola ya no es un grupo)
-}
-static void trySnap(UiPanel *g, const float head[3]) {
-    if (!groupable(g)) return;
-    UiPanel *best = nullptr; float bestGap = 1e9f; int side = 0;
-    for (UiPanel *q : g_ui) {
-        if (q == g || !groupable(q)) continue;
-        float ax[3], ay[3], n[3]; axesOf(q, ax, ay, n);
-        float rel[3] = {g->pose.position.x - q->pose.position.x, g->pose.position.y - q->pose.position.y, g->pose.position.z - q->pose.position.z};
-        float rx = dot3(rel, ax), ry = dot3(rel, ay), rz = dot3(rel, n);
-        if (fabsf(rz) > 0.35f || fabsf(ry) > 0.5f * std::max(q->hm, g->hm)) continue;
-        float gap = fabsf(rx) - (q->wm / 2 + g->wm / 2);
-        if (gap < 0.15f && gap > -0.5f * std::min(q->wm, g->wm) && fabsf(gap) < bestGap) { best = q; bestGap = fabsf(gap); side = rx > 0 ? 1 : -1; }
-    }
-    if (!best) { leaveGroup(g); return; }
-    float ax[3], ay[3], n[3]; axesOf(best, ax, ay, n);
-    float k = side * (best->wm / 2 + g->wm / 2 + 0.03f);
-    float pos[3] = {best->pose.position.x + ax[0] * k, best->pose.position.y + ax[1] * k, best->pose.position.z + ax[2] * k};
-    g->pose.position = {pos[0], pos[1], pos[2]};
-    g->pose.orientation = facingTilt(pos, head);   // (un poco girada hacia vos: el grupo queda en arco)
-    if (!best->group) best->group = g_nextGroup++;
-    if (g->group && g->group != best->group) { int old = g->group; for (UiPanel *p : g_ui) if (p->group == old) p->group = best->group; }
-    g->group = best->group;
-}
-/// La barrita de cada grupo: debajo del medio del grupo, más abajo que las de cada ventana
-struct GroupBar { int gid; float c[3], ax[3], ay[3], n[3]; };
-static std::vector<GroupBar> groupBars() {
-    std::vector<GroupBar> out;
-    std::vector<int> seen;
-    for (UiPanel *p : g_ui) {
-        if (!p->group || std::find(seen.begin(), seen.end(), p->group) != seen.end()) continue;
-        seen.push_back(p->group);
-        float c[3] = {0, 0, 0}, bottom = 1e9f; int n = 0;
-        for (UiPanel *q : g_ui) if (q->group == p->group && groupable(q)) {
-            c[0] += q->pose.position.x; c[1] += q->pose.position.y; c[2] += q->pose.position.z; n++;
-            bottom = std::min(bottom, q->pose.position.y - q->hm / 2);
-        }
-        if (n < 2) continue;
-        for (float &v : c) v /= n;
-        UiPanel *mid = nullptr; float md = 1e9f;
-        for (UiPanel *q : g_ui) if (q->group == p->group && groupable(q)) {
-            float dx = q->pose.position.x - c[0], dz = q->pose.position.z - c[2], d = dx * dx + dz * dz;
-            if (d < md) { md = d; mid = q; }
-        }
-        GroupBar b; b.gid = p->group;
-        axesOf(mid, b.ax, b.ay, b.n);
-        b.c[0] = c[0]; b.c[1] = bottom - 0.12f; b.c[2] = c[2];
-        out.push_back(b);
-    }
-    return out;
-}
-static bool hitGroupBar(const GroupBar &b, const float o[3], const float d[3], float &t) {
-    float den = dot3(d, b.n);
-    if (fabsf(den) < 1e-4f) return false;
-    float co[3] = {b.c[0] - o[0], b.c[1] - o[1], b.c[2] - o[2]};
-    t = dot3(co, b.n) / den;
-    if (t <= 0) return false;
-    float q[3] = {o[0] + d[0] * t - b.c[0], o[1] + d[1] * t - b.c[1], o[2] + d[2] * t - b.c[2]};
-    return fabsf(dot3(q, b.ax)) <= 0.13f && fabsf(dot3(q, b.ay)) <= 0.03f;
 }
 
 static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::vector<Bar> &bars) {
@@ -8082,25 +8016,48 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         mYaw += g_mouseDX * mRad; mPitch -= g_mouseDY * mRad;
         mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
         mYaw = remainderf(mYaw, 6.2831853f);
-        // el puntero nunca se pierde: queda sobre las ventanas o apenas afuera de ellas (la más cercana adonde apunta)
+        // el puntero nunca se pierde: queda sobre las ventanas o apenas afuera de ellas (la más cercana adonde apunta).
+        // Se mide sobre la ventana misma (su plano o su curva), no con ángulos: así las inclinadas o curvas no lo frenan antes del borde
         {
-            float bestD = 1e9f, bY = mYaw, bP = mPitch, bL = mDist;
+            const float cpch = cosf(mPitch), d[3] = {sinf(mYaw) * cpch, sinf(mPitch), -cosf(mYaw) * cpch};
+            float bestE = 1e9f, bQ[3] = {0, 0, 0};
             for (UiPanel *p : g_ui) {
                 if (p->dead || p->closeAt > 0 || !p->ready || !p->placed || !panelShown(p) || p->hud || hiddenByLoading(p)) continue;
                 if (g_inGameNow && !panelInGame(p)) continue;
-                float dir[3] = {p->pose.position.x - hpos[0], p->pose.position.y - hpos[1], p->pose.position.z - hpos[2]};
-                float l = sqrtf(dot3(dir, dir));
+                float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
+                const float P[3] = {p->pose.position.x, p->pose.position.y, p->pose.position.z};
+                float op[3] = {hpos[0] - P[0], hpos[1] - P[1], hpos[2] - P[2]};
+                float l = sqrtf(dot3(op, op));
                 if (l < 0.2f) continue;
-                float cy = atan2f(dir[0], -dir[2]), cp = asinf(std::max(-1.f, std::min(1.f, dir[1] / l)));
-                float hw = p->curved && p->radius > 0.3f ? p->wm / 2 / std::max(p->radius, l) : atan2f(p->wm / 2, l);
-                float hh = atan2f(p->hm / 2, l), m = atan2f(0.05f, l);
-                float bar = noBarOs(p) ? 0.f : atan2f(0.04f * chromeK(p), l);   // (abajo también la barrita y el puntito)
-                float dy = remainderf(mYaw - cy, 6.2831853f), dp = mPitch - cp;
-                float cyy = std::max(-hw - m, std::min(hw + m, dy)), cpp = std::max(-hh - m - bar, std::min(hh + m, dp));
-                float dd = (dy - cyy) * (dy - cyy) + (dp - cpp) * (dp - cpp);
-                if (dd < bestD) { bestD = dd; bY = cy + cyy; bP = cp + cpp; bL = l; }
+                const bool cur = p->curved && p->radius > 0.3f;
+                const float R = p->radius;
+                float lx, ly;
+                if (cur) {
+                    float cc[3] = {P[0] + n[0] * R, P[1] + n[1] * R, P[2] + n[2] * R};
+                    float oc[3] = {hpos[0] - cc[0], hpos[1] - cc[1], hpos[2] - cc[2]};
+                    float ox = dot3(oc, ax), oy = dot3(oc, ay), oz = dot3(oc, n), dx = dot3(d, ax), dy = dot3(d, ay), dz = dot3(d, n);
+                    float A = dx * dx + dz * dz, B = 2 * (ox * dx + oz * dz), C = ox * ox + oz * oz - R * R, disc = B * B - 4 * A * C;
+                    if (A < 1e-6f || disc < 0) { lx = atan2f(dx, -dz) * R; ly = dy * 1e3f; }
+                    else { float t = (-B + sqrtf(disc)) / (2 * A); lx = atan2f(ox + dx * t, -(oz + dz * t)) * R; ly = oy + dy * t; }
+                } else {
+                    float den = dot3(d, n);
+                    if (den > -0.05f) { lx = dot3(d, ax) * 1e3f; ly = dot3(d, ay) * 1e3f; }   // (no apunta hacia ella: hacia su borde más cercano)
+                    else { float t = -dot3(op, n) / den; lx = dot3(op, ax) + dot3(d, ax) * t; ly = dot3(op, ay) + dot3(d, ay) * t; }
+                }
+                const float m = 0.05f, bar = noBarOs(p) ? 0.f : 0.04f * chromeK(p);   // (abajo también la barrita y el puntito)
+                float clx = std::max(-p->wm / 2 - m, std::min(p->wm / 2 + m, lx)), cly = std::max(-p->hm / 2 - m - bar, std::min(p->hm / 2 + m, ly));
+                float e = sqrtf((lx - clx) * (lx - clx) + (ly - cly) * (ly - cly)) / l;
+                if (e < bestE) {
+                    bestE = e;
+                    for (int k = 0; k < 3; k++)
+                        bQ[k] = cur ? P[k] + n[k] * R + ax[k] * R * sinf(clx / R) - n[k] * R * cosf(clx / R) + ay[k] * cly
+                                    : P[k] + ax[k] * clx + ay[k] * cly;
+                }
             }
-            if (bestD < 1e8f) { mYaw = bY; mPitch = bP; mDist = bL; }
+            if (bestE > 1e-5f && bestE < 1e8f) {
+                float q[3] = {bQ[0] - hpos[0], bQ[1] - hpos[1], bQ[2] - hpos[2]}, l = sqrtf(dot3(q, q));
+                if (l > 0.1f) { mYaw = atan2f(q[0], -q[2]); mPitch = asinf(std::max(-1.f, std::min(1.f, q[1] / l))); mDist = l; }
+            }
         }
         g_mouseDX = g_mouseDY = 0;
         mScroll = g_mouseScroll; g_mouseScroll = 0;
@@ -8184,25 +8141,11 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 continue;
             }
         }
-        // VRmin OS: moviendo un grupo entero con su barrita
-        if (hp.grabGroup) {
-            if (released) {
-                for (UiPanel *p : g_ui) if (p->group == hp.grabGroup) saveLayout(p);
-                hp.grabGroup = 0; hp.gOff.clear();
-            } else {
-                hp.grabT = std::min(6.f, std::max(0.6f, hp.grabT * (1.f + stick.y * 0.02f)));
-                float at[3] = {r.o[0] + r.d[0] * hp.grabT, r.o[1] + r.d[1] * hp.grabT, r.o[2] + r.d[2] * hp.grabT};
-                for (auto &m : hp.gOff) for (UiPanel *p : g_ui) if (p->id == m.first && !p->dead)
-                    p->pose.position = {at[0] + m.second[0], at[1] + m.second[1], at[2] + m.second[2]};
-                r.len = hp.grabT; r.hit = true;
-                continue;
-            }
-        }
         // Moviendo una ventana: sigue al rayo (el joystick la acerca o la aleja)
         if (hp.grab >= 0) {
             UiPanel *g = nullptr;
             for (UiPanel *p : g_ui) if (p->id == hp.grab && !p->dead) g = p;
-            if (!g || released) { if (g) { trySnap(g, hpos); saveLayout(g); } hp.grab = -1; }
+            if (!g || released) { if (g) saveLayout(g); hp.grab = -1; }
             else {
                 // VRmin OS, como visionOS:
                 //  · acercar o alejar el control (o la mano) de tu cabeza tira o empuja la ventana, amplificado (y el joystick también)
@@ -8244,12 +8187,6 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             if (k == 1 && p->tv && g_deskVisible && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
             if (k && t < best) { best = t; hitPanel[h] = p->id; hitKind[h] = k; hu[h] = u; hv[h] = v; }
         }
-        int groupHit = 0;
-        for (const GroupBar &gb : groupBars()) {
-            float t;
-            if (hitGroupBar(gb, r.o, r.d, t) && t < best) { best = t; groupHit = gb.gid; hitPanel[h] = -1; hitKind[h] = 0; }
-        }
-        if (groupHit) { r.len = best; r.hit = false; g_groupHot[h] = groupHit; } else g_groupHot[h] = 0;
         if (hitPanel[h] >= 0) { r.len = best; r.hit = hitKind[h] == 1; markHot(hitPanel[h]); }
         // Apuntando a una pantalla que el láser no toca (y no a algo delante, como su barra o un menú): el láser no se ve
         // (un menú o una barra pegados a esa pantalla, apenas detrás, igual cuentan como «delante»)
@@ -8269,14 +8206,6 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             }
             continue;
         }
-        if (pressed && g_groupHot[h] && hp.down < 0) {
-            uiPulse(h, 0.2f, 10);
-            hp.grabGroup = g_groupHot[h]; hp.grabT = best; hp.gOff.clear();
-            float at[3] = {r.o[0] + r.d[0] * best, r.o[1] + r.d[1] * best, r.o[2] + r.d[2] * best};
-            for (UiPanel *p : g_ui) if (p->group == hp.grabGroup && !p->dead)
-                hp.gOff.push_back({p->id, {p->pose.position.x - at[0], p->pose.position.y - at[1], p->pose.position.z - at[2]}});
-            continue;
-        }
         // Agarrar la barrita para mover
         if (pressed && hitKind[h] == 2 && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
@@ -8293,7 +8222,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             continue;
         }
         // VRmin OS: tocaste en el aire (sin ninguna ventana): se cierran el centro de control y las ventanitas, como en visionOS
-        if (pressed && hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !g_groupHot[h] && !r.hidden && noTouchT > 1e8f) javaClose(-1);
+        if (pressed && hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !r.hidden && noTouchT > 1e8f) javaClose(-1);
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)
         if (hp.down >= 0) {
@@ -8427,14 +8356,6 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 }
             }
         }
-    }
-    for (const GroupBar &gb : groupBars()) {   // VRmin OS: la barrita de cada grupo
-        Bar b;
-        for (int k = 0; k < 3; k++) { b.c[k] = gb.c[k]; b.ax[k] = gb.ax[k]; b.ay[k] = gb.ay[k]; }
-        bool hot = g_groupHot[0] == gb.gid || g_groupHot[1] == gb.gid || app.hp[0].grabGroup == gb.gid || app.hp[1].grabGroup == gb.gid;
-        b.hw = hot ? 0.12f : 0.09f; b.hh = hot ? 0.008f : 0.006f;
-        b.hot = hot; b.a = hot ? 0.9f : 0.5f;
-        bars.push_back(b);
     }
     // La ventana que movés se acerca un poco (y al soltarla se asienta con un resorte)
     for (UiPanel *p : g_ui) {

@@ -27,6 +27,13 @@ final class BrowserApp {
     private final EditText address;
     private final View root;
 
+    /** El de una computadora con Linux, con la versión de Chrome que trae el motor web del Quest */
+    static String desktopAgent(String mobile) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9.]+)").matcher(mobile);
+        String v = m.find() ? m.group(1) : "130.0.0.0";
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + v + " Safari/537.36";
+    }
+
     BrowserApp(Context c, Host host, String startUrl) {
         web = new WebView(c);
         WebSettings s = web.getSettings();
@@ -36,14 +43,35 @@ final class BrowserApp {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // como el navegador del Quest: las páginas de computadora (Spotify, etc. no abren con un navegador «de celular»)
+        s.setUserAgentString(desktopAgent(s.getUserAgentString()));
+        s.setDatabaseEnabled(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);   // (los inicios de sesión que abren otra ventana: se abren acá)
+        s.setSupportMultipleWindows(false);
+        android.webkit.CookieManager.getInstance().setAcceptCookie(true);
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);   // (iniciar sesión con Google, Facebook…)
+        web.addJavascriptInterface(new Object() {   // (lo que suena en la página: solo lo cuenta, para el centro de control)
+            @android.webkit.JavascriptInterface public void report(String json) { onMediaReport(json); }
+        }, "vrminMedia");
         web.setBackgroundColor(Color.WHITE);
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            // la música y los videos protegidos (Spotify, Netflix…) piden permiso para el contenido protegido: sí
+            @Override public void onPermissionRequest(android.webkit.PermissionRequest r) {
+                for (String res : r.getResources())
+                    if (android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(res)) {
+                        r.grant(new String[]{android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID});
+                        return;
+                    }
+                r.deny();
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String sch = r.getUrl().getScheme();
                 return sch == null || !(sch.equals("http") || sch.equals("https"));   // (solo páginas web)
             }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap f) { if (!address.hasFocus()) address.setText(shortUrl(url)); }
+            @Override public void onPageFinished(WebView v, String url) { v.evaluateJavascript(MEDIA_WATCH, null); }
         });
         // al tocar la página, el teclado escribe en ella
         web.setOnTouchListener((v, e) -> {   // (si el teclado está abierto, escribe en la página que tocaste)
@@ -105,6 +133,67 @@ final class BrowserApp {
         root = OsScreens.window(c, I18n.t("Navegador"), col, false);
         go(startUrl == null || startUrl.isEmpty() ? HOME : startUrl);
     }
+
+    // ---------------------------------------------------------------- lo que se está reproduciendo
+    /** Lo que suena en el navegador (como «Ahora suena» en el centro de control de visionOS). */
+    static final class Media {
+        String title = "", artist = "", art = ""; boolean playing; android.graphics.Bitmap image;
+    }
+    private Media media;                  // (null = no suena nada)
+    private Runnable onMedia = () -> { };
+
+    /** Cada segundo, la página cuenta qué suena (los datos que la misma página le da al sistema: título, artista y tapa). */
+    private static final String MEDIA_WATCH = "(function(){if(window.__vrm)return;window.__vrm=1;var last='';"
+            + "setInterval(function(){try{var ms=navigator.mediaSession,md=ms&&ms.metadata,els=document.querySelectorAll('audio,video'),pl=false,n=0;"
+            + "for(var i=0;i<els.length;i++){if(els[i].duration>0)n++;if(!els[i].paused&&!els[i].ended)pl=true;}"
+            + "if(ms&&ms.playbackState==='playing')pl=true;if(ms&&ms.playbackState==='paused')pl=false;"
+            + "var art='';if(md&&md.artwork&&md.artwork.length)art=md.artwork[md.artwork.length-1].src;"
+            + "var o=JSON.stringify({t:md?md.title:'',a:md?md.artist:'',art:art,p:pl,has:!!(md&&md.title)||n>0});"
+            + "if(o!==last){last=o;vrminMedia.report(o);}}catch(e){}},1000);})();";
+
+    /** Los botones de la página (Spotify, YouTube…), y si no los hay, el video o el audio directamente. */
+    private static final String MEDIA_CTRL = "(function(a){var s={toggle:['[data-testid=\"control-button-playpause\"]','.ytp-play-button','button[aria-label*=\"Pause\" i]','button[aria-label*=\"Play\" i]'],"
+            + "next:['[data-testid=\"control-button-skip-forward\"]','.ytp-next-button','button[aria-label*=\"Next\" i]'],"
+            + "prev:['[data-testid=\"control-button-skip-back\"]','.ytp-prev-button','button[aria-label*=\"Previous\" i]']}[a];"
+            + "for(var i=0;i<s.length;i++){var b=document.querySelector(s[i]);if(b){b.click();return;}}"
+            + "if(a==='toggle'){var e=document.querySelector('video,audio');if(e){if(e.paused)e.play();else e.pause();}}})";
+
+    private void onMediaReport(String json) {   // (hilo del motor web)
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json);
+            Media m = null;
+            if (o.optBoolean("has")) {
+                m = new Media();
+                m.title = o.optString("t"); m.artist = o.optString("a"); m.art = o.optString("art"); m.playing = o.optBoolean("p");
+                if (m.title.isEmpty()) m.title = web.getTitle() == null ? "" : web.getTitle();
+                Media old = media;
+                if (old != null && old.art.equals(m.art)) m.image = old.image;
+                else if (m.art.startsWith("https://")) loadArt(m);
+            }
+            final Media fm = m;
+            root.post(() -> { media = fm; onMedia.run(); });
+        } catch (Exception ignored) { }
+    }
+
+    private void loadArt(Media m) {
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(m.art).openConnection();
+                h.setConnectTimeout(5000); h.setReadTimeout(5000);
+                try (java.io.InputStream in = h.getInputStream()) {
+                    android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeStream(in);
+                    if (b != null) b = android.graphics.Bitmap.createScaledBitmap(b, 160, 160 * b.getHeight() / Math.max(1, b.getWidth()), true);
+                    final android.graphics.Bitmap fb = b;
+                    root.post(() -> { m.image = fb; if (media == m) onMedia.run(); });
+                }
+            } catch (Exception ignored) { }
+        }, "vrmin-tapa").start();
+    }
+
+    Media media() { return media; }
+    void onMedia(Runnable r) { onMedia = r; }
+    /** "toggle", "next" o "prev" */
+    void mediaControl(String action) { web.evaluateJavascript(MEDIA_CTRL + "('" + action + "')", null); }
 
     View view() { return root; }
     String url() { return web.getUrl(); }

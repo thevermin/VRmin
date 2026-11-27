@@ -110,6 +110,21 @@ final class Icons {
                 case "pause":
                     line(c, 9, 6, 9, 18); line(c, 15, 6, 15, 18);
                     break;
+                case "play":   // reproducir: un triángulo lleno
+                    p.moveTo(8, 5.5f); p.lineTo(18.5f, 12); p.lineTo(8, 18.5f); p.close(); c.drawPath(p, fill);
+                    break;
+                case "playing":   // pausar (lleno, como el de reproducir)
+                    r.set(7, 5.5f, 10.5f, 18.5f); c.drawRoundRect(r, 1, 1, fill);
+                    r.set(13.5f, 5.5f, 17, 18.5f); c.drawRoundRect(r, 1, 1, fill);
+                    break;
+                case "next":   // siguiente: dos triángulos hacia la derecha
+                    p.moveTo(4, 7); p.lineTo(12, 12); p.lineTo(4, 17); p.close();
+                    p.moveTo(12, 7); p.lineTo(20, 12); p.lineTo(12, 17); p.close(); c.drawPath(p, fill);
+                    break;
+                case "prev":   // anterior: dos triángulos hacia la izquierda
+                    p.moveTo(20, 7); p.lineTo(12, 12); p.lineTo(20, 17); p.close();
+                    p.moveTo(12, 7); p.lineTo(4, 12); p.lineTo(12, 17); p.close(); c.drawPath(p, fill);
+                    break;
                 case "minus":
                     line(c, 6, 12, 18, 12);
                     break;

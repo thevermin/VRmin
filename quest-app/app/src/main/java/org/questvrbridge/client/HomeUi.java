@@ -287,6 +287,7 @@ final class HomeUi {
         String date, time, status;
         Toggle[] toggles; Row[] rows;
         int volume, volumeMax; java.util.function.IntConsumer setVolume;
+        BrowserApp.Media np; Runnable npToggle, npNext, npPrev;   // (lo que suena; null = nada)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
         Runnable close;
     }
@@ -313,6 +314,51 @@ final class HomeUi {
         TextView st = text(c, d.status, 13, false, true);
         st.setGravity(Gravity.CENTER);
         t.addView(st);
+        if (d.np != null) {   // «Ahora suena», abajo de la hora: la tapa, el título, quién y los botones
+            t.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
+            LinearLayout np = new LinearLayout(c);
+            np.setOrientation(LinearLayout.VERTICAL);
+            np.setGravity(Gravity.CENTER_HORIZONTAL);
+            View art = new View(c);
+            GradientDrawable ab = new GradientDrawable();
+            ab.setColor(Color.argb(40, 255, 255, 255));
+            ab.setCornerRadius(dp(c, 10));
+            if (d.np.image != null) {
+                android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(c.getResources(), d.np.image);
+                art.setBackground(bd);
+                art.setClipToOutline(true);
+                art.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(c, 10)); }
+                });
+            } else art.setBackground(ab);
+            np.addView(art, new LinearLayout.LayoutParams(dp(c, 64), dp(c, 64)));
+            TextView tt = text(c, d.np.title, 14, true, false);
+            tt.setSingleLine(true); tt.setEllipsize(android.text.TextUtils.TruncateAt.END); tt.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
+            tl.topMargin = dp(c, 8);
+            np.addView(tt, tl);
+            if (!d.np.artist.isEmpty()) {
+                TextView ta = text(c, d.np.artist, 12, false, true);
+                ta.setSingleLine(true); ta.setEllipsize(android.text.TextUtils.TruncateAt.END); ta.setGravity(Gravity.CENTER);
+                np.addView(ta, new LinearLayout.LayoutParams(-1, -2));
+            }
+            LinearLayout bt = new LinearLayout(c);
+            bt.setOrientation(LinearLayout.HORIZONTAL);
+            bt.setGravity(Gravity.CENTER);
+            String[] ic = {"prev", d.np.playing ? "playing" : "play", "next"};
+            Runnable[] ac = {d.npPrev, d.npToggle, d.npNext};
+            for (int i = 0; i < 3; i++) {
+                final Runnable r = ac[i];
+                View b = round(c, ic[i], 36, Color.TRANSPARENT, Color.WHITE, false, v -> r.run());
+                LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+                if (i > 0) bl.leftMargin = dp(c, 8);
+                bt.addView(b, bl);
+            }
+            LinearLayout.LayoutParams btl = new LinearLayout.LayoutParams(-1, -2);
+            btl.topMargin = dp(c, 6);
+            np.addView(bt, btl);
+            t.addView(np, new LinearLayout.LayoutParams(-1, -2));
+        }
         cards.addView(t, new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H)));
         // 2 · botones redondos arriba, una lista y el volumen abajo
         LinearLayout m = card(c);
