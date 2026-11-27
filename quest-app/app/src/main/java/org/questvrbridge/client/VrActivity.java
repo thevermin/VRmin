@@ -117,6 +117,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
+    static native float nativePanelHeight(int id);
     /// VRmin OS: el mouse de la Mac en el visor (4: se cerró la pantalla de la Mac; lo demás llega directo a la parte nativa)
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
@@ -1221,6 +1222,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panel tv = panels.get(TV_ID);
         if (tv == null || a <= 0.2f || Math.abs(a - tvAspectNow) < 0.01f) return;
         tvAspectNow = a;
+        // al cambiar de forma, la pantalla mantiene su alto (la que agrandaste o achicaste, se queda de ese alto)
+        float keepH = nativePanelHeight(TV_ID);
+        if (keepH < 0.3f || keepH > 3f) keepH = 1.0f;
         // el panel, a la resolución de la imagen (hasta 4096 de ancho): si es otra forma, se arma de nuevo con ese tamaño
         int wantW = a >= 1.9f ? 4096 : 2560, wantH = Math.round(wantW / a) & ~1;
         if (Math.abs(tv.w - wantW) > 16 || Math.abs(tv.h - wantH) > 16) {
@@ -1233,8 +1237,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             tv = ensureTv(wantW, wantH, false);
             if (tv == null) return;
         }
-        float widthM = a < 1.9f ? 1.6f : a < 3f ? 2.2f : 2.8f;   // (normal · ancha 21:9 · ultra ancha 32:9)
-        float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.5f * 2.1f));   // (te rodean: curva de 1,5 m de radio)
+        float widthM = keepH * a;
+        float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.5f * 2.1f));   // (las anchas te rodean: curva de 1,5 m de radio)
         tv.cropW = tv.w; tv.cropH = tv.h;
         nativeSetCrop(TV_ID, tv.w, tv.h, widthM, curve);
         OsLog.i("Pantalla de la Mac: forma " + String.format(java.util.Locale.US, "%.2f", a) + " · " + tv.w + "×" + tv.h + " px · " + widthM + " m" + (curve > 0 ? " · curva" : ""));

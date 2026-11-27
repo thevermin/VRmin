@@ -1647,6 +1647,14 @@ Java_org_questvrbridge_client_VrActivity_nativeSetFreeform(JNIEnv *, jclass, jin
     }
 }
 
+/// VRmin OS: alto de una ventana en metros (0 si no existe)
+extern "C" JNIEXPORT jfloat JNICALL
+Java_org_questvrbridge_client_VrActivity_nativePanelHeight(JNIEnv *, jclass, jint id) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id && !p->dead) return p->hm;
+    return 0.f;
+}
+
 /// VRmin OS: la pantalla de la Mac toma la forma de su imagen (sin espacio vacío alrededor: la barrita queda pegada abajo).
 /// widthM: el ancho en metros (0: el que tenía); curve: cuánto se curva (las ultrawide te rodean, como en visionOS).
 extern "C" JNIEXPORT void JNICALL
@@ -1914,6 +1922,8 @@ static void networkLoop() {
                             g_mouseU = (float)jsonNum(t, "\"u\":"); g_mouseV = (float)jsonNum(t, "\"v\":");
                             g_mouseDeskW = std::max(100.f, (float)jsonNum(t, "\"w\":"));
                             g_mouseEnterReq = true; g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true;
+                            LOGI("VRmin OS mouse: entra u=%.3f v=%.3f w=%.0f", g_mouseU, g_mouseV, g_mouseDeskW);
+                            sendLog("VRmin OS: el mouse entró al visor (u %.2f, v %.2f)", g_mouseU, g_mouseV);
                         }
                         else if (t.find("\"btn\"") != std::string::npos) {
                             int bit = jsonNum(t, "\"btn\":") == 2 ? 2 : 1;
@@ -2126,7 +2136,7 @@ struct App {
     GLuint deskTex = 0;
     std::deque<Held> deskHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
-    GLint uVP = -1, uCol = -1, uRound = -1;
+    GLint uVP = -1, uCol = -1, uRound = -1, uAspect = -1, uSoft = -1;
     GLint uSx = -1, uSy = -1, uKeepA = -1;
     GLint uFilt = -1, uRect = -1, uAdj = -1, uWarm = -1, uTexel = -1, uStereo = -1;
     GLint u3Mode = -1;
@@ -2366,11 +2376,19 @@ void main() { uv = uvIn; gl_Position = VP * vec4(pos, 1.0); })";
 precision mediump float;
 uniform vec4 col;
 uniform float roundShape;
+uniform float aspect;   // (VRmin OS: largo / alto de la píldora)
+uniform float soft;     // (VRmin OS: 0 = borde nítido; más = borde suave, para la sombra)
 in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
-    if (roundShape > 1.5) {
+    if (roundShape > 2.5) {
+        // VRmin OS: una píldora de bordes limpios (como la barrita, el puntito y las esquinas de visionOS)
+        vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
+        float d = length(vec2(max(abs(p.x) - (aspect - 1.0), 0.0), p.y)) - 1.0;
+        float w = max(fwidth(d), 1e-4) + soft;
+        a *= 1.0 - smoothstep(-w, w * 0.5, d);
+    } else if (roundShape > 1.5) {
         // barrita para mover la ventana (bordes suaves)
         a *= 1.0 - smoothstep(0.55, 1.0, abs(uv.y * 2.0 - 1.0));
         a *= 1.0 - smoothstep(0.93, 1.0, abs(uv.x * 2.0 - 1.0));
@@ -2391,6 +2409,8 @@ void main() {
     app.uVP = glGetUniformLocation(app.lineProg, "VP");
     app.uCol = glGetUniformLocation(app.lineProg, "col");
     app.uRound = glGetUniformLocation(app.lineProg, "roundShape");
+    app.uAspect = glGetUniformLocation(app.lineProg, "aspect");
+    app.uSoft = glGetUniformLocation(app.lineProg, "soft");
     glGenVertexArrays(1, &app.lineVao);
     glGenBuffers(1, &app.lineVbo);
     glBindVertexArray(app.lineVao);
@@ -4789,7 +4809,7 @@ static void drawQuad(App &app, const float v[20]) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; };
+struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; float soft = 0.f; bool pill = false; };
 
 // ---------------------------------------------------------------------------
 // Manos: cada control se ve como un objeto (control remoto, celular, banana o lápiz), armado con cajitas.
@@ -6202,7 +6222,11 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             for (int a = 0; a < 3; a++) q[j * 5 + a] = b.c[a] + b.ax[a] * cr[j][0] * b.hw + b.ay[a] * cr[j][1] * b.hh;
             q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
         }
-        glUniform1f(app.uRound, 2);
+        if (b.pill) {   // VRmin OS: píldora nítida (el largo y el alto, para que las puntas sean redondas de verdad)
+            glUniform1f(app.uRound, 3);
+            glUniform1f(app.uAspect, std::max(1.f, b.hw / std::max(1e-5f, b.hh)));
+            glUniform1f(app.uSoft, b.soft);
+        } else glUniform1f(app.uRound, 2);
         glUniform4f(app.uCol, b.col, b.col, b.col, b.a);
         drawQuad(app, q);
     }
@@ -7699,8 +7723,8 @@ static float chromeK(const UiPanel *p) {
     float dx = p->pose.position.x - g_headPosNow[0], dy = p->pose.position.y - g_headPosNow[1], dz = p->pose.position.z - g_headPosNow[2];
     return std::min(2.6f, std::max(0.6f, sqrtf(dx * dx + dy * dy + dz * dz) / 1.3f));
 }
-static float barYOf(const UiPanel *p) { return -(p->hm / 2 + 0.024f * chromeK(p)); }
-static float dotXOf(const UiPanel *p) { return 0.058f * chromeK(p); }
+static float barYOf(const UiPanel *p) { return -(p->hm / 2 + 0.02f * chromeK(p)); }
+static float dotXOf(const UiPanel *p) { return 0.068f * chromeK(p); }
 /// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo, 3 el puntito para cerrar
 /// VRmin OS: en una ventana curva, a qué distancia del centro (medida sobre la curva) cae el rayo
 static float curvedArc(const UiPanel *p, const float o[3], const float d[3]) {
@@ -7741,9 +7765,9 @@ static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t,
         float arc = th * R;
         u = arc / p->wm + 0.5f; v = 0.5f - hy / p->hm;
         if (fabsf(arc) <= p->wm / 2 && fabsf(hy) <= p->hm / 2) return 1;
-        if (p->closable && fabsf(arc + dotXOf(p)) <= 0.016f * K && fabsf(hy - barY) <= 0.018f * K) return 3;   // VRmin OS: el puntito
-        if (p->closable && fabsf(fabsf(arc) - p->wm / 2) <= 0.035f * K && fabsf(hy + p->hm / 2) <= 0.035f * K) return 4;   // y las esquinas
-        if (fabsf(arc) <= 0.045f * K && fabsf(hy - barY) <= 0.018f * K) return 2;
+        if (p->closable && fabsf(arc + dotXOf(p)) <= 0.014f * K && fabsf(hy - barY) <= 0.016f * K) return 3;   // VRmin OS: el puntito
+        if (p->closable && fabsf(fabsf(arc) - p->wm / 2) <= 0.04f * K && fabsf(hy + p->hm / 2) <= 0.04f * K) return 4;   // y las esquinas
+        if (fabsf(arc) <= 0.06f * K && fabsf(hy - barY) <= 0.016f * K) return 2;
         return 0;
     }
     float den = dot3(d, n);
@@ -7755,9 +7779,9 @@ static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t,
     float lx = dot3(q, ax), ly = dot3(q, ay);
     u = lx / p->wm + 0.5f; v = 0.5f - ly / p->hm;
     if (fabsf(lx) <= p->wm / 2 && fabsf(ly) <= p->hm / 2) return 1;
-    if (p->closable && fabsf(lx + dotXOf(p)) <= 0.016f * K && fabsf(ly - barY) <= 0.018f * K) return 3;   // (antes que la barrita: están al lado)
-    if (p->closable && fabsf(fabsf(lx) - p->wm / 2) <= 0.035f * K && fabsf(ly + p->hm / 2) <= 0.035f * K) return 4;   // (las esquinas de abajo: tamaño)
-    if (fabsf(lx) <= 0.045f * K && fabsf(ly - barY) <= 0.018f * K) return 2;
+    if (p->closable && fabsf(lx + dotXOf(p)) <= 0.014f * K && fabsf(ly - barY) <= 0.016f * K) return 3;   // (antes que la barrita: están al lado)
+    if (p->closable && fabsf(fabsf(lx) - p->wm / 2) <= 0.04f * K && fabsf(ly + p->hm / 2) <= 0.04f * K) return 4;   // (las esquinas de abajo: tamaño)
+    if (fabsf(lx) <= 0.06f * K && fabsf(ly - barY) <= 0.016f * K) return 2;
     return 0;
 }
 
@@ -8004,6 +8028,16 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // un punto de la Mac = el ángulo que ocupa un punto de su pantalla en el visor (se siente igual de rápido)
             for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed && l > 0.2f)
                 mRad = std::min(0.004f, std::max(0.0002f, (p->wm * std::max(0.05f, g_deskRect[2] - g_deskRect[0]) / g_mouseDeskW) / l));
+        }
+        {   // (registro: cada 2 s, cuánto se movió el mouse y adónde apunta)
+            static double lastLog = 0; static float sumX = 0, sumY = 0;
+            sumX += fabsf(g_mouseDX); sumY += fabsf(g_mouseDY);
+            if (nowMs() - lastLog > 2000) {
+                lastLog = nowMs();
+                LOGI("VRmin OS mouse: movido %.0f, %.0f puntos · giro %.4f rad/punto · yaw %.2f pitch %.2f", sumX, sumY, mRad, mYaw, mPitch);
+                sendLog("VRmin OS: mouse en el visor: movido %.0f, %.0f puntos · yaw %.2f", sumX, sumY, mYaw);
+                sumX = sumY = 0;
+            }
         }
         mYaw += g_mouseDX * mRad; mPitch -= g_mouseDY * mRad;
         mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
@@ -8260,38 +8294,55 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         float tgt = grabbed ? 1.f : b.hot ? 0.5f : 0.f;
         p->barK += (tgt - p->barK) * std::min(1.f, barDt * 14.f);
         p->grabK += ((grabbed ? 1.f : 0.f) - p->grabK) * std::min(1.f, barDt * 10.f);
-        // como en visionOS: una píldora fina; al apuntarle se ilumina y crece apenas, y al agarrarla se estira un poco más
-        b.hw = (0.03f + 0.012f * p->barK) * K; b.hh = (0.0028f + 0.0006f * p->barK) * K;
-        b.a = 0.34f + 0.56f * p->barK;
+        // como en visionOS: una píldora larga y finita, gris clarito y translúcida, con una sombra suave; al apuntarle se
+        // aclara y crece apenas, y al agarrarla se estira un poco más (todo con transiciones suaves)
+        b.pill = true;
+        b.hw = (0.05f + 0.006f * p->barK + 0.004f * p->grabK) * K; b.hh = (0.0033f + 0.0005f * p->barK) * K;
+        b.col = 0.93f + 0.07f * p->barK;
+        b.a = 0.5f + 0.42f * p->barK;
         if (p->closeAt > 0) b.a *= std::max(0.f, 1.f - (float)(nowMs() - p->closeAt) / 150.f);
         if (p->openAt > 0 && nowMs() - p->openAt < 320) b.a *= (float)(nowMs() - p->openAt) / 320.f;
+        { Bar sh = b; sh.col = 0; sh.a = b.a * 0.28f; sh.hw += 0.0025f * K; sh.hh += 0.0025f * K; sh.soft = 0.9f;   // (la sombra)
+          for (int k = 0; k < 3; k++) sh.c[k] -= b.ay[k] * 0.0008f * K;
+          bars.push_back(sh); }
         bars.push_back(b);
         if (p->closable) {   // VRmin OS: las esquinas para el tamaño (aparecen al apuntar la ventana; también en las curvas)
             bool over = (hitPanel[0] == p->id && (hitKind[0] == 1 || hitKind[0] == 4)) || (hitPanel[1] == p->id && (hitKind[1] == 1 || hitKind[1] == 4))
                         || app.hp[0].resize == p->id || app.hp[1].resize == p->id;
             p->cornerK += ((over ? 1.f : 0.f) - p->cornerK) * std::min(1.f, barDt * (over ? 10.f : 3.f));
-            // como en visionOS: una «L» finita que abraza la esquina por fuera; aparece suave y se marca más al apuntarle
+            // como en visionOS: un arco finito que sigue la curva de la esquina, por fuera; aparece suave al apuntarle a la
+            // ventana y se marca (más claro y un poco más grueso) al apuntarle a la esquina
             if (p->cornerK > 0.02f) for (int sd = -1; sd <= 1; sd += 2) {
                 bool ch = (hitPanel[0] == p->id && hitKind[0] == 4) || (hitPanel[1] == p->id && hitKind[1] == 4) || app.hp[0].resize == p->id || app.hp[1].resize == p->id;
-                const float gap = 0.012f * K, len = (0.024f + 0.006f * (ch ? 1.f : 0.f)) * K, th = (ch ? 0.0034f : 0.0026f) * K;
-                // (las dos patas de la L: una a lo largo del borde de abajo y otra subiendo por el costado)
-                for (int leg = 0; leg < 2; leg++) {
+                const float rc = 0.026f * K, R = rc + 0.011f * K, th = (ch ? 0.0042f : 0.0033f) * K;
+                const float ccx = sd * (p->wm / 2 - rc), ccy = -(p->hm / 2 - rc);   // (el centro de la curva de la esquina)
+                const int N = 6;
+                float px[N + 1], py[N + 1];
+                for (int i = 0; i <= N; i++) {   // de abajo (-90°) hacia el costado (0° o 180°)
+                    float an = (float)M_PI * (-0.5f + (sd > 0 ? 0.5f : -0.5f) * i / N);
+                    px[i] = ccx + R * cosf(an); py[i] = ccy + R * sinf(an);
+                }
+                // (en una ventana curva, cada punto va sobre la curva)
+                const float ex[3] = {1, 0, 0}, ez[3] = {0, 0, 1};
+                float AX[3], NZ[3]; rotate(p->pose.orientation, ex, AX); rotate(p->pose.orientation, ez, NZ);
+                auto world = [&](float x, float y, float out[3]) {
+                    if (p->curved && p->radius > 0.3f) {
+                        float a = x / p->radius, Rr = p->radius;
+                        for (int k = 0; k < 3; k++) out[k] = (&p->pose.position.x)[k] + NZ[k] * Rr + AX[k] * Rr * sinf(a) - NZ[k] * Rr * cosf(a) + b.ay[k] * y;
+                    } else for (int k = 0; k < 3; k++) out[k] = (&p->pose.position.x)[k] + AX[k] * x + b.ay[k] * y;
+                };
+                for (int i = 0; i < N; i++) {
+                    float w0[3], w1[3];
+                    world(px[i], py[i], w0); world(px[i + 1], py[i + 1], w1);
+                    float dv[3] = {w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]}, dl = sqrtf(dot3(dv, dv));
+                    if (dl < 1e-5f) continue;
                     Bar cb = b;
-                    float cx = leg == 0 ? sd * (p->wm / 2 + gap - len / 2 + th) : sd * (p->wm / 2 + gap);
-                    float cy = leg == 0 ? -(p->hm / 2 + gap) : -(p->hm / 2 + gap - len / 2 + th);
-                    for (int k = 0; k < 3; k++) cb.c[k] = (&p->pose.position.x)[k] + cb.ax[k] * cx + cb.ay[k] * cy;
-                    if (p->curved && p->radius > 0.3f) {   // (en una ventana curva, sobre la curva y girada como ella)
-                        float ex[3] = {1, 0, 0}, ez[3] = {0, 0, 1}, ax[3], nz[3];
-                        rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ez, nz);
-                        float a = cx / p->radius, R = p->radius;
-                        for (int k = 0; k < 3; k++) {
-                            float cc = (&p->pose.position.x)[k] + nz[k] * R;
-                            cb.c[k] = cc + ax[k] * R * sinf(a) - nz[k] * R * cosf(a) + cb.ay[k] * cy;
-                            cb.ax[k] = ax[k] * cosf(a) + nz[k] * sinf(a);
-                        }
-                    }
-                    cb.hw = leg == 0 ? len / 2 : th / 2; cb.hh = leg == 0 ? th / 2 : len / 2;
-                    cb.a = p->cornerK * (ch ? 0.95f : 0.55f);
+                    cb.pill = true; cb.soft = 0; cb.col = 0.96f;
+                    for (int k = 0; k < 3; k++) { cb.c[k] = (w0[k] + w1[k]) / 2; cb.ax[k] = dv[k] / dl; }
+                    float n2[3] = {NZ[1] * cb.ax[2] - NZ[2] * cb.ax[1], NZ[2] * cb.ax[0] - NZ[0] * cb.ax[2], NZ[0] * cb.ax[1] - NZ[1] * cb.ax[0]};
+                    for (int k = 0; k < 3; k++) cb.ay[k] = n2[k];
+                    cb.hw = dl / 2 + th / 2; cb.hh = th / 2;
+                    cb.a = p->cornerK * (ch ? 0.95f : 0.6f);
                     bars.push_back(cb);
                 }
             }
@@ -8301,14 +8352,15 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             p->dotK += ((dhot ? 1.f : 0.f) - p->dotK) * std::min(1.f, barDt * 14.f);
             Bar d = b;
             for (int k = 0; k < 3; k++) d.c[k] = b.c[k] - b.ax[k] * dotXOf(p);
-            d.hw = d.hh = (0.0045f + 0.0055f * p->dotK) * K;   // (un puntito; al apuntarle crece y muestra la X)
-            d.a = (0.4f + 0.55f * p->dotK) * (b.a > 0 ? std::min(1.f, b.a / 0.32f) : 0.f);
+            d.pill = true; d.soft = 0; d.col = 0.93f + 0.07f * p->dotK;
+            d.hw = d.hh = (0.0048f + 0.0062f * p->dotK) * K;   // (un puntito; al apuntarle crece y muestra la X)
+            d.a = (0.5f + 0.45f * p->dotK) * (b.a > 0 ? std::min(1.f, b.a / 0.5f) : 0.f);
             bars.push_back(d);
             if (p->dotK > 0.05f) {   // apuntándole, el puntito se agranda y muestra una X (como en visionOS)
                 for (int sd = -1; sd <= 1; sd += 2) {
                     Bar x = d;
                     for (int k = 0; k < 3; k++) { x.ax[k] = (d.ax[k] + sd * d.ay[k]) * 0.7071f; x.ay[k] = (d.ay[k] - sd * d.ax[k]) * 0.7071f; }
-                    x.hw = 0.0045f * p->dotK * K; x.hh = 0.0008f * K;
+                    x.pill = true; x.hw = 0.0043f * p->dotK * K; x.hh = 0.0007f * K;
                     x.col = 0.12f; x.a = p->dotK * d.a;
                     bars.push_back(x);
                 }

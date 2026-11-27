@@ -115,6 +115,8 @@ final class MouseBridge {
     private let lock = NSLock()
     private var active = false, inVR = false
     private var push = 0.0
+    private var park = CGPoint.zero   // (dónde queda quieto el puntero de la Mac mientras el mouse está en el visor)
+    private var moved = 0
     private var bounds = CGRect.zero
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
@@ -170,6 +172,7 @@ final class MouseBridge {
             push = 0
             lock.lock(); inVR = true; lock.unlock()
             CGAssociateMouseAndMouseCursorPosition(0)
+            park = p; moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
             print("[mouse] El mouse pasó al visor")
@@ -177,7 +180,13 @@ final class MouseBridge {
         }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            pendX += dx; pendY += dy
+            // (si macOS no deja quieto el puntero de la Mac, se mide cuánto se movió y se lo devuelve a su lugar)
+            var mx = dx, my = dy
+            let loc = ev.location
+            if mx == 0 && my == 0 { mx = loc.x - park.x; my = loc.y - park.y }
+            if abs(loc.x - park.x) > 0.5 || abs(loc.y - park.y) > 0.5 { CGWarpMouseCursorPosition(park) }
+            pendX += mx; pendY += my
+            moved += 1
             if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
         case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp:
             flush()
@@ -212,8 +221,10 @@ final class MouseBridge {
         return nil   // (mientras está en el visor, la Mac no lo recibe)
     }
 
+    private var lastReport = Date()
     private func flush() {
         flushing = false
+        if Date().timeIntervalSince(lastReport) > 2 { lastReport = Date(); print("[mouse] En el visor: \(moved) movimientos en 2 s"); moved = 0 }
         if pendX == 0 && pendY == 0 { return }
         send(String(format: "{\"type\":\"vmouse\",\"dx\":%.1f,\"dy\":%.1f}", pendX, pendY))
         pendX = 0; pendY = 0
