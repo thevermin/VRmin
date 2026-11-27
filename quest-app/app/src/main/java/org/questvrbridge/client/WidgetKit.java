@@ -43,12 +43,43 @@ final class WidgetKit {
 
     /** El fondo de un widget: el tinte translúcido con su borde fino. */
     static GradientDrawable panel(Context c) {
-        GradientDrawable g = new GradientDrawable();
+        GradientDrawable g = new Glass(dp(c, 1.2f));
         int a = Math.round(Math.max(0.3f, Math.min(1f, opacity)) * 255);
         g.setColor(light ? Color.argb(a, 246, 246, 248) : Color.argb(a, 18, 18, 20));
         g.setCornerRadius(dp(c, 18));
         g.setStroke(dp(c, 1), border());
         return g;
+    }
+
+    /**
+     * El vidrio de visionOS: además del tinte, un borde finito más claro que sigue las esquinas; brilla más arriba
+     * (como si la luz viniera de arriba) y apenas abajo.
+     */
+    static final class Glass extends GradientDrawable {
+        private final android.graphics.Paint rim = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF box = new android.graphics.RectF();
+        private final float w;
+        private int shaderH = -1;
+
+        Glass(float strokePx) {
+            w = strokePx;
+            rim.setStyle(android.graphics.Paint.Style.STROKE);
+            rim.setStrokeWidth(strokePx);
+        }
+
+        @Override public void draw(android.graphics.Canvas cv) {
+            super.draw(cv);
+            android.graphics.Rect b = getBounds();
+            if (b.height() != shaderH) {
+                shaderH = b.height();
+                rim.setShader(new android.graphics.LinearGradient(0, b.top, 0, b.bottom,
+                        new int[]{Color.argb(150, 255, 255, 255), Color.argb(45, 255, 255, 255), Color.argb(25, 255, 255, 255), Color.argb(70, 255, 255, 255)},
+                        new float[]{0f, 0.3f, 0.75f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            }
+            box.set(b.left + w / 2, b.top + w / 2, b.right - w / 2, b.bottom - w / 2);
+            float r = Math.max(0, getCornerRadius() - w / 2);
+            cv.drawRoundRect(box, r, r, rim);
+        }
     }
 
     /** Arma la vista de un widget a partir de su árbol (JSON). Un árbol vacío o inválido da un aviso chico. */

@@ -1289,6 +1289,7 @@ struct UiPanel {
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     int group = 0;                          // VRmin OS: ventanas pegadas como imán (mismo número = mismo grupo)
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
+    float cornerPx = 0;                     // el redondeo de su vidrio, en píxeles de su imagen (0 = no se sabe)
     float liftX = 0, liftV = 0;             // agarrada: se acerca; al soltarla vuelve con un resorte (posición y velocidad)
     float folOff[3] = {0, 0, 0};            // dónde está respecto de tu cabeza (derecha, arriba, adelante)
     float str3d = 0.009f;
@@ -1553,6 +1554,13 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetClosable(JNIEnv *, jclass, jint id, jboolean on) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (UiPanel *p : g_ui) if (p->id == id) p->closable = on;
+}
+
+/// VRmin OS: el redondeo del vidrio de una ventana (en píxeles de su imagen): las esquinas para el tamaño lo siguen
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetCorner(JNIEnv *, jclass, jint id, jfloat px) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id) p->cornerPx = px;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2137,7 +2145,7 @@ struct App {
     std::deque<Held> deskHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
     GLint uVP = -1, uCol = -1, uRound = -1, uAspect = -1, uSoft = -1;
-    GLint uSx = -1, uSy = -1, uKeepA = -1;
+    GLint uSx = -1, uSy = -1, uKeepA = -1, uCorner = -1, uCRect = -1;
     GLint uFilt = -1, uRect = -1, uAdj = -1, uWarm = -1, uTexel = -1, uStereo = -1;
     GLint u3Mode = -1;
     XrSpace viewSpace = XR_NULL_HANDLE;   // pegado a la cabeza (indicador de rendimiento)
@@ -2282,6 +2290,8 @@ uniform vec2 flowK;             // x: activado, y: cuánto adelantar (fracción 
 uniform highp sampler2D fovLut; // foveated encoding: de la imagen del juego a la codificada (fila 0/1: x de cada ojo, 2: y)
 uniform float fovOn;
 uniform float fovRow;
+uniform vec2 corner;            // VRmin OS: la pantalla de la Mac, redondeada con su borde de vidrio (radio y borde en píxeles; 0 = no)
+uniform vec4 crect;             // (dónde está la imagen de la Mac)
 in highp vec2 uv;
 out vec4 color;
 highp float fl(highp float s, int row) {
@@ -2327,7 +2337,19 @@ void main() {
         c = clamp(c, 0.0, 1.0);
     }
     if (srgb > 0.5) c = pow(c, vec3(2.2));   // el video ya viene en sRGB: evitar aplicarlo dos veces
-    color = vec4(c, keepAlpha > 0.5 ? t4.a : 1.0);
+    float a = keepAlpha > 0.5 ? t4.a : 1.0;
+    if (corner.x > 0.0) {
+        // como en visionOS: esquinas redondas y un borde finito más claro (más arriba, como si la luz viniera de arriba)
+        highp vec2 px = 1.0 / texel, p = uv * px, lo = crect.xy * px, hi = crect.zw * px;
+        highp vec2 q = abs(p - (lo + hi) * 0.5) - (hi - lo) * 0.5 + corner.x;
+        highp float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner.x;   // (negativo adentro)
+        float inside = clamp(0.5 - d, 0.0, 1.0);
+        float top = 1.0 - clamp((p.y - lo.y) / max(1.0, hi.y - lo.y), 0.0, 1.0);
+        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * (0.16 + 0.3 * top * top);
+        c = mix(c, vec3(1.0), rim) * inside;
+        a *= inside;
+    }
+    color = vec4(c, a);
 })";
     app.prog = glCreateProgram();
     glAttachShader(app.prog, compileShader(GL_VERTEX_SHADER, vs));
@@ -2339,6 +2361,7 @@ void main() {
     app.uSx = glGetUniformLocation(app.prog, "sx");
     app.uSy = glGetUniformLocation(app.prog, "sy");
     app.uKeepA = glGetUniformLocation(app.prog, "keepAlpha");
+    app.uCorner = glGetUniformLocation(app.prog, "corner"); app.uCRect = glGetUniformLocation(app.prog, "crect");
     app.uFilt = glGetUniformLocation(app.prog, "filt");
     app.uRect = glGetUniformLocation(app.prog, "rect");
     app.uAdj = glGetUniformLocation(app.prog, "adj");
@@ -7538,6 +7561,7 @@ static void setFilter(App &app, bool on, const float rect[4], float tw, float th
     glUniform2f(app.uTexel, tw, th);
 }
 
+static float cornerM(const UiPanel *p);
 static void updateUiPanels(App &app) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (size_t i = 0; i < g_ui.size();) {
@@ -7666,9 +7690,17 @@ static void updateUiPanels(App &app) {
                 on = on && g_deskVisible;
             } else for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
             setFilter(app, on, rect, 1.f / p->w, 1.f / p->h);
+            // la pantalla de la Mac: redondeada y con el borde de vidrio de las ventanas (el redondeo de las demás va en su vidrio)
+            if (p->tv && g_deskVisible && rect[2] - rect[0] > 0.05f && rect[3] - rect[1] > 0.05f) {
+                const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform4f(app.uCRect, rect[0], rect[1], rect[2], rect[3]);
+                glUniform2f(app.uTexel, 1.f / p->w, 1.f / p->h);
+            } else glUniform2f(app.uCorner, 0, 0);
         }
         glBindVertexArray(app.vao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUniform2f(app.uCorner, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (p->mips > 1) {
             glBindTexture(GL_TEXTURE_2D, p->images[si].image);
@@ -7725,6 +7757,13 @@ static float chromeK(const UiPanel *p) {
 }
 static float barYOf(const UiPanel *p) { return -(p->hm / 2 + 0.02f * chromeK(p)); }
 static float dotXOf(const UiPanel *p) { return 0.068f * chromeK(p); }
+/// El redondeo de las esquinas de una ventana, en metros (la pantalla de la Mac se redondea acá; las demás, en su vidrio)
+static float cornerM(const UiPanel *p) {
+    if (p->tv) return 0.03f * chromeK(p);
+    if (p->cornerPx <= 0) return 0.026f * chromeK(p);
+    float mpp = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
+    return p->cornerPx * mpp;
+}
 /// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo, 3 el puntito para cerrar
 /// VRmin OS: en una ventana curva, a qué distancia del centro (medida sobre la curva) cae el rayo
 static float curvedArc(const UiPanel *p, const float o[3], const float d[3]) {
@@ -8005,6 +8044,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     static float mYaw = 0, mPitch = 0;
     static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
     static float mRad = 0.0008f;  // (cuánto gira el puntero por cada punto que se mueve el mouse)
+    static float mDist = 1.3f;    // (a qué distancia se ve el puntero cuando no toca nada: la de la ventana más cercana)
     float mScroll = 0;
     {
         UiPanel *tvp = nullptr;
@@ -8041,6 +8081,27 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         }
         mYaw += g_mouseDX * mRad; mPitch -= g_mouseDY * mRad;
         mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
+        mYaw = remainderf(mYaw, 6.2831853f);
+        // el puntero nunca se pierde: queda sobre las ventanas o apenas afuera de ellas (la más cercana adonde apunta)
+        {
+            float bestD = 1e9f, bY = mYaw, bP = mPitch, bL = mDist;
+            for (UiPanel *p : g_ui) {
+                if (p->dead || p->closeAt > 0 || !p->ready || !p->placed || !panelShown(p) || p->hud || hiddenByLoading(p)) continue;
+                if (g_inGameNow && !panelInGame(p)) continue;
+                float dir[3] = {p->pose.position.x - hpos[0], p->pose.position.y - hpos[1], p->pose.position.z - hpos[2]};
+                float l = sqrtf(dot3(dir, dir));
+                if (l < 0.2f) continue;
+                float cy = atan2f(dir[0], -dir[2]), cp = asinf(std::max(-1.f, std::min(1.f, dir[1] / l)));
+                float hw = p->curved && p->radius > 0.3f ? p->wm / 2 / std::max(p->radius, l) : atan2f(p->wm / 2, l);
+                float hh = atan2f(p->hm / 2, l), m = atan2f(0.05f, l);
+                float bar = noBarOs(p) ? 0.f : atan2f(0.04f * chromeK(p), l);   // (abajo también la barrita y el puntito)
+                float dy = remainderf(mYaw - cy, 6.2831853f), dp = mPitch - cp;
+                float cyy = std::max(-hw - m, std::min(hw + m, dy)), cpp = std::max(-hh - m - bar, std::min(hh + m, dp));
+                float dd = (dy - cyy) * (dy - cyy) + (dp - cpp) * (dp - cpp);
+                if (dd < bestD) { bestD = dd; bY = cy + cyy; bP = cp + cpp; bL = l; }
+            }
+            if (bestD < 1e8f) { mYaw = bY; mPitch = bP; mDist = bL; }
+        }
         g_mouseDX = g_mouseDY = 0;
         mScroll = g_mouseScroll; g_mouseScroll = 0;
     }
@@ -8062,7 +8123,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         rotate(a.pose.orientation, fw, r.d);
         r.mouse = mouseHere;
         if (mouseHere) { r.d[0] = sinf(mYaw) * cosf(mPitch); r.d[1] = sinf(mPitch); r.d[2] = -cosf(mYaw) * cosf(mPitch); }
-        r.len = 2.5f; r.hit = false;
+        r.len = mouseHere ? mDist : 2.5f; r.hit = false;
         r.hand = h; r.pose = a.pose;
         App::HandPtr &hp = app.hp[h];
         float trigV = byHand ? g_rh.h[h].pinch : getFloat(app, app.aTrigger, h);
@@ -8297,12 +8358,12 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         // como en visionOS: una píldora larga y finita, gris clarito y translúcida, con una sombra suave; al apuntarle se
         // aclara y crece apenas, y al agarrarla se estira un poco más (todo con transiciones suaves)
         b.pill = true;
-        b.hw = (0.05f + 0.006f * p->barK + 0.004f * p->grabK) * K; b.hh = (0.0033f + 0.0005f * p->barK) * K;
+        b.hw = (0.05f + 0.006f * p->barK + 0.004f * p->grabK) * K; b.hh = (0.0036f + 0.0006f * p->barK) * K;
         b.col = 0.93f + 0.07f * p->barK;
         b.a = 0.5f + 0.42f * p->barK;
         if (p->closeAt > 0) b.a *= std::max(0.f, 1.f - (float)(nowMs() - p->closeAt) / 150.f);
         if (p->openAt > 0 && nowMs() - p->openAt < 320) b.a *= (float)(nowMs() - p->openAt) / 320.f;
-        { Bar sh = b; sh.col = 0; sh.a = b.a * 0.28f; sh.hw += 0.0025f * K; sh.hh += 0.0025f * K; sh.soft = 0.9f;   // (la sombra)
+        { Bar sh = b; sh.col = 0; sh.a = b.a * 0.18f; sh.hw += 0.0025f * K; sh.hh += 0.0025f * K; sh.soft = 0.9f;   // (la sombra)
           for (int k = 0; k < 3; k++) sh.c[k] -= b.ay[k] * 0.0008f * K;
           bars.push_back(sh); }
         bars.push_back(b);
@@ -8314,7 +8375,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // ventana y se marca (más claro y un poco más grueso) al apuntarle a la esquina
             if (p->cornerK > 0.02f) for (int sd = -1; sd <= 1; sd += 2) {
                 bool ch = (hitPanel[0] == p->id && hitKind[0] == 4) || (hitPanel[1] == p->id && hitKind[1] == 4) || app.hp[0].resize == p->id || app.hp[1].resize == p->id;
-                const float rc = 0.026f * K, R = rc + 0.011f * K, th = (ch ? 0.0042f : 0.0033f) * K;
+                const float rc = std::min(cornerM(p), std::min(p->wm, p->hm) * 0.3f), R = rc + 0.012f * K, th = (ch ? 0.0084f : 0.0072f) * K;   // (tan gruesa como la barrita)
                 const float ccx = sd * (p->wm / 2 - rc), ccy = -(p->hm / 2 - rc);   // (el centro de la curva de la esquina)
                 const int N = 6;
                 float px[N + 1], py[N + 1];
@@ -8353,7 +8414,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             Bar d = b;
             for (int k = 0; k < 3; k++) d.c[k] = b.c[k] - b.ax[k] * dotXOf(p);
             d.pill = true; d.soft = 0; d.col = 0.93f + 0.07f * p->dotK;
-            d.hw = d.hh = (0.0048f + 0.0062f * p->dotK) * K;   // (un puntito; al apuntarle crece y muestra la X)
+            d.hw = d.hh = (0.0045f + 0.007f * p->dotK) * K;   // (un puntito; al apuntarle crece y muestra la X)
             d.a = (0.5f + 0.45f * p->dotK) * (b.a > 0 ? std::min(1.f, b.a / 0.5f) : 0.f);
             bars.push_back(d);
             if (p->dotK > 0.05f) {   // apuntándole, el puntito se agranda y muestra una X (como en visionOS)

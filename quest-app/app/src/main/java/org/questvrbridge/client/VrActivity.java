@@ -71,6 +71,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native String nativeWidgetStats();
     static native void nativeSetMenuAtDock(boolean on);
     static native void nativeSetClosable(int id, boolean on);
+    static native void nativeSetCorner(int id, float px);
     static native void nativeSetLayoutFile(String path);
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
@@ -902,6 +903,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panel g = createPanel(Widgets.GROUP_ID, gw, gh, 0.26f * gw / cardW, false);
         if (g == null) return;
         nativeSetClosable(Widgets.GROUP_ID, true);
+        nativeSetCorner(Widgets.GROUP_ID, 18 * DENSITY);
         Context c = g.pres.getContext();
         android.widget.LinearLayout col = new android.widget.LinearLayout(c);
         col.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -1309,6 +1311,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }
         if (p == null) return;
         nativeSetClosable(id, true);
+        nativeSetCorner(id, 36 * DENSITY);   // (el redondeo de su vidrio: las esquinas para el tamaño lo siguen)
         appKey = "";
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
