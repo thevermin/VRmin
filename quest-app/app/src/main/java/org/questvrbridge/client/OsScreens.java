@@ -217,7 +217,7 @@ final class OsScreens {
     }
 
     /** Opciones en una fila de píldoras (la elegida, en ámbar). */
-    private static View chips(Context c, String[] names, int on, java.util.function.IntConsumer pick) {
+    static View chips(Context c, String[] names, int on, java.util.function.IntConsumer pick) {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < names.length; i++) {

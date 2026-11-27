@@ -889,5 +889,15 @@ final class I18nEn {
         m.put("RTX 3060 a 4060, RX 6600 a 7700 o parecida", "RTX 3060 to 4060, RX 6600 to 7700 or similar");
         m.put("RTX 4070 o más, RX 7800 o más", "RTX 4070 or better, RX 7800 or better");
         m.put("Más", "More");
+        m.put("Abrir aparte", "Open separately");
+        m.put("No se está reproduciendo nada", "Nothing is playing");
+        m.put("Buscando las fotos de la Mac…", "Looking for the Mac's photos…");
+        m.put("Conectá la Mac para ver sus fotos.", "Connect your Mac to see its photos.");
+        m.put("No hay fotos en el Quest (o falta el permiso).", "No photos on the Quest (or permission is missing).");
+        m.put("Atrás", "Back");
+        m.put("Preparando el 3D…", "Preparing 3D…");
+        m.put("Conectá la Mac para el 3D.", "Connect your Mac for 3D.");
+        m.put("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin OS Host.", "The Mac didn't allow access to its photos: open System Settings › Privacy › Photos and turn on VRmin OS Host.");
+        m.put("No hay fotos en la app Fotos de la Mac.", "There are no photos in the Mac's Photos app.");
     }
 }

@@ -26,6 +26,8 @@ final class BrowserApp {
     private final WebView web;
     private final EditText address;
     private final View root;
+    private final FrameLayout outer;          // (la ventana, y encima el video en pantalla completa)
+    private View full; private WebChromeClient.CustomViewCallback fullCb;
 
     /** El de una computadora con Linux, con la versión de Chrome que trae el motor web del Quest */
     static String desktopAgent(String mobile) {
@@ -35,6 +37,7 @@ final class BrowserApp {
     }
 
     BrowserApp(Context c, Host host, String startUrl) {
+        outer = new FrameLayout(c);
         web = new WebView(c);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -64,6 +67,19 @@ final class BrowserApp {
                     }
                 r.deny();
             }
+            // pantalla completa de un video: el video ocupa toda la ventana (como en visionOS; la agrandás desde las esquinas)
+            @Override public void onShowCustomView(View v, CustomViewCallback cb) {
+                if (full != null) { cb.onCustomViewHidden(); return; }
+                full = v; fullCb = cb;
+                v.setBackgroundColor(Color.BLACK);
+                v.setClipToOutline(true);
+                v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View x, android.graphics.Outline o) { o.setRoundRect(0, 0, x.getWidth(), x.getHeight(), WidgetKit.dp(c, 36)); }
+                });
+                outer.addView(v, new FrameLayout.LayoutParams(-1, -1));
+                root.setVisibility(View.INVISIBLE);
+            }
+            @Override public void onHideCustomView() { leaveFull(); }
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -131,6 +147,7 @@ final class BrowserApp {
         pl.topMargin = WidgetKit.dp(c, 10);
         col.addView(page, pl);
         root = OsScreens.window(c, I18n.t("Navegador"), col, false);
+        outer.addView(root, new FrameLayout.LayoutParams(-1, -1));
         go(startUrl == null || startUrl.isEmpty() ? HOME : startUrl);
     }
 
@@ -195,9 +212,18 @@ final class BrowserApp {
     /** "toggle", "next" o "prev" */
     void mediaControl(String action) { web.evaluateJavascript(MEDIA_CTRL + "('" + action + "')", null); }
 
-    View view() { return root; }
+    View view() { return outer; }
+
+    private void leaveFull() {
+        if (full == null) return;
+        outer.removeView(full);
+        full = null;
+        root.setVisibility(View.VISIBLE);
+        WebChromeClient.CustomViewCallback cb = fullCb; fullCb = null;
+        if (cb != null) cb.onCustomViewHidden();
+    }
     String url() { return web.getUrl(); }
-    void destroy() { web.stopLoading(); web.destroy(); }
+    void destroy() { leaveFull(); web.stopLoading(); web.destroy(); }
 
     /** Una dirección, o si no parece una, una búsqueda. */
     private void go(String q) {

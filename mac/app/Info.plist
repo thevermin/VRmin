@@ -18,6 +18,7 @@
 	<key>NSCameraUsageDescription</key><string>En el Modo Centinela, VRmin Host usa la cámara para seguir tu cabeza (no se guarda ni se envía ninguna imagen).</string>
 	<key>NSMicrophoneUsageDescription</key><string>Los juegos que usan micrófono (chat de voz, comandos de voz) escuchan el micrófono de la Mac.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>VRmin Host envía el sonido de la Mac y de los juegos al Quest.</string>
+	<key>NSPhotoLibraryUsageDescription</key><string>La app Fotos de VRmin OS muestra tus fotos de la Mac en el visor.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>VRmin Host se comunica con tu Quest por la red local.</string>
 </dict>
 </plist>

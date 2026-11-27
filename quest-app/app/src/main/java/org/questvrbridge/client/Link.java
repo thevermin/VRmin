@@ -39,6 +39,11 @@ final class Link {
     static final Link I = new Link();
     /** VRmin OS: una tecla de la Mac mientras el mouse está en el visor (la escribe la ventana del visor). */
     static volatile java.util.function.Consumer<JSONObject> vkey;
+    /** VRmin OS: las fotos de la Mac (tipo 1 miniatura · 2 foto · 3 profundidad, su id y la imagen) y sus respuestas de texto */
+    interface PhotoSink { void image(int kind, String id, byte[] img); void text(JSONObject o); }
+    static volatile PhotoSink photos;
+    /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
+    static volatile java.util.function.Consumer<JSONObject> clip;
     private static final String TAG = "QVB2D";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -279,6 +284,15 @@ final class Link {
         else if (type == 7 && n > 6) {
             // [7][key][w u16][h u16] + H.264
             desk.feed(buf, 6, n - 6, buf[1] == 1, (buf[2] & 0xff) << 8 | (buf[3] & 0xff), (buf[4] & 0xff) << 8 | (buf[5] & 0xff));
+        } else if (type == 10 && n > 4) {
+            // [10][tipo][largo del id u16][id] + la imagen
+            int il = (buf[2] & 0xff) << 8 | (buf[3] & 0xff);
+            if (4 + il > n) return;
+            String id = new String(buf, 4, il, StandardCharsets.UTF_8);
+            byte[] img = java.util.Arrays.copyOfRange(buf, 4 + il, n);
+            int kind = buf[1] & 0xff;
+            PhotoSink ps = photos;
+            if (ps != null) ui.post(() -> ps.image(kind, id, img));
         } else if (type == 8 && n > 10) {
             // [8][id u32][key][w u16][h u16] + H.264
             int id = (buf[1] & 0xff) << 24 | (buf[2] & 0xff) << 16 | (buf[3] & 0xff) << 8 | (buf[4] & 0xff);
@@ -459,6 +473,8 @@ final class Link {
         try {
             JSONObject o = new JSONObject(t);
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
+            if ("photos".equals(o.optString("type"))) { PhotoSink ps = photos; if (ps != null) ui.post(() -> ps.text(o)); return; }
+            if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;
             lastState = o;

@@ -1363,7 +1363,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLeds(JNIEnv *, jclass, jboolean on) { g_leds = on; }
 static std::mutex g_depthLock;
 /// Profundidad que manda la Mac: la clave 0 es el escritorio (TV); las demás, el número de cada ventana
-struct DepthBuf { std::vector<uint8_t> px; int w = 0, h = 0; double at = 0; };
+struct DepthBuf { std::vector<uint8_t> px; int w = 0, h = 0; double at = 0; bool still = false; };   // (still: de una foto, no vence)
 static std::map<uint32_t, DepthBuf> g_depth;
 static float g_deskRect[4] = {0, 0, 1, 1};
 static std::atomic<bool> g_deskVisible{false};
@@ -1447,6 +1447,17 @@ static void receiveDepth(const uint8_t *p, size_t n) {
 }
 
 static std::vector<UiPanel *> g_ui;
+
+/// VRmin OS: la profundidad de una foto quieta (la app Fotos), para el 3D de su ventana (blanco = cerca; null = se borra)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetDepth(JNIEnv *env, jclass, jint id, jint w, jint h, jbyteArray px) {
+    std::lock_guard<std::mutex> lk(g_depthLock);
+    if (!px || w <= 0 || h <= 0 || env->GetArrayLength(px) < w * h) { g_depth.erase((uint32_t)id); return; }
+    DepthBuf &d = g_depth[(uint32_t)id];
+    d.px.resize((size_t)w * h);
+    env->GetByteArrayRegion(px, 0, w * h, (jbyte *)d.px.data());
+    d.w = w; d.h = h; d.at = nowMs(); d.still = true;
+}
 
 /// 3D de una ventana: prendido o apagado, e intensidad
 extern "C" JNIEXPORT void JNICALL
@@ -1890,6 +1901,7 @@ static void networkLoop() {
                 case 6: receiveList(buf.data(), n); break;
                 case 7: case 8: javaPacket(buf.data(), n); break;   // escritorio y ventanas: los muestra la interfaz Java
                 case 9: receiveDepth(buf.data(), n); break;          // profundidad para el 3D
+                case 10: javaPacket(buf.data(), n); break;           // VRmin OS: fotos de la Mac (las muestra la app Fotos)
                 case 3: {
                     std::string t((const char *)buf.data() + 1, n - 1);
                     if (t.find("\"type\":\"auth\"") != std::string::npos) {
@@ -1921,6 +1933,8 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
+                    else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: la lista de fotos de la Mac
+                    else if (t.find("\"clip\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: lo que copiaste en la Mac
                     else if (t.find("\"vmouse\"") != std::string::npos) {
                         // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
                         std::lock_guard<std::mutex> lk(g_mouseLock);
@@ -7353,7 +7367,7 @@ static void placePanel(App &app, UiPanel *p) {
             float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
             if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
-            float d = n == 0x90 || n == 0x93 ? 1.5f : n == 0x91 || n == 0x94 ? 1.4f : 1.25f;   // (las ventanas grandes, un poco más lejos)
+            float d = n == 0x90 || n == 0x93 || n == 0x96 ? 1.5f : n == 0x91 || n == 0x94 ? 1.4f : n == 0x95 ? 1.1f : 1.25f;   // (las ventanas grandes, un poco más lejos; el reproductor, cerca)
             // recién cerrado el Inicio (se abrió desde ahí): en la misma dirección en que estaba el Inicio
             if (nowMs() - g_homeClosedAt < 1500) { f[0] = g_homeDir[0]; f[2] = g_homeDir[2]; l = 1; }
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
@@ -8511,7 +8525,7 @@ static bool update3D(App &app, UiPanel *p) {
         else for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
         auto it = g_depth.find(key);
         bool needDepth = mode == 1;   // SBS y arriba/abajo no necesitan la IA
-        if (needDepth && (it == g_depth.end() || nowMs() - it->second.at > 2000)) return false;   // la Mac dejó de mandar profundidad
+        if (needDepth && (it == g_depth.end() || nowMs() - it->second.at > 2000) && !(it != g_depth.end() && it->second.still)) return false;   // la Mac dejó de mandar profundidad
         if (needDepth && it->second.at != p->depthSeenAt && it->second.w > 0) {
             DepthBuf &d = it->second;
             if (!p->depthTex) {

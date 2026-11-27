@@ -287,7 +287,7 @@ final class HomeUi {
         String date, time, status;
         Toggle[] toggles; Row[] rows;
         int volume, volumeMax; java.util.function.IntConsumer setVolume;
-        BrowserApp.Media np; Runnable npToggle, npNext, npPrev;   // (lo que suena; null = nada)
+        BrowserApp.Media np; Runnable npToggle, npNext, npPrev, npDetach;   // (lo que suena; null = nada)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
         Runnable close;
     }
@@ -314,50 +314,9 @@ final class HomeUi {
         TextView st = text(c, d.status, 13, false, true);
         st.setGravity(Gravity.CENTER);
         t.addView(st);
-        if (d.np != null) {   // «Ahora suena», abajo de la hora: la tapa, el título, quién y los botones
+        if (d.np != null) {   // «Ahora suena», abajo de la hora (se puede sacar a una ventanita aparte)
             t.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
-            LinearLayout np = new LinearLayout(c);
-            np.setOrientation(LinearLayout.VERTICAL);
-            np.setGravity(Gravity.CENTER_HORIZONTAL);
-            View art = new View(c);
-            GradientDrawable ab = new GradientDrawable();
-            ab.setColor(Color.argb(40, 255, 255, 255));
-            ab.setCornerRadius(dp(c, 10));
-            if (d.np.image != null) {
-                android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(c.getResources(), d.np.image);
-                art.setBackground(bd);
-                art.setClipToOutline(true);
-                art.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                    @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(c, 10)); }
-                });
-            } else art.setBackground(ab);
-            np.addView(art, new LinearLayout.LayoutParams(dp(c, 64), dp(c, 64)));
-            TextView tt = text(c, d.np.title, 14, true, false);
-            tt.setSingleLine(true); tt.setEllipsize(android.text.TextUtils.TruncateAt.END); tt.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
-            tl.topMargin = dp(c, 8);
-            np.addView(tt, tl);
-            if (!d.np.artist.isEmpty()) {
-                TextView ta = text(c, d.np.artist, 12, false, true);
-                ta.setSingleLine(true); ta.setEllipsize(android.text.TextUtils.TruncateAt.END); ta.setGravity(Gravity.CENTER);
-                np.addView(ta, new LinearLayout.LayoutParams(-1, -2));
-            }
-            LinearLayout bt = new LinearLayout(c);
-            bt.setOrientation(LinearLayout.HORIZONTAL);
-            bt.setGravity(Gravity.CENTER);
-            String[] ic = {"prev", d.np.playing ? "playing" : "play", "next"};
-            Runnable[] ac = {d.npPrev, d.npToggle, d.npNext};
-            for (int i = 0; i < 3; i++) {
-                final Runnable r = ac[i];
-                View b = round(c, ic[i], 36, Color.TRANSPARENT, Color.WHITE, false, v -> r.run());
-                LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
-                if (i > 0) bl.leftMargin = dp(c, 8);
-                bt.addView(b, bl);
-            }
-            LinearLayout.LayoutParams btl = new LinearLayout.LayoutParams(-1, -2);
-            btl.topMargin = dp(c, 6);
-            np.addView(bt, btl);
-            t.addView(np, new LinearLayout.LayoutParams(-1, -2));
+            t.addView(nowPlaying(c, d.np, d.npPrev, d.npToggle, d.npNext, d.npDetach), new LinearLayout.LayoutParams(-1, -2));
         }
         cards.addView(t, new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H)));
         // 2 · botones redondos arriba, una lista y el volumen abajo
@@ -458,6 +417,75 @@ final class HomeUi {
         xl.topMargin = dp(c, 12);
         outer.addView(x, xl);
         return outer;
+    }
+
+    /** «Ahora suena»: la tapa, el título, quién, y anterior · reproducir/pausar · siguiente. detach: el botón para sacarlo aparte (o null) */
+    static View nowPlaying(Context c, BrowserApp.Media m, Runnable prev, Runnable toggle, Runnable next, Runnable detach) {
+        LinearLayout np = new LinearLayout(c);
+        np.setOrientation(LinearLayout.VERTICAL);
+        np.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout top = new FrameLayout(c);
+        View art = new View(c);
+        if (m.image != null) {
+            art.setBackground(new android.graphics.drawable.BitmapDrawable(c.getResources(), m.image));
+            art.setClipToOutline(true);
+            art.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(c, 10)); }
+            });
+        } else {
+            GradientDrawable ab = new GradientDrawable();
+            ab.setColor(Color.argb(40, 255, 255, 255));
+            ab.setCornerRadius(dp(c, 10));
+            art.setBackground(ab);
+            art.setForeground(Icons.of(c, "music", 26, Color.argb(160, 255, 255, 255)));
+            art.setForegroundGravity(Gravity.CENTER);
+        }
+        top.addView(art, new FrameLayout.LayoutParams(dp(c, 64), dp(c, 64), Gravity.CENTER));
+        if (detach != null) {
+            View dt = round(c, "window", 28, Color.argb(36, 255, 255, 255), Color.WHITE, false, v -> detach.run());
+            dt.setContentDescription(I18n.t("Abrir aparte"));
+            top.addView(dt, new FrameLayout.LayoutParams(dp(c, 28), dp(c, 28), Gravity.END | Gravity.TOP));
+        }
+        np.addView(top, new LinearLayout.LayoutParams(-1, dp(c, 64)));
+        TextView tt = text(c, m.title, 14, true, false);
+        tt.setSingleLine(true); tt.setEllipsize(android.text.TextUtils.TruncateAt.END); tt.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
+        tl.topMargin = dp(c, 8);
+        np.addView(tt, tl);
+        if (!m.artist.isEmpty()) {
+            TextView ta = text(c, m.artist, 12, false, true);
+            ta.setSingleLine(true); ta.setEllipsize(android.text.TextUtils.TruncateAt.END); ta.setGravity(Gravity.CENTER);
+            np.addView(ta, new LinearLayout.LayoutParams(-1, -2));
+        }
+        LinearLayout bt = new LinearLayout(c);
+        bt.setOrientation(LinearLayout.HORIZONTAL);
+        bt.setGravity(Gravity.CENTER);
+        String[] ic = {"prev", m.playing ? "playing" : "play", "next"};
+        Runnable[] ac = {prev, toggle, next};
+        for (int i = 0; i < 3; i++) {
+            final Runnable r = ac[i];
+            View b = round(c, ic[i], 36, Color.TRANSPARENT, Color.WHITE, false, v -> r.run());
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+            if (i > 0) bl.leftMargin = dp(c, 8);
+            bt.addView(b, bl);
+        }
+        LinearLayout.LayoutParams btl = new LinearLayout.LayoutParams(-1, -2);
+        btl.topMargin = dp(c, 6);
+        np.addView(bt, btl);
+        return np;
+    }
+
+    /** El reproductor aparte: una ventanita de vidrio con «Ahora suena» (cuando no suena nada, lo dice) */
+    static View player(Context c, BrowserApp.Media m, Runnable prev, Runnable toggle, Runnable next) {
+        LinearLayout l = card(c);
+        l.setGravity(Gravity.CENTER);
+        if (m != null) l.addView(nowPlaying(c, m, prev, toggle, next, null), new LinearLayout.LayoutParams(-1, -2));
+        else {
+            TextView n = text(c, I18n.t("No se está reproduciendo nada"), 14, false, true);
+            n.setGravity(Gravity.CENTER);
+            l.addView(n);
+        }
+        return l;
     }
 
     static int controlW() { return 3 * CC_CARD_W + 2 * CC_GAP; }

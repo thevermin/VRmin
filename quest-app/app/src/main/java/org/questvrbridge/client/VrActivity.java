@@ -72,6 +72,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetMenuAtDock(boolean on);
     static native void nativeSetClosable(int id, boolean on);
     static native void nativeSetCorner(int id, float px);
+    static native void nativeSetDepth(int id, int w, int h, byte[] px);
     static native void nativeSetLayoutFile(String path);
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
@@ -187,6 +188,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             else if (cmd) t.key(o.optString("text"), "cmd");
             else t.text(o.optString("text"));
         };
+        startClipboard();
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -488,6 +490,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         boolean ok = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (code == PHOTOS_REQUEST) { java.util.function.Consumer<Boolean> k = photosAsk; photosAsk = null; if (k != null) k.accept(ok); return; }
         if (code == MIC_REQUEST) { nativeSetMicAllowed(ok); return; }
         if (code != CAMERA_REQUEST) return;
         nativeSetCameraAllowed(ok);
@@ -939,7 +942,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private int homeTab = 0;
     private boolean widgetsHidden = false;
     private static final int GAMES_ID = Widgets.BASE_ID + 0x90, MAC_ID = Widgets.BASE_ID + 0x91, SETTINGS_ID = Widgets.BASE_ID + 0x92,
-            BROWSER_ID = Widgets.BASE_ID + 0x93, NOTES_ID = Widgets.BASE_ID + 0x94;
+            BROWSER_ID = Widgets.BASE_ID + 0x93, NOTES_ID = Widgets.BASE_ID + 0x94,
+            PLAYER_ID = Widgets.BASE_ID + 0x95, PHOTOS_ID = Widgets.BASE_ID + 0x96;
     private BrowserApp browser;
 
     /// El botón del menú (o mirar el borde de la mano): abre o cierra el inicio delante tuyo
@@ -983,7 +987,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     app("globe", "Navegador", 0xFF4FB0FF, 0xFF0A6CFF, BROWSER_ID),
                     app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
-                    app("photo", "Fotos", 0xFFFFB347, 0xFFFF5E9C, 0),
+                    app("photo", "Fotos", 0xFFFFB347, 0xFFFF5E9C, PHOTOS_ID),
                     app("music", "Música", 0xFFFF6A86, 0xFFFA233B, 0),
                     app("film", "Videos", 0xFF45454C, 0xFF151518, 0),
                     app("folder", "Archivos", 0xFF5CB0FF, 0xFF1E6FE0, 0),
@@ -1085,6 +1089,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             d.npToggle = () -> br.mediaControl("toggle");
             d.npNext = () -> br.mediaControl("next");
             d.npPrev = () -> br.mediaControl("prev");
+            d.npDetach = () -> { closePanel(CONTROL_ID); bringApp(PLAYER_ID); };
         }
         d.volume = am.getStreamVolume(vs);
         d.volumeMax = am.getStreamMaxVolume(vs);
@@ -1104,6 +1109,49 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         };
         d.close = () -> closePanel(CONTROL_ID);
         show(p, HomeUi.control(c, d));
+    }
+
+    // ---------------------------------------------------------------- lo que suena y las fotos
+    private PhotosApp photos;
+    private java.util.function.Consumer<Boolean> photosAsk;
+    private static final int PHOTOS_REQUEST = 77;
+
+    /** Cambió lo que suena: el centro de control y el reproductor aparte se actualizan */
+    private void mediaChanged() {
+        Panel cp = panels.get(CONTROL_ID);
+        if (cp != null) showControl(cp);
+        if (panels.containsKey(PLAYER_ID)) renderApp(PLAYER_ID);
+    }
+
+    /** Permiso para leer las fotos del Quest (la primera vez lo pregunta el sistema) */
+    private void askPhotos(java.util.function.Consumer<Boolean> ok) {
+        String perm = android.os.Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES" : android.Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) { ok.accept(true); return; }
+        photosAsk = ok;
+        requestPermissions(new String[]{perm}, PHOTOS_REQUEST);
+    }
+
+    // ---------------------------------------------------------------- copiar y pegar con la Mac
+    private String clipFromMac;   // (lo último que llegó de la Mac: no se le devuelve)
+
+    /** Como el portapapeles universal: lo que copiás en la Mac se pega en el visor, y al revés (solo texto). */
+    private void startClipboard() {
+        android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cb.addPrimaryClipChangedListener(() -> {
+            android.content.ClipData d = cb.getPrimaryClip();
+            if (d == null || d.getItemCount() == 0 || !Link.I.isConnected()) return;
+            CharSequence cs = d.getItemAt(0).coerceToText(this);
+            String t = cs == null ? "" : cs.toString();
+            if (t.isEmpty() || t.equals(clipFromMac) || t.length() > 200000) return;
+            try { Link.I.send(new org.json.JSONObject().put("type", "clip").put("text", t).toString()); } catch (Exception ignored) { }
+            OsLog.i("Copiado al portapapeles de la Mac (" + t.length() + " letras)");
+        });
+        Link.clip = o -> {
+            String t = o.optString("text");
+            if (t.isEmpty()) return;
+            clipFromMac = t;
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("Mac", t));
+        };
     }
 
     /// Elegir un lugar (tu cuarto o el lago). Al elegir el lago, el ambiente vuelve a verse entero.
@@ -1304,9 +1352,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
-        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID ? 740 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : 520;   // (Mac: lo justo)
-        float dist = id == GAMES_ID || id == BROWSER_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : 1.25f;
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : 560;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : 520;   // (Mac: lo justo)
+        float dist = id == GAMES_ID || id == BROWSER_ID || id == PHOTOS_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : id == PLAYER_ID ? 1.1f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
         Panel p = createPanel(id, bw, bh, meters(bw, dist), false);
@@ -1322,11 +1370,24 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         appKey = "";
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
-            browser.onMedia(() -> { Panel cp = panels.get(CONTROL_ID); if (cp != null) showControl(cp); });
+            browser.onMedia(this::mediaChanged);
             showCropped(p, browser.view());
             return;
         }
         if (id == NOTES_ID) { showCropped(p, new NotesApp(p.pres.getContext(), this::localKeyboard).view()); return; }
+        if (id == PHOTOS_ID) {
+            photos = new PhotosApp(p.pres.getContext(), new PhotosApp.Host() {
+                @Override public void askQuestPhotos(java.util.function.Consumer<Boolean> ok) { askPhotos(ok); }
+                @Override public void depth3D(byte[] gray, int w, int h, float[] r) {
+                    if (gray == null) { nativeSetPanel3D(PHOTOS_ID, 0, 0); nativeSetDepth(PHOTOS_ID, 0, 0, null); return; }
+                    nativeSetDepth(PHOTOS_ID, w, h, gray);
+                    nativePanelRect(PHOTOS_ID, r[0], r[1], r[2], r[3]);
+                    nativeSetPanel3D(PHOTOS_ID, 1, prefs().getInt("3dStrength", 30) / 100f * MAX_3D);
+                }
+            });
+            show(p, photos.view());
+            return;
+        }
         renderApp(id);
     }
 
@@ -1342,6 +1403,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panel p = panels.get(id);
         if (p == null) return;
         Context c = p.pres.getContext();
+        if (id == PLAYER_ID) {   // el reproductor aparte (lo que suena en el navegador)
+            BrowserApp br = browser;
+            BrowserApp.Media m = br == null ? null : br.media();
+            show(p, HomeUi.player(c, m, () -> { if (br != null) br.mediaControl("prev"); }, () -> { if (br != null) br.mediaControl("toggle"); },
+                    () -> { if (br != null) br.mediaControl("next"); }));
+            return;
+        }
         View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
                 : id == MAC_ID ? OsScreens.mac(c, osActions)
                 : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity,
@@ -1412,6 +1480,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void closePanel(int id) {
         if (id == DIALOG_ID) { dialogKind = 0; dialogCancel = null; }
         if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
+        if (id == BROWSER_ID) mediaChanged();
+        if (id == PHOTOS_ID && photos != null) { photos.destroy(); photos = null; }
         if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);
         if (p == null) return;

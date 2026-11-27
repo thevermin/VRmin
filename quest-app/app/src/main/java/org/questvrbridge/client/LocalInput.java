@@ -59,7 +59,26 @@ final class LocalInput {
             @Override public void key(String k, String... mods) {
                 boolean cmd = mods.length > 0 && "cmd".equals(mods[0]);
                 if (cmd) {
-                    String c = k.equals("a") ? "selectAll" : k.equals("c") ? "copy" : k.equals("x") ? "cut" : k.equals("v") ? "paste" : k.equals("z") ? "undo" : null;
+                    // copiar, cortar y pegar van por el portapapeles del sistema (y de ahí a la Mac): la página sola no puede
+                    ClipboardManager cb = (ClipboardManager) w.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (k.equals("c") || k.equals("x")) {
+                        w.evaluateJavascript("(function(){var e=document.activeElement;if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA')&&e.selectionEnd>e.selectionStart)"
+                                + "return e.value.substring(e.selectionStart,e.selectionEnd);return String(window.getSelection());})()", v -> {
+                            try {
+                                String t = (String) new org.json.JSONTokener(v).nextValue();
+                                if (t.isEmpty()) return;
+                                cb.setPrimaryClip(ClipData.newPlainText("texto", t));
+                                if (k.equals("x")) w.evaluateJavascript("document.execCommand('delete')", null);
+                            } catch (Exception ignored) { }
+                        });
+                        return;
+                    }
+                    if (k.equals("v")) {
+                        ClipData d = cb.getPrimaryClip();
+                        if (d != null && d.getItemCount() > 0) text(d.getItemAt(0).coerceToText(w.getContext()).toString());
+                        return;
+                    }
+                    String c = k.equals("a") ? "selectAll" : k.equals("z") ? "undo" : null;
                     if (c != null) w.evaluateJavascript("document.execCommand('" + c + "')", null);
                     return;
                 }

@@ -28,6 +28,7 @@ import Vision
 import CoreML
 import CoreImage
 import MetalFX
+import Photos
 
 /// Idioma de los mensajes que se ven en el Quest: inglés (por defecto) o español (VRMIN_LANG=es, lo pasa VRmin Host)
 let IDIOMA_ES = ProcessInfo.processInfo.environment["VRMIN_LANG"] == "es"
@@ -321,6 +322,142 @@ let H = FOVEA.on ? round16(Double(EYE) * FOVEA.ratio(FOVEA.cy)) : SH
 
 /// Achica el borde de cada ojo (foveated encoding) en la GPU: de la imagen completa (con mipmaps, para que lo
 /// achicado no titile) a la imagen codificada
+/// VRmin OS: las fotos de la app Fotos de la Mac, para la app Fotos del visor. Se mandan en paquetes
+/// [10][tipo: 1 miniatura · 2 foto · 3 profundidad][largo del id u16][id] + JPEG (o PNG gris para la profundidad)
+final class MacPhotos {
+    static let shared = MacPhotos()
+    var sendText: (String) -> Void = { _ in }
+    var sendData: (Data) -> Void = { _ in }
+    var depth: (CGImage, @escaping (Data?) -> Void) -> Void = { _, done in done(nil) }
+    private let q = DispatchQueue(label: "fotos", qos: .userInitiated)
+
+    func handle(_ m: InMsg) {
+        q.async { [self] in
+            switch m.op ?? "" {
+            case "list": list(offset: m.offset ?? 0, count: min(m.count ?? 120, 300))
+            case "thumbs": for id in m.ids ?? [] { image(id, side: 360, kind: 1) }
+            case "full": if let id = m.pid { image(id, side: 2560, kind: 2) }
+            case "depth":
+                if let b = m.data, let d = Data(base64Encoded: b), let src = CGImageSourceCreateWithData(d as CFData, nil),
+                   let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                    depthOf(img, id: m.pid ?? "")   // (una foto del Quest)
+                } else if let id = m.pid, let a = asset(id) {
+                    fetch(a, side: 1024) { img in if let img = img { self.depthOf(img, id: id) } }
+                }
+            default: break
+            }
+        }
+    }
+
+    private func reply(_ o: [String: Any]) {
+        var o = o; o["type"] = "photos"
+        if let d = try? JSONSerialization.data(withJSONObject: o), let js = String(data: d, encoding: .utf8) { sendText(js) }
+    }
+
+    private func list(offset: Int, count: Int) {
+        let go = { [self] in
+            q.async { [self] in
+                let opts = PHFetchOptions()
+                opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                let r = PHAsset.fetchAssets(with: .image, options: opts)
+                var items: [[String: Any]] = []
+                let end = min(r.count, offset + count)
+                if offset < end { for i in offset..<end {
+                    let a = r.object(at: i)
+                    items.append(["id": a.localIdentifier, "w": a.pixelWidth, "h": a.pixelHeight, "t": (a.creationDate ?? Date()).timeIntervalSince1970])
+                } }
+                reply(["op": "list", "offset": offset, "total": r.count, "items": items])
+                print("[fotos] lista: \(items.count) de \(r.count)")
+            }
+        }
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized, .limited: go()
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { st in
+                if st == .authorized || st == .limited { go() } else { self.reply(["op": "list", "err": "permiso"]) }
+            }
+        default: reply(["op": "list", "err": "permiso"])
+        }
+    }
+
+    private func asset(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
+
+    private func fetch(_ a: PHAsset, side: CGFloat, done: @escaping (CGImage?) -> Void) {
+        let o = PHImageRequestOptions()
+        o.deliveryMode = .highQualityFormat; o.isNetworkAccessAllowed = true; o.resizeMode = .fast
+        let k = min(1, side / CGFloat(max(a.pixelWidth, a.pixelHeight, 1)))
+        let size = CGSize(width: CGFloat(a.pixelWidth) * k, height: CGFloat(a.pixelHeight) * k)
+        PHImageManager.default().requestImage(for: a, targetSize: size, contentMode: .aspectFit, options: o) { img, _ in
+            done(img?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        }
+    }
+
+    private func image(_ id: String, side: CGFloat, kind: UInt8) {
+        guard let a = asset(id) else { return }
+        fetch(a, side: side) { [self] img in
+            guard let img = img, let jpg = Self.encode(img, type: UTType.jpeg, quality: kind == 1 ? 0.75 : 0.9) else { return }
+            sendData(packet(kind, id, jpg))
+        }
+    }
+
+    private func depthOf(_ img: CGImage, id: String) {
+        depth(img) { [self] png in
+            if let png = png { sendData(packet(3, id, png)) } else { reply(["op": "depth", "pid": id, "err": "ia"]) }
+        }
+    }
+
+    private func packet(_ kind: UInt8, _ id: String, _ body: Data) -> Data {
+        let idd = Data(id.utf8)
+        var p = Data([10, kind]); var l = UInt16(idd.count).bigEndian
+        p.append(Data(bytes: &l, count: 2)); p.append(idd); p.append(body)
+        return p
+    }
+
+    static func encode(_ img: CGImage, type: UTType, quality: Double) -> Data? {
+        let out = NSMutableData()
+        guard let d = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(d, img, [kCGImageDestinationLossyCompressionQuality as String: quality] as CFDictionary)
+        return CGImageDestinationFinalize(d) ? out as Data : nil
+    }
+}
+
+/// VRmin OS: como el portapapeles universal: lo que copiás en la Mac se pega en el visor, y al revés (solo texto)
+final class ClipSync {
+    static let shared = ClipSync()
+    var send: (String) -> Void = { _ in }
+    private var count = NSPasteboard.general.changeCount
+    private var timer: Timer?
+
+    func start() {
+        DispatchQueue.main.async { [self] in
+            guard timer == nil else { return }
+            count = NSPasteboard.general.changeCount   // (lo que ya estaba copiado no se manda)
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.check() }
+        }
+    }
+
+    private func check() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != count else { return }
+        count = pb.changeCount
+        guard let t = pb.string(forType: .string), !t.isEmpty, t.count <= 200_000,
+              let d = try? JSONSerialization.data(withJSONObject: ["type": "clip", "text": t]), let js = String(data: d, encoding: .utf8) else { return }
+        send(js)
+        print("[portapapeles] Mac → visor (\(t.count) letras)")
+    }
+
+    /// Lo que copiaste en el visor
+    func fromQuest(_ t: String) {
+        DispatchQueue.main.async { [self] in
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(t, forType: .string)
+            count = pb.changeCount   // (no se le devuelve al visor)
+            print("[portapapeles] visor → Mac (\(t.count) letras)")
+        }
+    }
+}
+
 final class Foveator {
     /// Un panel flotante del juego (menú, HUD) tal como lo manda el runtime: su imagen y sus 4 esquinas en cada ojo
     /// (posiciones de recorte: abajo-izq., abajo-der., arriba-izq., arriba-der.). flags: 1 mezcla, 2 premult., 4 dado vuelta, 8 RGBA
@@ -3035,6 +3172,42 @@ final class Depth3D {
         }
     }
 
+    /// VRmin OS: la profundidad de una foto (para su 3D en la app Fotos): un PNG gris, blanco = cerca.
+    /// La primera vez baja y prepara la IA (puede tardar un poco).
+    func depthImage(_ img: CGImage, done: @escaping (Data?) -> Void, tries: Int = 0) {
+        lock.lock(); let m = model; lock.unlock()
+        guard let m = m else {
+            prepare()
+            if tries > 60 { done(nil); return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { self.depthImage(img, done: done, tries: tries + 1) }
+            return
+        }
+        q.async { [self] in
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, inW, inH, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb)
+            guard let input = pb else { done(nil); return }
+            let ciImg = CIImage(cgImage: img)
+            ci.render(ciImg.transformed(by: CGAffineTransform(scaleX: CGFloat(inW) / ciImg.extent.width, y: CGFloat(inH) / ciImg.extent.height)), to: input)
+            guard let out = try? m.prediction(from: MLDictionaryFeatureProvider(dictionary: [inName: MLFeatureValue(pixelBuffer: input)])),
+                  let fv = out.featureValue(for: outName) else { done(nil); return }
+            var vals: [Float] = []; var w = 0, h = 0
+            if let a = fv.multiArrayValue {
+                let sh = a.shape.map { $0.intValue }
+                guard sh.count >= 2 else { done(nil); return }
+                h = sh[sh.count - 2]; w = sh[sh.count - 1]
+                vals = (0..<(w * h)).map { a[$0].floatValue }
+            } else if let ob = fv.imageBufferValue { (vals, w, h) = Self.read(ob) }
+            guard w > 0, h > 0, vals.count == w * h, let mn = vals.min(), let mx = vals.max() else { done(nil); return }
+            let span = max(mx - mn, 1e-4)
+            var px = vals.map { UInt8(max(0, min(255, ($0 - mn) / span * 255))) }
+            let cg: CGImage? = px.withUnsafeMutableBytes { b in
+                CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)?.makeImage()
+            }
+            done(cg.flatMap { MacPhotos.encode($0, type: UTType.png, quality: 1) })
+        }
+    }
+
     /// Achica la imagen del escritorio al tamaño que pide la IA
     private func scaled(_ pb: CVPixelBuffer) -> CVPixelBuffer? {
         if inPB == nil {
@@ -3647,6 +3820,14 @@ final class Lobby {
         deskEncoder = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, bitrate: DESK_MBPS * 1_000_000)
         depth3D = Depth3D(dataDir: dataDir, send: { [weak self] d in self?.sendNative(d) })
         DeskEncoder.depthHook = { [weak self] pb, sid in self?.depth3D.submit(pb, sid: sid) }
+        ClipSync.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
+        MacPhotos.shared.depth = { [weak self] img, done in
+            guard let d = self?.depth3D else { done(nil); return }
+            d.depthImage(img, done: done)
+        }
+        ClipSync.shared.start()
     }
 
     // MARK: Juegos
@@ -4667,6 +4848,8 @@ struct InMsg: Decodable {
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
     let back: Bool?
+    /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
+    let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)
     static func desk(_ on: Bool) -> InMsg {
         try! JSONDecoder().decode(InMsg.self, from: Data("{\"type\":\"desk\",\"on\":\(on)}".utf8))
@@ -4744,6 +4927,10 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         }
     } else if m.type == "record" {   // ajustes rápidos del visor: VRmin Host empieza o termina la grabación
         print("[grabar] \(m.on == true ? "empezar" : "parar")")
+    } else if m.type == "photos" {   // VRmin OS: la app Fotos del visor
+        MacPhotos.shared.handle(m)
+    } else if m.type == "clip", let t = m.text {   // VRmin OS: lo que copiaste en el visor
+        ClipSync.shared.fromQuest(t)
     } else if m.type == "kb" {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
