@@ -116,6 +116,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
+    /// VRmin OS: el mouse de la Mac en el visor: 0 entra (u, v del borde), 1 se mueve (dx, dy), 2 botón (1 izquierdo / 2 derecho, apretado), 3 rueda
+    static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetPanel3D(int id, int mode, float strength);
@@ -173,6 +175,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
+        // El mouse de la Mac, cuando sale por un borde de su pantalla, maneja las ventanas del visor (como en visionOS)
+        Link.vmouse = o -> {
+            if (o.optBoolean("enter")) { nativeMouse(0, (float) o.optDouble("u", 0.5), (float) o.optDouble("v", 0.5)); OsLog.i("El mouse de la Mac pasó al visor"); }
+            else if (o.has("btn")) nativeMouse(2, o.optInt("btn", 1), o.optBoolean("down") ? 1 : 0);
+            else if (o.has("scroll")) nativeMouse(3, (float) o.optDouble("scroll", 0), 0);
+            else nativeMouse(1, (float) o.optDouble("dx", 0), (float) o.optDouble("dy", 0));
+        };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -1235,8 +1244,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
-        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID || id == MAC_ID ? 740 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 600 : 520;
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID ? 740 : 560;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : 520;   // (Mac: lo justo)
         float dist = id == GAMES_ID || id == BROWSER_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
@@ -1332,7 +1341,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }
         @Override public void setUltrawide(double aspect) { Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = ""; }
-        @Override public void openMacWindow(int id, String app, String title, int w, int h) { openWindow(id, app, title, w, h); }
     };
 
     private void closePanel(int id) {
@@ -1347,6 +1355,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Cerrar la pantalla de la Mac (deja de mandarse; «Ver pantalla» la vuelve a abrir)
     private void closeTv() {
+        nativeMouse(4, 0, 0);   // (el mouse de la Mac vuelve a la Mac: el Host lo suelta al apagarse la pantalla)
         Link.I.send("{\"type\":\"desk\",\"on\":false}");
         removeToolbars(TV_ID);
         closePanel(TV_ID);

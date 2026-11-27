@@ -1607,6 +1607,31 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanelInGame(JNIEnv *, jclass, 
     for (UiPanel *p : g_ui) if (p->id == id) { p->inGame = on; if (on && g_inGameNow) p->placed = false; }   // durante el juego: delante tuyo
 }
 
+// ---------------------------------------------------------------- VRmin OS: el mouse de la Mac en el visor
+// Como en visionOS: el mouse sale por un borde de la pantalla de la Mac y sigue en las ventanas del visor. El puntero es
+// un rayo desde tu cabeza que el mouse gira (y un puntito donde toca); el botón izquierdo hace clic como el gatillo.
+static std::atomic<bool> g_mouseOn{false};
+static std::atomic<int> g_mouseBtn{0};
+static std::mutex g_mouseLock;
+static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
+static bool g_mouseEnterReq = false;
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeMouse(JNIEnv *, jclass, jint kind, jfloat a, jfloat b) {
+    std::lock_guard<std::mutex> lk(g_mouseLock);
+    if (kind == 0) { g_mouseU = a; g_mouseV = b; g_mouseEnterReq = true; g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true; }
+    else if (kind == 1) { g_mouseDX += a; g_mouseDY += b; }
+    else if (kind == 2) { int bit = (int)a == 2 ? 2 : 1; if (b > 0.5f) g_mouseBtn |= bit; else g_mouseBtn &= ~bit; }
+    else if (kind == 3) g_mouseScroll += a;
+    else if (kind == 4) { g_mouseOn = false; g_mouseBtn = 0; }   // (se cerró la pantalla de la Mac)
+}
+/// El mouse vuelve a la Mac (en u, v de su pantalla)
+static void mouseBack(float u, float v) {
+    g_mouseOn = false; g_mouseBtn = 0;
+    char m[128]; snprintf(m, sizeof m, "{\"type\":\"vmouse\",\"back\":true,\"u\":%.4f,\"v\":%.4f}", u, v);
+    sendPacket(m);
+    sendLog("VRmin OS: el mouse volvió a la Mac");
+}
+
 /// VRmin OS: ventana de tamaño libre (como Safari en visionOS). El buffer es grande; se ve solo un rectángulo del medio
 /// de cw × ch píxeles, que cambia al tirar de las esquinas (y Java acomoda su contenido a ese rectángulo).
 extern "C" JNIEXPORT void JNICALL
@@ -4702,7 +4727,7 @@ static void updateDesk(App &app) {
     app.deskReady = true;
 }
 
-struct Ray { float o[3], d[3], len; bool hit; bool hidden = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; };
+struct Ray { float o[3], d[3], len; bool hit; bool hidden = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
 
 /// Rayos de los dos controles hasta el panel que tocan (o 2,5 m si no tocan nada).
 static int computeRays(App &app, XrTime t, const PanelPose &pl, const PanelPose &pd, Ray rays[2]) {
@@ -6150,6 +6175,21 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
+        if (r.mouse) {   // VRmin OS: el mouse de la Mac: un puntito blanco donde apunta (sin rayo, como el puntero de visionOS)
+            const float rr2[3] = {V[0], V[4], V[8]}, uu2[3] = {V[1], V[5], V[9]};
+            float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
+            float k = 0.0045f * std::max(0.6f, r.len);
+            float q[20];
+            const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+            for (int j = 0; j < 4; j++) {
+                for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * cr[j][1]) * k;
+                q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
+            }
+            glUniform1f(app.uRound, 1);
+            glUniform4f(app.uCol, 1, 1, 1, r.hit ? 0.9f : 0.55f);
+            drawQuad(app, q);
+            continue;
+        }
         if (g_laserNoTouch && !r.hit) continue;                    // sin tocar pantallas: solo se ve sobre el menú
         if (r.hidden) continue;                                     // sobre una pantalla que el láser no toca
         float toEye[3] = {eye[0] - r.o[0], eye[1] - r.o[1], eye[2] - r.o[2]};
@@ -7878,22 +7918,53 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     int hitPanel[2] = {-1, -1}, hitKind[2] = {0, 0};
     float hu[2] = {0, 0}, hv[2] = {0, 0};
     float hpos[3] = {head.pose.position.x, head.pose.position.y, head.pose.position.z};
+    // VRmin OS: el mouse de la Mac (gira un rayo que sale de tu cabeza)
+    static float mYaw = 0, mPitch = 0;
+    static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
+    float mScroll = 0;
+    if (g_mouseOn) {
+        std::lock_guard<std::mutex> lk(g_mouseLock);
+        if (g_mouseEnterReq) {
+            g_mouseEnterReq = false; mArmed = false;
+            // empieza en el borde de la pantalla de la Mac por donde salió
+            float dir[3] = {0, 0, -1};
+            for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) {
+                float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
+                float x = g_deskRect[0] + g_mouseU * (g_deskRect[2] - g_deskRect[0]), y = g_deskRect[1] + g_mouseV * (g_deskRect[3] - g_deskRect[1]);
+                float lx = (x - 0.5f) * p->wm, ly = (0.5f - y) * p->hm;
+                for (int k = 0; k < 3; k++) dir[k] = (&p->pose.position.x)[k] + ax[k] * lx + ay[k] * ly - hpos[k];
+            }
+            float l = sqrtf(dot3(dir, dir));
+            if (l > 1e-3f) { mYaw = atan2f(dir[0], -dir[2]); mPitch = asinf(std::max(-1.f, std::min(1.f, dir[1] / l))); }
+        }
+        mYaw += g_mouseDX * 0.0012f; mPitch -= g_mouseDY * 0.0012f;
+        mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
+        g_mouseDX = g_mouseDY = 0;
+        mScroll = g_mouseScroll; g_mouseScroll = 0;
+    }
     for (int h = 1; h >= 0; h--) {   // la derecha tiene prioridad
         XrSpaceLocation a{XR_TYPE_SPACE_LOCATION};
         // Con el control: su rayo. Sin control (seguimiento de manos): el rayo de la mano, y pellizcar es hacer clic
         bool ctl = XR_SUCCEEDED(xrLocateSpace(app.aimSpace[h], app.space, time, &a)) &&
                    (a.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && (a.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
         bool byHand = !ctl && !g_ctlInUse && g_rh.h[h].aimValid;
-        if (!ctl && !byHand) continue;
+        const bool mouseHere = g_mouseOn && h == app.activeHand;   // (el mouse usa el lugar de la mano del láser, aunque el control esté apagado)
+        if (!ctl && !byHand && !mouseHere) continue;
         if (byHand) a.pose = g_rh.h[h].aim;
+        // con el control: si apretás su gatillo mientras usás el mouse, el mouse vuelve a la Mac (manda el control)
+        if (mouseHere && ctl && getFloat(app, app.aTrigger, h) > 0.7f) { mouseBack(g_mouseU, g_mouseV); continue; }
+        if (mouseHere) { a.pose = head.pose; byHand = false; }
         Ray &r = rays[nr++];
         r.o[0] = a.pose.position.x; r.o[1] = a.pose.position.y; r.o[2] = a.pose.position.z;
         const float fw[3] = {0, 0, -1};
         rotate(a.pose.orientation, fw, r.d);
+        r.mouse = mouseHere;
+        if (mouseHere) { r.d[0] = sinf(mYaw) * cosf(mPitch); r.d[1] = sinf(mPitch); r.d[2] = -cosf(mYaw) * cosf(mPitch); }
         r.len = 2.5f; r.hit = false;
         r.hand = h; r.pose = a.pose;
         App::HandPtr &hp = app.hp[h];
         float trigV = byHand ? g_rh.h[h].pinch : getFloat(app, app.aTrigger, h);
+        if (r.mouse) trigV = (g_mouseBtn & 1) ? 1.f : 0.f;   // (el botón izquierdo del mouse)
         r.trig = trigV;
         r.squeeze = getFloat(app, app.aSqueeze, h);
         r.trigTouch = getBool(app, app.aTrigTouch, h);
@@ -7901,7 +7972,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         bool pressed = !hp.trig && trigV > 0.7f, released = hp.trig && trigV < 0.3f;
         if (pressed) hp.trig = true;
         if (released) hp.trig = false;
-        XrVector2f stick = byHand ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
+        XrVector2f stick = byHand || r.mouse ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
         if (h == 0 && r.squeeze > 0.6f) stick = {0, 0};   // (grip izquierdo apretado: el joystick es la perilla)
 
         // Un solo láser: el gatillo de la otra mano se lo pasa a esa mano (ese apretón no hace clic)
@@ -8060,6 +8131,16 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         // Rueda: joystick arriba/abajo sobre un panel
         if (hitKind[h] == 1 && fabsf(stick.y) > 0.4f && hp.down < 0 && ++hp.tick % 4 == 0)
             javaPointer(hitPanel[h], 4, hu[h], hv[h], stick.y > 0 ? 1.f : -1.f);
+        if (r.mouse) {
+            if (hitKind[h] == 1 && fabsf(mScroll) > 0.5f) javaPointer(hitPanel[h], 4, hu[h], hv[h], std::max(-3.f, std::min(3.f, mScroll / 8.f)));
+            // el puntero volvió a la imagen de la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
+            UiPanel *tvp = nullptr;
+            for (UiPanel *p : g_ui) if (p->id == hitPanel[h] && p->tv) tvp = p;
+            float x0 = g_deskRect[0], y0 = g_deskRect[1], x1 = g_deskRect[2], y1 = g_deskRect[3];
+            bool onDesk = tvp && hitKind[h] == 1 && g_deskVisible && hu[h] > x0 && hu[h] < x1 && hv[h] > y0 && hv[h] < y1;
+            if (!onDesk) mArmed = true;
+            else if (mArmed && hp.down < 0) { mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0)); hp.hover = -1; }
+        }
     }
     // Hover de la mano con el láser (y avisar al panel anterior que el puntero se fue)
     int hov = active >= 0 && app.hp[active].down < 0 && hitKind[active] == 1 ? hitPanel[active] : -1;
@@ -8551,7 +8632,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
 
 // ---------------------------------------------------------------- VRmin OS: lugares con fotos panorámicas (Poly Haven, CC0)
 // Java decodifica la foto (equirectangular) y la pasa acá; el hilo de dibujo la sube a una textura con mipmaps.
-// Un poco de 3D: el piso de la foto se proyecta sobre el piso real (a la altura de la cámara de la foto) y el resto, sobre
+// Un poco de 3D: el piso de la foto se proyecta sobre el piso real (con la cámara a la altura de tus ojos) y el resto, sobre
 // una esfera de 30 m; así, al mover la cabeza, lo que está cerca (el piso, la orilla) se mueve distinto que el cielo.
 static std::mutex g_panoLock;
 static jobject g_panoBuf = nullptr;   // (referencia global al ByteBuffer de Java hasta que se sube)
@@ -8604,7 +8685,7 @@ uniform sampler2D pano;
 uniform vec4 tanLRDU;
 uniform mat3 rot;
 uniform vec3 eye;    // tu ojo (en la sala)
-uniform vec3 org;    // dónde estaba la cámara de la foto (a 1,7 m del piso, donde arrancaste)
+uniform vec3 org;    // dónde estaba la cámara de la foto (donde arrancaste, a la altura de tus ojos)
 uniform vec3 fwd;
 uniform vec3 rgt;
 uniform float yaw0;
@@ -8645,7 +8726,7 @@ void main() {
     float m[9]; quatToMat(view.pose.orientation, m);
     glUniformMatrix3fv(glGetUniformLocation(P, "rot"), 1, GL_FALSE, m);
     glUniform3f(glGetUniformLocation(P, "eye"), view.pose.position.x, view.pose.position.y, view.pose.position.z);
-    glUniform3f(glGetUniformLocation(P, "org"), app.anc[0], 1.7f, app.anc[2]);
+    glUniform3f(glGetUniformLocation(P, "org"), app.anc[0], app.eyeH, app.anc[2]);   // (a la altura de tus ojos: quieto, la foto se ve sin estirarse)
     glUniform3f(glGetUniformLocation(P, "fwd"), app.fwd[0], 0, app.fwd[2]);
     glUniform3f(glGetUniformLocation(P, "rgt"), -app.fwd[2], 0, app.fwd[0]);
     glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);

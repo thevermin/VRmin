@@ -102,12 +102,113 @@ final class BuiltinDim {
     }
 }
 _ = BuiltinDim.shared   // (si había quedado apagada, vuelve ya)
+
+/// VRmin OS, como el mouse de la Mac en visionOS: con la pantalla de la Mac en el visor, si llevás el mouse contra el borde
+/// izquierdo, derecho o de arriba y seguís empujando, sale de la Mac y pasa a manejar las ventanas del visor (el puntero
+/// de la Mac queda quieto y los movimientos, clics y la rueda van al visor). Cuando el puntero del visor vuelve a la
+/// pantalla de la Mac, el mouse vuelve a la Mac en ese lugar. Usa el permiso de Accesibilidad (el mismo que el teclado).
+final class MouseBridge {
+    static let shared = MouseBridge()
+    var send: (String) -> Void = { _ in }
+    private let lock = NSLock()
+    private var active = false, inVR = false
+    private var bounds = CGRect.zero
+    private var push: Double = 0
+    private var tap: CFMachPort?
+    private var pendX = 0.0, pendY = 0.0, flushing = false
+
+    func setActive(_ on: Bool, bounds b: CGRect) {
+        DispatchQueue.main.async { [self] in
+            lock.lock(); active = on; bounds = b; let wasVR = inVR; lock.unlock()
+            if !on && wasVR { back(u: 0.5, v: 0.5) }
+            if on { ensureTap() }
+        }
+    }
+
+    private func ensureTap() {
+        guard tap == nil else { return }
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
+        let cb: CGEventTapCallBack = { _, type, ev, refcon in
+            guard let refcon else { return Unmanaged.passUnretained(ev) }
+            return Unmanaged<MouseBridge>.fromOpaque(refcon).takeUnretainedValue().handle(type, ev)
+        }
+        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: cb, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            print("[mouse] No se pudo escuchar el mouse (falta el permiso de Accesibilidad)")
+            return
+        }
+        tap = t
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
+        CGEvent.tapEnable(tap: t, enable: true)
+        print("[mouse] Listo: el mouse puede pasar de la Mac al visor por los bordes")
+    }
+
+    private func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(ev)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return pass }
+        lock.lock(); let on = active, vr = inVR, b = bounds; lock.unlock()
+        guard on else { return pass }
+        let dx = ev.getDoubleValueField(.mouseEventDeltaX), dy = ev.getDoubleValueField(.mouseEventDeltaY)
+        if !vr {
+            guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
+            let p = ev.location
+            var along = 0.0
+            if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
+            if along == 0 { push = 0; return pass }
+            push += along
+            if push < 60 { return pass }   // (hay que seguir empujando contra el borde: así no pasa sin querer)
+            push = 0
+            lock.lock(); inVR = true; lock.unlock()
+            CGAssociateMouseAndMouseCursorPosition(0)
+            let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
+            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f}", u, v))
+            print("[mouse] El mouse pasó al visor")
+            return nil
+        }
+        switch type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            pendX += dx; pendY += dy
+            if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp:
+            flush()
+            let left = type == .leftMouseDown || type == .leftMouseUp, down = type == .leftMouseDown || type == .rightMouseDown
+            send("{\"type\":\"vmouse\",\"btn\":\(left ? 1 : 2),\"down\":\(down)}")
+        case .scrollWheel:
+            let sc = ev.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+            if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f}", sc)) }
+        default:
+            return pass
+        }
+        return nil   // (mientras está en el visor, la Mac no lo recibe)
+    }
+
+    private func flush() {
+        flushing = false
+        if pendX == 0 && pendY == 0 { return }
+        send(String(format: "{\"type\":\"vmouse\",\"dx\":%.1f,\"dy\":%.1f}", pendX, pendY))
+        pendX = 0; pendY = 0
+    }
+
+    /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí
+    func back(u: Double, v: Double) {
+        DispatchQueue.main.async { [self] in
+            lock.lock(); let was = inVR; inVR = false; let b = bounds; lock.unlock()
+            guard was else { return }
+            pendX = 0; pendY = 0
+            CGAssociateMouseAndMouseCursorPosition(1)
+            CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
+            print("[mouse] El mouse volvió a la Mac")
+        }
+    }
+}
 // al cerrar VRmin OS Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
 var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {
     signal(sg, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sg, queue: .global())
-    src.setEventHandler { BuiltinDim.shared.restoreNow(); exit(0) }
+    src.setEventHandler { BuiltinDim.shared.restoreNow(); CGAssociateMouseAndMouseCursorPosition(1); exit(0) }
     src.resume()
     signalSources.append(src)
 }
@@ -3356,6 +3457,9 @@ final class Lobby {
             if desktopOn { toggleDesktop(); toggleDesktop() }
             print("[escritorio] Pantalla principal del Quest: pantalla \(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay)")
             last2D = ""
+        case "vmouse":
+            // VRmin OS: el puntero del visor volvió a la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
+            if m.back == true { MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5)) }
         case "ultrawide":
             // VRmin OS: la pantalla principal de la Mac pasa a ser ultrawide (21:9 o 32:9), como en visionOS; 0 = normal
             setUltrawide(m.aspect ?? 0)
@@ -3652,6 +3756,9 @@ final class Lobby {
             }
         }
         BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
+        // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
+        MouseBridge.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MouseBridge.shared.setActive(desktopOn, bounds: CGDisplayBounds(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay))
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
@@ -4503,6 +4610,8 @@ struct InMsg: Decodable {
     let to: UInt32?
     /// VRmin OS: forma de la pantalla principal ultrawide (ancho / alto; 0 = normal)
     let aspect: Double?
+    /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
+    let back: Bool?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)
     static func desk(_ on: Bool) -> InMsg {
         try! JSONDecoder().decode(InMsg.self, from: Data("{\"type\":\"desk\",\"on\":\(on)}".utf8))
@@ -4584,7 +4693,7 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
         renderQueue.async { renderer.lobby?.requestWinKey(id) }
-    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap"].contains(m.type) {
+    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse"].contains(m.type) {
         renderQueue.async { renderer.lobby?.handle2D(m) }
     } else if m.type == "pose", let id = m.id, let vs = m.views {
         if Vigia.shared.on { Vigia.shared.lastPoseAt = Date() }

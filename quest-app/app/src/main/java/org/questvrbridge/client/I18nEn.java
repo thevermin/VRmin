@@ -292,6 +292,8 @@ final class I18nEn {
         m.put("Agregar monitor", "Add display");
         m.put("Ajustes", "Settings");
         m.put("Ambiente", "Environment");
+        m.put("Ancha", "Wide");
+        m.put("Ultra ancha", "Ultrawide");
         m.put("Playa", "Beach");
         m.put("Noche", "Night");
         m.put("Montaña", "Mountain");

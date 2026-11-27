@@ -46,7 +46,6 @@ final class OsScreens {
         void setEnvironment(int env);
         void setOpacity(float a);
         void setUltrawide(double aspect);
-        void openMacWindow(int id, String app, String title, int w, int h);
     }
 
     // ---------------------------------------------------------------- Juegos
@@ -147,40 +146,13 @@ final class OsScreens {
             body.addView(section(c, I18n.t("Pantalla")));
             LinearLayout sr = row(c);
             double uw = st == null ? 0 : st.optDouble("ultrawide", 0);
-            sr.addView(chips(c, new String[]{I18n.t("Normal"), "21:9", "32:9"}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
+            sr.addView(chips(c, new String[]{I18n.t("Normal"), I18n.t("Ancha"), I18n.t("Ultra ancha")}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
                     k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
             sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
             body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
             String uwErr = st == null ? "" : st.optString("ultrawideErr");
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
-            // las ventanas de la Mac, cada una suelta en tu cuarto
-            JSONArray ws = st == null ? null : st.optJSONArray("windows");
-            int n = ws == null ? 0 : ws.length();
-            body.addView(section(c, I18n.t("Apps de la Mac")));
-            if (n == 0) body.addView(note(c, I18n.t("No hay ventanas abiertas en la Mac.")));
-            for (int i = 0; i < n && i < 12; i++) {
-                JSONObject w = ws.optJSONObject(i);
-                if (w == null) continue;
-                final int id = w.optInt("id"), ww = w.optInt("w"), hh = w.optInt("h");
-                final String app = w.optString("app"), title = w.optString("title");
-                LinearLayout wr = row(c);
-                LinearLayout wc = new LinearLayout(c);
-                wc.setOrientation(LinearLayout.VERTICAL);
-                wc.addView(text(c, app, 15, true));
-                if (!title.isEmpty()) { TextView tt = text(c, title, 13, false); tt.setTextColor(WidgetKit.sub()); tt.setSingleLine(true); tt.setEllipsize(android.text.TextUtils.TruncateAt.END); wc.addView(tt); }
-                wr.addView(wc, new LinearLayout.LayoutParams(0, -2, 1f));
-                wr.addView(button(c, I18n.t("Abrir"), false, v -> a.openMacWindow(id, app, title, ww, hh)));
-                LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(-1, -2);
-                wl.bottomMargin = dp(c, 6);
-                body.addView(wr, wl);
-            }
-            LinearLayout mr = row(c);
-            mr.addView(text(c, I18n.t("Una pantalla más, solo en el visor"), 15, true), new LinearLayout.LayoutParams(0, -2, 1f));
-            mr.addView(button(c, I18n.t("Agregar"), false, v -> a.openMacWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", 1600, 1000)));
-            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-1, -2);
-            ml.topMargin = dp(c, 10);
-            body.addView(mr, ml);
-            return window(c, I18n.t("Mac"), body, true);
+            return window(c, I18n.t("Mac"), body, false);
         }
         java.util.List<Link.Mac> list = Link.I.macs();
         if (list.isEmpty()) {
@@ -203,7 +175,7 @@ final class OsScreens {
             rl.bottomMargin = dp(c, 8);
             body.addView(r, rl);
         }
-        return window(c, I18n.t("Mac"), body, false);
+        return window(c, I18n.t("Mac"), body, true);
     }
 
     // ---------------------------------------------------------------- Ajustes (lo justo; el resto, en «Más ajustes»)

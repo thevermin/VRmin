@@ -57,45 +57,114 @@ final class HomeUi {
             side.addView(b, lp);
         }
         root.addView(side, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
-        // el panal: filas de 6 y 5 alternadas (las de 5 quedan corridas medio ícono)
-        LinearLayout grid = new LinearLayout(c);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setGravity(Gravity.CENTER_HORIZONTAL);
-        int at = 0, r = 0;
-        while (at < items.length) {
-            int n = Math.min(r % 2 == 0 ? 6 : 5, items.length - at);
-            LinearLayout row = new LinearLayout(c);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < n; i++) {
-                Item it = items[at + i];
-                LinearLayout cell = new LinearLayout(c);
-                cell.setOrientation(LinearLayout.VERTICAL);
-                cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                TextView l = new TextView(c);
-                AppIcon ic = new AppIcon(c, it, l);
-                cell.addView(ic, new LinearLayout.LayoutParams(dp(c, 104), dp(c, 104)));
-                l.setText(it.name);
-                l.setTextColor(Color.WHITE);
-                l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                l.setTypeface(WidgetKit.MEDIUM);
-                l.setShadowLayer(dp(c, 5), 0, dp(c, 1), Color.argb(170, 0, 0, 0));   // (se lee sobre cualquier fondo)
-                l.setGravity(Gravity.CENTER);
-                l.setSingleLine(true);
-                l.setAlpha(it.enabled ? 1f : 0.55f);
-                cell.addView(l, new LinearLayout.LayoutParams(dp(c, 120), -2));
-                LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(c, 120), -2);
-                if (i > 0) cl.leftMargin = dp(c, 8);
-                row.addView(cell, cl);
+        // el panal, como en visionOS: filas de 4, 5 y 4 (las de 4 quedan corridas medio ícono), con aire entre los íconos;
+        // si no entran, más páginas que se pasan deslizando hacia el costado (o con el joystick), con sus puntitos abajo
+        final int perPage = 13;
+        int pages = Math.max(1, (items.length + perPage - 1) / perPage);
+        final int pageW = dp(c, 860);
+        Pager pager = new Pager(c, pageW, pages);
+        LinearLayout strip = new LinearLayout(c);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        for (int pg = 0; pg < pages; pg++) {
+            LinearLayout grid = new LinearLayout(c);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            grid.setGravity(Gravity.CENTER);
+            int at = pg * perPage, end = Math.min(items.length, at + perPage), r = 0;
+            while (at < end) {
+                int n = Math.min(r % 2 == 0 ? 4 : 5, end - at);
+                LinearLayout row = new LinearLayout(c);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int i = 0; i < n; i++) {
+                    Item it = items[at + i];
+                    LinearLayout cell = new LinearLayout(c);
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                    TextView l = new TextView(c);
+                    AppIcon ic = new AppIcon(c, it, l);
+                    cell.addView(ic, new LinearLayout.LayoutParams(dp(c, 100), dp(c, 100)));
+                    l.setText(it.name);
+                    l.setTextColor(Color.WHITE);
+                    l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                    l.setTypeface(WidgetKit.MEDIUM);
+                    l.setShadowLayer(dp(c, 5), 0, dp(c, 1), Color.argb(170, 0, 0, 0));   // (se lee sobre cualquier fondo)
+                    l.setGravity(Gravity.CENTER);
+                    l.setSingleLine(true);
+                    l.setAlpha(it.enabled ? 1f : 0.55f);
+                    cell.addView(l, new LinearLayout.LayoutParams(dp(c, 140), -2));
+                    LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(c, 140), -2);
+                    if (i > 0) cl.leftMargin = dp(c, 24);
+                    row.addView(cell, cl);
+                }
+                LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, -2);
+                if (r > 0) rl.topMargin = dp(c, 18);
+                grid.addView(row, rl);
+                at += n; r++;
             }
-            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, -2);
-            if (r > 0) rl.topMargin = dp(c, 6);
-            grid.addView(row, rl);
-            at += n; r++;
+            strip.addView(grid, new LinearLayout.LayoutParams(pageW, -1));
         }
-        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        pager.addView(strip, new FrameLayout.LayoutParams(-2, -1));
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.addView(pager, new LinearLayout.LayoutParams(pageW, 0, 1f));
+        if (pages > 1) col.addView(pager.dots(), new LinearLayout.LayoutParams(-2, dp(c, 24)));
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(pageW, -1, Gravity.CENTER);
         glp.leftMargin = dp(c, 60);
-        root.addView(grid, glp);
+        root.addView(col, glp);
         return root;
+    }
+
+    /** Las páginas del Inicio: se pasan arrastrando hacia el costado (se acomodan solas en una página) o con el joystick. */
+    static final class Pager extends android.widget.HorizontalScrollView {
+        private final int pageW, pages;
+        private int page = 0;
+        private LinearLayout dots;
+        Pager(Context c, int pageW, int pages) {
+            super(c);
+            this.pageW = pageW; this.pages = pages;
+            setHorizontalScrollBarEnabled(false);
+            setOverScrollMode(OVER_SCROLL_NEVER);
+            setFillViewport(true);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            boolean r = super.onTouchEvent(e);
+            int a = e.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) post(() -> go(Math.round(getScrollX() / (float) pageW)));
+            return r;
+        }
+        @Override public void fling(int v) { go(page + (v > 0 ? 1 : v < 0 ? -1 : 0)); }   // (un tirón: la página de al lado)
+        @Override public boolean onGenericMotionEvent(android.view.MotionEvent e) {
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_SCROLL) {   // (el joystick: página siguiente o anterior)
+                float v = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
+                if (v != 0) { go(page + (v < 0 ? 1 : -1)); return true; }
+            }
+            return super.onGenericMotionEvent(e);
+        }
+        void go(int p) {
+            page = Math.max(0, Math.min(pages - 1, p));
+            smoothScrollTo(page * pageW, 0);
+            if (dots != null) for (int i = 0; i < dots.getChildCount(); i++) dots.getChildAt(i).setAlpha(i == page ? 1f : 0.35f);
+        }
+        View dots() {
+            Context c = getContext();
+            dots = new LinearLayout(c);
+            dots.setOrientation(LinearLayout.HORIZONTAL);
+            dots.setGravity(Gravity.CENTER);
+            for (int i = 0; i < pages; i++) {
+                final int k = i;
+                View d = new View(c);
+                GradientDrawable g = new GradientDrawable();
+                g.setShape(GradientDrawable.OVAL);
+                g.setColor(Color.WHITE);
+                d.setBackground(g);
+                d.setAlpha(i == 0 ? 1f : 0.35f);
+                d.setOnClickListener(v -> go(k));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(c, 8), dp(c, 8));
+                lp.leftMargin = lp.rightMargin = dp(c, 5);
+                dots.addView(d, lp);
+            }
+            return dots;
+        }
     }
 
     /** Un ícono del Inicio, redondo y con «capas» (fondo, dibujo y brillo) que se mueven distinto al apuntarle. */
