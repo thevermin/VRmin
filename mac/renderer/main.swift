@@ -110,6 +110,8 @@ _ = BuiltinDim.shared   // (si había quedado apagada, vuelve ya)
 final class MouseBridge {
     static let shared = MouseBridge()
     var send: (String) -> Void = { _ in }
+    /// Si algo no anda (por ejemplo, falta el permiso), se dice en la app Mac del visor
+    private(set) var problem = ""
     private let lock = NSLock()
     private var active = false, inVR = false
     private var bounds = CGRect.zero
@@ -136,10 +138,13 @@ final class MouseBridge {
         }
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                         eventsOfInterest: mask, callback: cb, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            problem = tr("Para pasar el mouse al visor: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → activá VRmin OS Host",
+                         "To move the mouse into the headset: System Settings → Privacy & Security → Accessibility → turn on VRmin OS Host")
             print("[mouse] No se pudo escuchar el mouse (falta el permiso de Accesibilidad)")
             return
         }
         tap = t
+        problem = ""
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
         print("[mouse] Listo: el mouse puede pasar de la Mac al visor por los bordes")
@@ -150,7 +155,8 @@ final class MouseBridge {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return pass }
         lock.lock(); let on = active, vr = inVR, b = bounds; lock.unlock()
         guard on else { return pass }
-        let dx = ev.getDoubleValueField(.mouseEventDeltaX), dy = ev.getDoubleValueField(.mouseEventDeltaY)
+        // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
+        let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
             let p = ev.location
@@ -176,7 +182,7 @@ final class MouseBridge {
             let left = type == .leftMouseDown || type == .leftMouseUp, down = type == .leftMouseDown || type == .rightMouseDown
             send("{\"type\":\"vmouse\",\"btn\":\(left ? 1 : 2),\"down\":\(down)}")
         case .scrollWheel:
-            let sc = ev.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+            let sc = Double(ev.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
             if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f}", sc)) }
         default:
             return pass
@@ -3158,7 +3164,7 @@ final class Lobby {
                                           "deskMaxW": DESK_MAX_W, "deskFps": DESK_FPS, "deskMbps": DESK_MBPS,
                                           "deskAudio": DESK_AUDIO == 1 ? "quest" : DESK_AUDIO == 2 ? "both" : "mac"] as [String: Any],
                                   "games": games.map { ["id": $0.id, "name": $0.name, "vr": $0.vr, "dir": $0.dir] as [String: Any] },
-                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
+                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "mouseErr": MouseBridge.shared.problem, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
                                   "typing": Typing.shared.active, "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
                                                            "w": Int($0.frame.width), "h": Int($0.frame.height)] as [String: Any] }]

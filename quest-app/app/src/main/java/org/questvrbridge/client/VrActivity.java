@@ -116,6 +116,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
+    static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
     /// VRmin OS: el mouse de la Mac en el visor: 0 entra (u, v del borde), 1 se mueve (dx, dy), 2 botón (1 izquierdo / 2 derecho, apretado), 3 rueda
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
@@ -845,7 +846,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (tv == null) return null;
         nativeSetClosable(TV_ID, true);
         tv.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // (sin barras negras: ver MenuUi.reportDesk)
-        tv.desk = new DeskUi(tv.pres.getContext(), this::onDeskRect);
+        tv.desk = new DeskUi(tv.pres.getContext(), new DeskUi.Host() {
+            @Override public void onDeskRect(boolean vis, float x0, float y0, float x1, float y1) { tvDeskRect(vis, x0, y0, x1, y1); }
+            @Override public void onAspect(float a) { tvAspect(a); }
+        });
         show(tv, tv.desk.view());
         tv.desk.start();
         return tv;
@@ -1202,6 +1206,31 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }, 10000);
     }
 
+    /// La pantalla de la Mac toma la forma de su imagen (sin espacio vacío: la barrita queda pegada abajo). Como en visionOS,
+    /// las anchas son más grandes y se curvan a tu alrededor (la curva centrada en vos, a la distancia a la que aparece).
+    private float tvAspectNow = 0;
+    private void tvAspect(float a) {
+        Panel tv = panels.get(TV_ID);
+        if (tv == null || a <= 0.2f || Math.abs(a - tvAspectNow) < 0.01f) return;
+        tvAspectNow = a;
+        int W = tv.w, H = tv.h;
+        int cw = a >= W / (float) H ? W : Math.round(H * a), ch = a >= W / (float) H ? Math.round(W / a) : H;
+        float widthM = a < 1.9f ? 1.6f : a < 3f ? 2.6f : 3.4f;   // (normal · ancha 21:9 · ultra ancha 32:9)
+        float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.8f * 2.1f));   // (radio ≈ 1,8 m: la distancia a la que aparece)
+        tv.cropW = cw; tv.cropH = ch;
+        nativeSetCrop(TV_ID, cw, ch, widthM, curve);
+        OsLog.i("Pantalla de la Mac: forma " + String.format(java.util.Locale.US, "%.2f", a) + " · " + widthM + " m" + (curve > 0 ? " · curva" : ""));
+    }
+    /// Dónde está la imagen dentro de lo que se ve de la ventana (DeskUi la mide sobre el panel entero)
+    private void tvDeskRect(boolean vis, float x0, float y0, float x1, float y1) {
+        Panel tv = panels.get(TV_ID);
+        if (tv != null && tv.cropW > 0) {
+            float ox = (tv.w - tv.cropW) / 2f / tv.w, oy = (tv.h - tv.cropH) / 2f / tv.h, kx = tv.w / (float) tv.cropW, ky = tv.h / (float) tv.cropH;
+            x0 = (x0 - ox) * kx; x1 = (x1 - ox) * kx; y0 = (y0 - oy) * ky; y1 = (y1 - oy) * ky;
+        }
+        nativeDeskRect(vis, x0, y0, x1, y1);
+    }
+
     /// La pantalla de la Mac (se abre como ventana; si ya estaba, se trae delante)
     private void showMacScreen() {
         if (panels.containsKey(TV_ID)) { nativeResetPanel(TV_ID); return; }
@@ -1290,7 +1319,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void refreshApps() {
         org.json.JSONObject st = Link.I.state();
         String key = (st == null ? "" : st.optJSONArray("games") + "|" + st.optBoolean("busy") + st.optBoolean("game") + st.optString("gameName")
-                + st.optDouble("ultrawide", 0) + st.optString("ultrawideErr") + st.optJSONArray("windows"))
+                + st.optDouble("ultrawide", 0) + st.optString("ultrawideErr") + st.optString("mouseErr"))
                 + "|" + Link.I.isConnected() + Link.I.macs().size() + (Link.I.target() == null ? "" : Link.I.target().name);
         if (key.equals(appKey)) return;
         appKey = key;
@@ -1355,6 +1384,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Cerrar la pantalla de la Mac (deja de mandarse; «Ver pantalla» la vuelve a abrir)
     private void closeTv() {
+        tvAspectNow = 0;
         nativeMouse(4, 0, 0);   // (el mouse de la Mac vuelve a la Mac: el Host lo suelta al apagarse la pantalla)
         Link.I.send("{\"type\":\"desk\",\"on\":false}");
         removeToolbars(TV_ID);

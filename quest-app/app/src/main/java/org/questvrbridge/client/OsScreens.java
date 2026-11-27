@@ -152,6 +152,8 @@ final class OsScreens {
             body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
             String uwErr = st == null ? "" : st.optString("ultrawideErr");
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
+            String mErr = st == null ? "" : st.optString("mouseErr");
+            if (!mErr.isEmpty()) { TextView me = note(c, mErr); me.setTextColor(WidgetKit.ACCENT); me.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(me); }
             return window(c, I18n.t("Mac"), body, false);
         }
         java.util.List<Link.Mac> list = Link.I.macs();

@@ -1284,6 +1284,7 @@ struct UiPanel {
     bool closable = false;                  // VRmin OS: un puntito al lado de la barrita la cierra (como en visionOS)
     bool fromLayout = false;                // VRmin OS: volvió a donde lo habías dejado (no se corre)
     bool freeform = false; int cw = 0, ch = 0; float mpp = 0;   // VRmin OS: tamaño libre (se ve solo el centro de cw × ch píxeles)
+    bool freeResize = false;                // (ancho y alto por separado; si no, las esquinas mantienen la forma)
     double cropSentAt = 0;
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     int group = 0;                          // VRmin OS: ventanas pegadas como imán (mismo número = mismo grupo)
@@ -1639,8 +1640,23 @@ Java_org_questvrbridge_client_VrActivity_nativeSetFreeform(JNIEnv *, jclass, jin
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (UiPanel *p : g_ui) if (p->id == id && !p->dead) {
         if (!p->freeform) { p->mpp = p->wm / (float)p->w; p->freeform = true; }
+        p->freeResize = true;
         p->cw = std::min(p->w, std::max(64, (int)cw)) & ~1; p->ch = std::min(p->h, std::max(64, (int)ch)) & ~1;
         p->wm = p->cw * p->mpp; p->hm = p->ch * p->mpp;
+    }
+}
+
+/// VRmin OS: la pantalla de la Mac toma la forma de su imagen (sin espacio vacío alrededor: la barrita queda pegada abajo).
+/// widthM: el ancho en metros (0: el que tenía); curve: cuánto se curva (las ultrawide te rodean, como en visionOS).
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetCrop(JNIEnv *, jclass, jint id, jint cw, jint ch, jfloat widthM, jfloat curve) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id && !p->dead) {
+        if (!p->freeform) { p->mpp = p->wm / (float)p->w; p->freeform = true; }
+        p->cw = std::min(p->w, std::max(64, (int)cw)) & ~1; p->ch = std::min(p->h, std::max(64, (int)ch)) & ~1;
+        if (widthM > 0.1f) p->mpp = widthM / (float)p->cw;
+        p->wm = p->cw * p->mpp; p->hm = p->ch * p->mpp;
+        p->curveAmt = std::min(1.f, std::max(0.f, (float)curve));
     }
 }
 
@@ -7383,7 +7399,7 @@ static void placePanel(App &app, UiPanel *p) {
     }
     if (floating && !(p->inGame && g_inGameNow)) {
         // VRmin OS: la pantalla de la Mac y las ventanas de la Mac aparecen delante de donde mirás, como las apps
-        if (p->tv && p->openAt == 0) { p->hm = p->hm / p->wm * 1.6f; p->wm = 1.6f; }   // (si ya la agrandaste, se queda así)
+        if (p->tv && p->openAt == 0 && !p->freeform) { p->hm = p->hm / p->wm * 1.6f; p->wm = 1.6f; }   // (si ya la agrandaste o tiene su forma, se queda así)
         float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
         float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
         if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
@@ -7684,6 +7700,8 @@ static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t,
         float arc = th * R;
         u = arc / p->wm + 0.5f; v = 0.5f - hy / p->hm;
         if (fabsf(arc) <= p->wm / 2 && fabsf(hy) <= p->hm / 2) return 1;
+        if (p->closable && fabsf(arc + CLOSE_DOT_X) <= 0.022f && fabsf(hy - barY) <= 0.025f) return 3;   // VRmin OS: el puntito
+        if (p->closable && fabsf(fabsf(arc) - p->wm / 2 - 0.012f) <= 0.03f && fabsf(hy + p->hm / 2 + 0.012f) <= 0.03f) return 4;   // y las esquinas
         if (fabsf(arc) <= 0.16f && fabsf(hy - barY) <= 0.03f) return 2;
         return 0;
     }
@@ -7999,7 +8017,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     float t = dot3(co, n) / den;
                     float q[3] = {r.o[0] + r.d[0] * t - g->pose.position.x, r.o[1] + r.d[1] * t - g->pose.position.y, r.o[2] + r.d[2] * t - g->pose.position.z};
                     float l = fabsf(dot3(q, ax));
-                    if (t > 0 && g->freeform && g->mpp > 0) {
+                    if (t > 0 && g->freeResize && g->mpp > 0) {
                         float ly = dot3(q, ay);   // (negativo: debajo del centro)
                         float top = g->hm / 2;
                         int ncw = std::min(g->w, std::max(240, (int)lroundf(2 * l / g->mpp))) & ~1;
@@ -8011,6 +8029,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     } else if (t > 0 && hp.resL0 > 0.02f) {
                         float nw = std::min(6.f, std::max(0.25f, hp.resW0 * l / hp.resL0));
                         g->hm *= nw / g->wm; g->wm = nw;
+                        if (g->freeform && g->cw > 0) g->mpp = g->wm / g->cw;   // (recortada: el recorte se agranda igual)
                     }
                     r.len = std::max(0.1f, t);
                 }
@@ -8183,6 +8202,16 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 Bar cb = b;
                 float cx = sd * (p->wm / 2 + 0.012f), cy = -(p->hm / 2 + 0.012f);
                 for (int k = 0; k < 3; k++) cb.c[k] = (&p->pose.position.x)[k] + cb.ax[k] * cx + cb.ay[k] * cy;
+                if (p->curved && p->radius > 0.3f) {   // (en una ventana curva, la esquina va sobre la curva, girada como ella)
+                    float ex[3] = {1, 0, 0}, ez[3] = {0, 0, 1}, ax[3], nz[3];
+                    rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ez, nz);
+                    float th = cx / p->radius, R = p->radius;
+                    for (int k = 0; k < 3; k++) {
+                        float cc = (&p->pose.position.x)[k] + nz[k] * R;
+                        cb.c[k] = cc + ax[k] * R * sinf(th) - nz[k] * R * cosf(th) + cb.ay[k] * cy;
+                        cb.ax[k] = ax[k] * cosf(th) + nz[k] * sinf(th);
+                    }
+                }
                 bool ch = (hitPanel[0] == p->id && hitKind[0] == 4) || (hitPanel[1] == p->id && hitKind[1] == 4);
                 cb.hw = cb.hh = ch ? 0.013f : 0.009f;
                 cb.a = p->cornerK * (ch ? 0.95f : 0.6f);

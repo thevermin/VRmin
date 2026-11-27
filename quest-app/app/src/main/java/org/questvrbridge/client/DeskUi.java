@@ -18,6 +18,8 @@ final class DeskUi implements Link.Listener {
     interface Host {
         /** Dónde está la imagen de la Mac dentro de la ventana (de 0 a 1), y si se ve. */
         void onDeskRect(boolean visible, float x0, float y0, float x1, float y1);
+        /** La forma de la imagen de la Mac (ancho / alto), para que la ventana tome esa forma. */
+        void onAspect(float aspect);
     }
 
     private final Host host;
@@ -35,7 +37,7 @@ final class DeskUi implements Link.Listener {
         root.addView(frame, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         final StreamDecoder.Host dhost = new StreamDecoder.Host() {
             @Override public void requestKey() { Link.I.send("{\"type\":\"deskkey\"}"); }
-            @Override public void onSize(int w, int h) { root.post(() -> frame.setAspect(w / (float) h)); }
+            @Override public void onSize(int w, int h) { root.post(() -> { frame.setAspect(w / (float) h); host.onAspect(w / (float) h); }); }
         };
         View video = VideoSurface.create(c, true, new VideoSurface.Callback() {
             @Override public void created(android.view.Surface s) { Link.I.desk.attach(s, dhost); }
