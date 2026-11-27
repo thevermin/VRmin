@@ -47,7 +47,10 @@ final class BrowserApp {
         });
         // al tocar la página, el teclado escribe en ella
         web.setOnTouchListener((v, e) -> {   // (si el teclado está abierto, escribe en la página que tocaste)
-            if (e.getAction() == android.view.MotionEvent.ACTION_UP && KeyboardUi.local != null) KeyboardUi.local = LocalInput.web(web);
+            if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                LocalInput.last = LocalInput.web(web);   // (el teclado de la Mac escribe en la página que tocaste)
+                if (KeyboardUi.local != null) KeyboardUi.local = LocalInput.last;
+            }
             return false;
         });
 

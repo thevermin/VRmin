@@ -176,6 +176,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
+        // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
+        Link.vkey = o -> {
+            KeyboardUi.Target t = KeyboardUi.local != null ? KeyboardUi.local : LocalInput.last;
+            if (t == null) return;
+            boolean cmd = o.optBoolean("cmd");
+            if (o.has("k")) { String k = o.optString("k"); if (k.equals("fdelete")) k = "delete"; if (cmd) t.key(k, "cmd"); else t.key(k); }
+            else if (cmd) t.key(o.optString("text"), "cmd");
+            else t.text(o.optString("text"));
+        };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -832,10 +841,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private final Map<Integer, FrameLayout> widgetSlots = new HashMap<>();
 
     /// La pantalla principal de la Mac (con su menú de escritorio), recién cuando hace falta
-    private Panel ensureTv() {
+    private Panel ensureTv() { return ensureTv(2560, 1600, true); }
+
+    /// La pantalla de la Mac, con un panel de pxW × pxH píxeles (las anchas, de hasta 4096 de ancho: así se ven nítidas)
+    private Panel ensureTv(int pxW, int pxH, boolean askShape) {
         Panel tv = panels.get(TV_ID);
         if (tv != null) return tv;
-        tv = createPanel(TV_ID, 1600, 1000, 2.2f, true);
+        tv = createPanel(TV_ID, Math.round(pxW / DENSITY), Math.round(pxH / DENSITY), 1.6f, true);
         if (tv == null) return null;
         nativeSetClosable(TV_ID, true);
         tv.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // (sin barras negras: ver MenuUi.reportDesk)
@@ -847,7 +859,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         tv.desk.start();
         // la forma que elegiste (al cerrar la pantalla, la Mac vuelve a la normal; al abrirla, se pide de nuevo)
         float uw = prefs().getFloat("ultrawide", 0f);
-        if (uw > 0) Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", uw) + "}");
+        if (askShape && uw > 0) Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", uw) + "}");
         return tv;
     }
 
@@ -1209,13 +1221,23 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panel tv = panels.get(TV_ID);
         if (tv == null || a <= 0.2f || Math.abs(a - tvAspectNow) < 0.01f) return;
         tvAspectNow = a;
-        int W = tv.w, H = tv.h;
-        int cw = a >= W / (float) H ? W : Math.round(H * a), ch = a >= W / (float) H ? Math.round(W / a) : H;
-        float widthM = a < 1.9f ? 1.6f : a < 3f ? 2.6f : 3.4f;   // (normal · ancha 21:9 · ultra ancha 32:9)
-        float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.8f * 2.1f));   // (radio ≈ 1,8 m: la distancia a la que aparece)
-        tv.cropW = cw; tv.cropH = ch;
-        nativeSetCrop(TV_ID, cw, ch, widthM, curve);
-        OsLog.i("Pantalla de la Mac: forma " + String.format(java.util.Locale.US, "%.2f", a) + " · " + widthM + " m" + (curve > 0 ? " · curva" : ""));
+        // el panel, a la resolución de la imagen (hasta 4096 de ancho): si es otra forma, se arma de nuevo con ese tamaño
+        int wantW = a >= 1.9f ? 4096 : 2560, wantH = Math.round(wantW / a) & ~1;
+        if (Math.abs(tv.w - wantW) > 16 || Math.abs(tv.h - wantH) > 16) {
+            Panel old = panels.remove(TV_ID);
+            if (old != null) {
+                if (old.desk != null) { old.desk.dispose(); old.desk = null; }   // (sin apagar la pantalla en la Mac)
+                release(old);
+                nativeDestroyPanel(TV_ID);
+            }
+            tv = ensureTv(wantW, wantH, false);
+            if (tv == null) return;
+        }
+        float widthM = a < 1.9f ? 1.6f : a < 3f ? 2.2f : 2.8f;   // (normal · ancha 21:9 · ultra ancha 32:9)
+        float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.5f * 2.1f));   // (te rodean: curva de 1,5 m de radio)
+        tv.cropW = tv.w; tv.cropH = tv.h;
+        nativeSetCrop(TV_ID, tv.w, tv.h, widthM, curve);
+        OsLog.i("Pantalla de la Mac: forma " + String.format(java.util.Locale.US, "%.2f", a) + " · " + tv.w + "×" + tv.h + " px · " + widthM + " m" + (curve > 0 ? " · curva" : ""));
     }
     /// Dónde está la imagen dentro de lo que se ve de la ventana (DeskUi la mide sobre el panel entero)
     private void tvDeskRect(boolean vis, float x0, float y0, float x1, float y1) {
@@ -1296,6 +1318,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// El teclado del visor escribe en algo del Quest (target), o se cierra (null)
     private void localKeyboard(KeyboardUi.Target target) {
         KeyboardUi.local = target;
+        if (target != null) LocalInput.last = target;
         if (target == null) { closeKeyboard(); return; }
         if (!panels.containsKey(KEYBOARD_ID)) openKeyboard(lastTouched == BROWSER_ID || lastTouched == NOTES_ID ? lastTouched : panels.containsKey(BROWSER_ID) ? BROWSER_ID : NOTES_ID);
     }

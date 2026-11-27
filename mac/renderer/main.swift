@@ -114,6 +114,7 @@ final class MouseBridge {
     private(set) var problem = ""
     private let lock = NSLock()
     private var active = false, inVR = false
+    private var push = 0.0
     private var bounds = CGRect.zero
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
@@ -129,7 +130,7 @@ final class MouseBridge {
     private func ensureTap() {
         guard tap == nil else { return }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel, .keyDown]
+                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel, .keyDown, .keyUp]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         let cb: CGEventTapCallBack = { _, type, ev, refcon in
             guard let refcon else { return Unmanaged.passUnretained(ev) }
@@ -156,7 +157,24 @@ final class MouseBridge {
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
-        if !vr { return pass }
+        if !vr {
+            // Moviendo el mouse hacia una ventana del visor: contra el borde izquierdo, derecho o de arriba de la pantalla
+            // de la Mac, y seguir empujando un poco, el mouse pasa al visor (por ese lugar del borde)
+            guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
+            let p = ev.location
+            var along = 0.0
+            if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
+            if along == 0 { push = 0; return pass }
+            push += along
+            if push < 40 { return pass }   // (hay que seguir empujando contra el borde: así no pasa sin querer)
+            push = 0
+            lock.lock(); inVR = true; lock.unlock()
+            CGAssociateMouseAndMouseCursorPosition(0)
+            let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
+            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
+            print("[mouse] El mouse pasó al visor")
+            return nil
+        }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             pendX += dx; pendY += dy
@@ -166,13 +184,25 @@ final class MouseBridge {
             let left = type == .leftMouseDown || type == .leftMouseUp, down = type == .leftMouseDown || type == .rightMouseDown
             send("{\"type\":\"vmouse\",\"btn\":\(left ? 1 : 2),\"down\":\(down)}")
         case .keyDown:
+            let code = ev.getIntegerValueField(.keyboardEventKeycode)
             // Esc: el mouse vuelve a la Mac (por si algo falla en el visor, la Mac nunca queda sin mouse)
-            if ev.getIntegerValueField(.keyboardEventKeycode) == 53 {
+            if code == 53 {
                 send("{\"type\":\"vmouse\",\"off\":true}")
                 back(u: 0.5, v: 0.5)
                 return nil
             }
-            return pass
+            // Como en visionOS: con el mouse en el visor, el teclado de la Mac escribe en la ventana del visor
+            let named: [Int64: String] = [36: "return", 76: "return", 51: "delete", 48: "tab", 123: "left", 124: "right", 125: "down", 126: "up", 117: "fdelete"]
+            let cmd = ev.flags.contains(.maskCommand)
+            if let k = named[code] {
+                send("{\"type\":\"vkey\",\"k\":\"\(k)\"\(cmd ? ",\"cmd\":true" : "")}")
+            } else if let ch = NSEvent(cgEvent: ev)?.charactersIgnoringModifiers, !ch.isEmpty {
+                let text = cmd ? ch.lowercased() : (NSEvent(cgEvent: ev)?.characters ?? ch)
+                if let d = try? JSONSerialization.data(withJSONObject: ["type": "vkey", "text": text, "cmd": cmd]), let js = String(data: d, encoding: .utf8) { send(js) }
+            }
+            return nil
+        case .keyUp:
+            return nil   // (mientras el mouse está en el visor, las teclas van al visor)
         case .scrollWheel:
             let sc = Double(ev.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
             if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f}", sc)) }

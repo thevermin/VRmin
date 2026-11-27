@@ -74,6 +74,9 @@ final class DeskUi implements Link.Listener {
         host.onDeskRect(false, 0, 0, 1, 1);
     }
 
+    /** Se cambia por otra ventana de la pantalla de la Mac (otro tamaño): se va sin apagar la pantalla en la Mac. */
+    void dispose() { Link.I.removeListener(this); }
+
     @Override public void onState(JSONObject o) { root.post(() -> paint(o)); }
 
     @Override public void onConnection(boolean connected, String name) {

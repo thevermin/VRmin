@@ -10,6 +10,8 @@ import android.widget.EditText;
 
 /** VRmin OS: lo que escribís con el teclado del visor, en un campo del Quest (una nota, la dirección) o en una página web. */
 final class LocalInput {
+    /** Dónde escribió el teclado la última vez (una nota, la dirección o la página): ahí escribe el teclado de la Mac. */
+    static KeyboardUi.Target last;
     /** Escribe en un campo de texto. enter: qué hacer con «⏎» (null: salto de línea). */
     static KeyboardUi.Target edit(EditText e, Runnable enter) {
         return new KeyboardUi.Target() {
