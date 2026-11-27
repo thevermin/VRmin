@@ -10,7 +10,6 @@ import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -42,7 +41,7 @@ final class OsScreens {
         void showMacScreen();
         void openMac();
         void setRealHands(boolean on);
-        void moreSettings();
+        void forget();
         void setEnvironment(int env);
         void setOpacity(float a);
         void setUltrawide(double aspect);
@@ -139,6 +138,9 @@ final class OsScreens {
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
             r.addView(button(c, I18n.t("Desconectar"), false, v -> a.disconnect()));
+            LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-2, -2);
+            fl.leftMargin = dp(c, 8);
+            r.addView(button(c, I18n.t("Olvidar"), false, v -> a.forget()), fl);
             body.addView(r, new LinearLayout.LayoutParams(-1, -2));
             // la pantalla, y su forma (normal o ultrawide, como en visionOS)
             body.addView(section(c, I18n.t("Pantalla")));
@@ -193,6 +195,7 @@ final class OsScreens {
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
             if (!mine) r.addView(button(c, I18n.t("Conectar"), true, v -> a.connect(m)));
+            else r.addView(button(c, I18n.t("Cancelar"), false, v -> a.disconnect()));
             LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
             rl.bottomMargin = dp(c, 8);
             body.addView(r, rl);
@@ -205,10 +208,10 @@ final class OsScreens {
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(section(c, I18n.t("Lugar")));
-        int[] envs = {3, 1, 0, 2};
+        int[] envs = {3, 5};
         int at = 0;
         for (int i = 0; i < envs.length; i++) if (envs[i] == env) at = i;
-        body.addView(chips(c, new String[]{I18n.t("Tu cuarto"), I18n.t("Espacio"), I18n.t("Living"), I18n.t("Cine")}, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
+        body.addView(chips(c, new String[]{I18n.t("Tu cuarto"), I18n.t("Lago")}, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
         body.addView(section(c, I18n.t("Transparencia de las ventanas")));
         float[] ops = {0.5f, 0.66f, 0.8f, 0.95f};
         int oi = 1;
@@ -216,12 +219,8 @@ final class OsScreens {
         body.addView(chips(c, new String[]{I18n.t("Mucha"), I18n.t("Normal"), I18n.t("Poca"), I18n.t("Nada")}, oi, k -> a.setOpacity(ops[k])), wrap(c, 0));
         body.addView(section(c, I18n.t("Manos")));
         body.addView(chips(c, new String[]{I18n.t("Tus manos reales"), I18n.t("Manos virtuales")}, hands ? 0 : 1, k -> a.setRealHands(k == 0)), wrap(c, 0));
-        LinearLayout m = row(c);
-        m.addView(text(c, I18n.t("Más ajustes"), 16, true), new LinearLayout.LayoutParams(0, -2, 1f));
-        m.addView(button(c, I18n.t("Abrir"), false, v -> a.moreSettings()));
-        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(-1, -2);
-        ml.topMargin = dp(c, 22);
-        body.addView(m, ml);
+        body.addView(section(c, I18n.t("Controles")));
+        body.addView(note(c, I18n.t("Botón ≡ izquierdo: el Inicio · mantenerlo: todo delante tuyo · grip izquierdo + joystick: la perilla del lugar")));
         return window(c, I18n.t("Ajustes"), body, true);
     }
 
@@ -248,34 +247,27 @@ final class OsScreens {
     }
 
     // ---------------------------------------------------------------- piezas
-    /** La ventana: el nombre en una píldora chica arriba y la lámina de vidrio muy redondeada. */
+    /** La ventana, como en visionOS: una lámina de vidrio muy redondeada con el nombre grande arriba, adentro. */
     static View window(Context c, String title, View body, boolean scroll) {
-        LinearLayout outer = new LinearLayout(c);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView t = text(c, title, 13, true);
-        t.setPadding(dp(c, 12), dp(c, 4), dp(c, 12), dp(c, 4));
-        GradientDrawable tb = new GradientDrawable();
-        tb.setColor(HomeUi.panelColor());
-        tb.setCornerRadius(dp(c, 12));
-        t.setBackground(tb);
-        outer.addView(t, new LinearLayout.LayoutParams(-2, -2));
-        FrameLayout slab = new FrameLayout(c);
+        LinearLayout slab = new LinearLayout(c);
+        slab.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable g = WidgetKit.panel(c);
         g.setCornerRadius(dp(c, 36));
         slab.setBackground(g);
-        int pad = dp(c, 24);
-        slab.setPadding(pad, pad, pad, pad);
+        int pad = dp(c, 26);
+        slab.setPadding(pad, dp(c, 22), pad, pad);
+        TextView t = text(c, title, 26, true);
+        t.setPadding(dp(c, 4), 0, 0, dp(c, 10));
+        slab.addView(t);
+        View content = body;
         if (scroll) {
             ScrollView sv = new ScrollView(c);
             sv.setVerticalScrollBarEnabled(false);
             sv.addView(body);
-            slab.addView(sv);
-        } else slab.addView(body);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, 0, 1f);
-        sl.topMargin = dp(c, 8);
-        outer.addView(slab, sl);
-        return outer;
+            content = sv;
+        }
+        slab.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return slab;
     }
 
     private static LinearLayout row(Context c) {

@@ -194,6 +194,16 @@ final class Icons {
                     c.drawPath(p, stroke);
                     dot(c, 12, 16.8f, 1.1f);
                     break;
+                case "speaker":   // volumen: un parlante con una onda
+                    p.moveTo(4, 9.5f); p.lineTo(8, 9.5f); p.lineTo(12.5f, 5.5f); p.lineTo(12.5f, 18.5f); p.lineTo(8, 14.5f); p.lineTo(4, 14.5f); p.close();
+                    c.drawPath(p, stroke);
+                    p.reset(); p.moveTo(16, 9); p.quadTo(18.2f, 12, 16, 15); c.drawPath(p, stroke);
+                    break;
+                case "mountain":   // ambiente: una montaña con nieve
+                    p.moveTo(2.5f, 19); p.lineTo(9.5f, 7); p.lineTo(13.5f, 13.5f); p.lineTo(15.5f, 10.5f); p.lineTo(21.5f, 19); p.close();
+                    c.drawPath(p, stroke);
+                    p.reset(); p.moveTo(7.3f, 10.8f); p.lineTo(9.5f, 12.2f); p.lineTo(11.6f, 10.4f); c.drawPath(p, stroke);
+                    break;
                 case "eye":   // Modo Centinela: un ojo que te mira
                     p.moveTo(2.5f, 12); p.quadTo(12, 3, 21.5f, 12); p.quadTo(12, 21, 2.5f, 12); p.close();
                     c.drawPath(p, stroke);

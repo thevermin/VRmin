@@ -129,7 +129,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     private static final class Panel {
         VirtualDisplay vd; Presentation pres; View root;
-        MenuUi menu; WindowUi win;
+        MenuUi menu; WindowUi win; DeskUi desk;
         int d3Mode;                   // 3D de esta ventana: 0 apagado, 1 IA, 2 SBS, 3 arriba/abajo
         int d3Str = -1;               // su intensidad (-1: la general)
         int sizeP = -1;               // tamaño en % (0% = ×0,5 … 100% = ×2,5; -1: tamaño original = 25%)
@@ -163,6 +163,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // VRmin OS: la pantalla principal de la Mac no se abre sola; aparece cuando te conectás a la Mac (o con «Mac» en el
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
+        int env0 = prefs().getInt("env", 3);
+        if (env0 != 3 && env0 != 5) prefs().edit().putInt("env", 3).apply();   // (Living, Espacio y Cine ya no están)
+        prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
@@ -210,7 +213,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     else if (!t && kbAutoOpened) closeKeyboard();
                 }
             }
-            @Override public void onConnection(boolean connected, String name) { lastPanelOpen = SystemClock.uptimeMillis(); }
+            @Override public void onConnection(boolean connected, String name) {
+                lastPanelOpen = SystemClock.uptimeMillis();
+                OsLog.i(connected ? "Mac conectada: " + name : "Mac desconectada");
+                if (connected) {
+                    connectAt = 0;
+                    if (pairMac != null) { pairMac = null; closePanel(DIALOG_ID); }
+                    else if (dialogKind == 2) closePanel(DIALOG_ID);   // (la de «no responde», si quedó abierta)
+                    prefs().edit().putString("lastMac", name).apply();
+                }
+                refreshApps();
+            }
+            @Override public void onPairing(String mac, boolean wrong) { showPair(mac, wrong); }
         });
         try { nativeSetVersion(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Exception ignored) { }
         crashReport();
@@ -294,6 +308,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     @Override public void toggleKeyboard() { toggleKeyboardFor(lastMacPanel); }
+    private int lastTouched = 0;
     private void toggleKeyboardFor(int anchor) { if (panels.containsKey(KEYBOARD_ID)) closeKeyboard(); else { KeyboardUi.local = null; openKeyboard(anchor); kbAutoOpened = false; } }
 
     /// Abre el teclado debajo de esa pantalla o ventana (más chico que una ventana: unos 48 cm de ancho)
@@ -489,6 +504,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     private void release(Panel p) {
         if (p.menu != null) p.menu.stop();
+        if (p.desk != null) p.desk.stop();
         if (p.win != null) p.win.stop();
         try { p.pres.dismiss(); } catch (Exception ignored) { }
         p.vd.release();
@@ -568,6 +584,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (p == null || p.root == null) return;
             // Clic en una pantalla o ventana de la Mac: si enseguida aparece un lugar para escribir, el teclado se abre debajo de ella
             if (action == 1 && (p.win != null || id == TV_ID)) { lastMacClick = SystemClock.uptimeMillis(); lastMacPanel = id; }
+            if (action == 1 && id != KEYBOARD_ID) lastTouched = id;   // (el teclado del visor aparece debajo de donde tocaste)
             float x = u * p.root.getWidth(), y = v * p.root.getHeight();
             long now = SystemClock.uptimeMillis();
             lift(p, id, action, x, y);
@@ -773,9 +790,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetEnvironment(e);
         if (e == env) return;
         env = e;
-        Panel tv = panels.get(TV_ID);
-        removeToolbars(TV_ID);
-        if (tv != null) { tv.sizeP = -1; tv.curveP = 0; createToolbar(TV_ID, tv); }
     }
     @Override public void onDeskRect(boolean visible, float x0, float y0, float x1, float y1) { nativeDeskRect(visible, x0, y0, x1, y1); }
 
@@ -801,7 +815,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }, id, app, title, w, h);
         show(p, p.win.view());
         p.win.start();
-        createToolbar(id, p);
     }
 
     // ------------------------------------------------------------------ widgets (VRmin OS)
@@ -817,31 +830,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (tv == null) return null;
         nativeSetClosable(TV_ID, true);
         tv.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // (sin barras negras: ver MenuUi.reportDesk)
-        tv.menu = new MenuUi(tv.pres.getContext(), this);
-        show(tv, tv.menu.view());
-        tv.menu.start();
-        if (!toolbars.containsKey(TV_ID)) createToolbar(TV_ID, tv);
+        tv.desk = new DeskUi(tv.pres.getContext(), this::onDeskRect);
+        show(tv, tv.desk.view());
+        tv.desk.start();
         return tv;
     }
 
-    /// El menú, en su panel chico arriba del dock (el mismo menú del reloj, suelto)
-    private void openMenu(String tab) {
-        if (!panels.containsKey(WRIST_ID)) {
-            wristFree = true;
-            nativeSetWristFollow(false);
-            nativeSetMenuAtDock(true);
-            Panel p = createPanel(WRIST_ID, 1150, 740, 0.46f, false);
-            if (p == null) return;
-            p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            p.menu = new MenuUi(p.pres.getContext(), this, true);
-            show(p, p.menu.view());
-            p.menu.start();
-        } else if (tab.equals("macs") && menuTab.equals("macs")) { closeWristMenu(); return; }   // (Inicio otra vez: se cierra)
-        Panel p = panels.get(WRIST_ID);
-        if (p != null && p.menu != null) p.menu.openTab(tab);
-        menuTab = tab;
-    }
-    private String menuTab = "";
 
     private java.util.List<Widgets.Info> widgetList = new java.util.ArrayList<>();
     private final Map<Integer, String> widgetTrees = new HashMap<>();   // lo último que mostró cada widget (para volver a armar el grupo)
@@ -872,9 +866,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         java.util.List<Widgets.Info> list = new java.util.ArrayList<>();
         for (Widgets.Info w : widgetList) if (prefs().getBoolean("widget." + w.file, false)) list.add(w);   // (los que agregaste)
         if (list.isEmpty()) return;
+        // tres tamaños (lo dice cada widget): chico 300 × 190, mediano el doble de ancho, alto el doble de alto
         final int cardW = 300, cardH = 190, gap = 14, barH = 24;
-        int n = Math.max(1, list.size());
-        int gw = n * cardW + (n - 1) * gap, gh = barH + 10 + cardH;
+        int gw = -gap, maxH = cardH;
+        for (Widgets.Info w : list) { gw += slotW(w, cardW, gap) + gap; maxH = Math.max(maxH, slotH(w, cardH, gap)); }
+        int gh = barH + 10 + maxH;
         Panel g = createPanel(Widgets.GROUP_ID, gw, gh, 0.26f * gw / cardW, false);
         if (g == null) return;
         nativeSetClosable(Widgets.GROUP_ID, true);
@@ -894,7 +890,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             int wid = list.get(k).id;
             String t = widgetTrees.get(wid);
             if (t != null) fillSlot(c, slot, wid, t); else slot.addView(WidgetKit.build(c, null, null));
-            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(WidgetKit.dp(c, cardW), WidgetKit.dp(c, cardH));
+            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(WidgetKit.dp(c, slotW(list.get(k), cardW, gap)), WidgetKit.dp(c, slotH(list.get(k), cardH, gap)));
             if (k > 0) lp.leftMargin = WidgetKit.dp(c, gap);
             row.addView(slot, lp);
             widgetSlots.put(wid, slot);
@@ -904,6 +900,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         col.addView(row, rp);
         show(g, col);
     }
+
+    private static int slotW(Widgets.Info w, int cardW, int gap) { return "medium".equals(w.size) ? 2 * cardW + gap : cardW; }
+    private static int slotH(Widgets.Info w, int cardH, int gap) { return "tall".equals(w.size) ? 2 * cardH + gap : cardH; }
 
     // ------------------------------------------------------------------ inicio y centro de control (como visionOS)
     private static final int HOME_ID = Widgets.BASE_ID + 0x82, CHEVRON_ID = Widgets.BASE_ID + 0x83, CONTROL_ID = Widgets.BASE_ID + 0x84;
@@ -919,7 +918,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(HOME_ID)) { closePanel(HOME_ID); return; }
         closePanel(CONTROL_ID);
         homeTab = 0;
-        Panel p = createPanel(HOME_ID, 1000, 520, 1.15f, false);
+        Panel p = createPanel(HOME_ID, 1000, 520, meters(1000, 1.3f), false);
         if (p == null) return;
         showHome(p);
     }
@@ -939,20 +938,20 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             rows = new HomeUi.Item[][]{r};
         } else if (homeTab == 2) {
             int env = prefs().getInt("env", 3);
-            String[][] places = {{"3", "eye", "Tu cuarto"}, {"1", "studio", "Espacio"}, {"0", "room", "Living"}, {"2", "display", "Cine"}};
+            String[][] places = {{"3", "eye", "Tu cuarto"}, {"5", "mountain", "Lago"}};
             HomeUi.Item[] r = new HomeUi.Item[places.length];
             for (int k = 0; k < places.length; k++) {
                 final int e = Integer.parseInt(places[k][0]);
-                r[k] = new HomeUi.Item(places[k][1], I18n.t(places[k][2]), e == env, () -> { prefs().edit().putInt("env", e).apply(); setEnvironment(e); showHome(p); });
+                r[k] = new HomeUi.Item(places[k][1], I18n.t(places[k][2]), e == env, () -> { pickEnvironment(e); showHome(p); });
             }
             rows = new HomeUi.Item[][]{r};
         } else {
             rows = new HomeUi.Item[][]{{
-                    new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); openApp(GAMES_ID); }),
-                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openApp(MAC_ID); }),
-                    new HomeUi.Item("globe", I18n.t("Navegador"), false, () -> { closePanel(HOME_ID); openApp(BROWSER_ID); })},
-                    {new HomeUi.Item("panel", I18n.t("Notas"), false, () -> { closePanel(HOME_ID); openApp(NOTES_ID); }),
-                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openApp(SETTINGS_ID); })}};
+                    new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); bringApp(GAMES_ID); }),
+                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); bringApp(MAC_ID); }),
+                    new HomeUi.Item("globe", I18n.t("Navegador"), false, () -> { closePanel(HOME_ID); bringApp(BROWSER_ID); })},
+                    {new HomeUi.Item("panel", I18n.t("Notas"), false, () -> { closePanel(HOME_ID); bringApp(NOTES_ID); }),
+                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); bringApp(SETTINGS_ID); })}};
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
     }
@@ -997,7 +996,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openControl() {
         closePanel(CHEVRON_ID);
         Panel p = panels.get(CONTROL_ID);
-        if (p == null) { p = createPanel(CONTROL_ID, 520, 450, 0.5f, false); if (p == null) return; }
+        if (p == null) {
+            p = createPanel(CONTROL_ID, HomeUi.controlW(), HomeUi.controlH(), meters(HomeUi.controlW(), 1.0f), false);
+            if (p == null) return;
+            OsLog.i("Centro de control abierto");
+        }
         showControl(p);
     }
 
@@ -1005,33 +1008,177 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Context c = p.pres.getContext();
         android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
         final int vs = android.media.AudioManager.STREAM_MUSIC;
-        String time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(new java.util.Date());
+        java.util.Date now = new java.util.Date();
         int bat = 0;
         try { bat = new org.json.JSONObject(widgetData()).getJSONObject("battery").getInt("headset"); } catch (Exception ignored) { }
-        boolean mac = Link.I.state() != null;
-        String status = time + "   ·   " + I18n.t("Visor ") + bat + "%   ·   " + (mac ? I18n.t("Mac conectada") : I18n.t("Sin Mac"));
+        boolean mac = Link.I.isConnected();
         boolean hands = prefs().getBoolean("realHands", true);
-        HomeUi.Toggle[] t = {
-                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); openApp(MAC_ID); }),
-                new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
+        boolean perf = isWidgetOn("performance.js");
+        HomeUi.Control d = new HomeUi.Control();
+        d.date = new java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(now);
+        d.time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now);
+        d.status = I18n.t("Visor ") + bat + "%\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
+        d.toggles = new HomeUi.Toggle[]{
+                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); bringApp(MAC_ID); }),
                 new HomeUi.Toggle("hand", I18n.t("Manos"), hands, () -> { prefs().edit().putBoolean("realHands", !hands).apply(); nativeSetRealHands(!hands); showControl(p); }),
-                new HomeUi.Toggle("stats", I18n.t("Rendimiento"), hud != null, () -> { setHud(hud == null); showControl(p); }),
-                new HomeUi.Toggle("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); openApp(SETTINGS_ID); }),
+                new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
+                new HomeUi.Toggle("keyboard", I18n.t("Teclado"), panels.containsKey(KEYBOARD_ID), () -> { closePanel(CONTROL_ID); toggleKeyboardFor(panels.containsKey(lastMacPanel) ? lastMacPanel : lastTouched); }),
         };
+        d.rows = new HomeUi.Row[]{
+                new HomeUi.Row("display", I18n.t("Pantalla de la Mac"), panels.containsKey(TV_ID), () -> { closePanel(CONTROL_ID); if (panels.containsKey(TV_ID)) nativeResetPanel(TV_ID); else showMacScreen(); }),
+                new HomeUi.Row("stats", I18n.t("Rendimiento"), perf, () -> { setWidget("performance.js", !perf); showControl(p); }),
+                new HomeUi.Row("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); bringApp(SETTINGS_ID); }),
+        };
+        d.volume = am.getStreamVolume(vs);
+        d.volumeMax = am.getStreamMaxVolume(vs);
+        d.setVolume = v -> am.setStreamVolume(vs, v, 0);
         int env = prefs().getInt("env", 3);
-        show(p, HomeUi.control(c, status, t, am.getStreamVolume(vs), am.getStreamMaxVolume(vs), v -> am.setStreamVolume(vs, v, 0),
-                env == 3 ? -1 : prefs().getInt("envBlend", 100), v -> { prefs().edit().putInt("envBlend", v).apply(); nativeSetEnvBlend(v / 100f); }));
+        d.envIsRoom = env == 3;
+        d.envName = env == 3 ? I18n.t("Tu cuarto") : I18n.t("Lago");
+        d.blend = prefs().getInt("envBlend", 100);
+        d.setBlend = v -> { prefs().edit().putInt("envBlend", v).apply(); nativeSetEnvBlend(v / 100f); };
+        d.nextEnv = () -> { pickEnvironment(env == 3 ? 5 : 3); showControl(p); };
+        d.close = () -> closePanel(CONTROL_ID);
+        show(p, HomeUi.control(c, d));
+    }
+
+    /// Elegir un lugar (tu cuarto o el lago). Al elegir el lago, el ambiente vuelve a verse entero.
+    private void pickEnvironment(int e) {
+        prefs().edit().putInt("env", e).apply();
+        if (e != 3) { prefs().edit().putInt("envBlend", 100).apply(); nativeSetEnvBlend(1f); }
+        setEnvironment(e);
+        if (panels.containsKey(SETTINGS_ID)) renderApp(SETTINGS_ID);
+        OsLog.i("Lugar: " + (e == 3 ? "tu cuarto" : "lago"));
+    }
+
+    /** La perilla cambió con los controles (grip izquierdo + joystick): se guarda y se ve en el centro de control. Hilo de la VR. */
+    void onEnvBlend(float b) {
+        runOnUiThread(() -> {
+            prefs().edit().putInt("envBlend", Math.round(b * 100)).apply();
+            Panel p = panels.get(CONTROL_ID);
+            if (p != null) showControl(p);
+            OsLog.i("Perilla: " + Math.round(b * 100) + " %");
+        });
+    }
+
+    /// Tamaño en metros para que la letra se vea igual en todas las ventanas, estén más cerca o más lejos
+    private static float meters(int dp, float dist) { return dp * 0.00068f * dist; }
+
+    // ------------------------------------------------------------------ ventanitas (como las alertas de visionOS)
+    private static final int DIALOG_ID = Widgets.BASE_ID + 0x85;
+    private int dialogKind = 0;   // 0 ninguna · 1 el código de la Mac · 2 «la Mac no responde» · 3 otra pregunta
+
+    private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onOk) { showAlert(kind, title, msg, cancel, ok, null, onOk); }
+    private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onCancel, Runnable onOk) {
+        closePanel(DIALOG_ID);
+        pairMac = null;
+        Panel p = createPanel(DIALOG_ID, OsDialogs.W, OsDialogs.alertH(), meters(OsDialogs.W, 1.0f), false);
+        if (p == null) return;
+        dialogKind = kind;
+        OsLog.i("Ventanita: " + title);
+        show(p, OsDialogs.alert(p.pres.getContext(), title, msg, cancel, ok,
+                () -> { OsLog.i("Ventanita: Cancelar"); closePanel(DIALOG_ID); if (onCancel != null) onCancel.run(); },
+                () -> { OsLog.i("Ventanita: " + ok); closePanel(DIALOG_ID); onOk.run(); }));
+    }
+
+    // Emparejar con una Mac nueva: el código que muestra la Mac
+    private String pairMac = null;
+    private boolean pairWrong = false, pairChecking = false;
+    private final StringBuilder pairDigits = new StringBuilder();
+
+    private void showPair(String mac, boolean wrong) {
+        if (mac == null) {   // (ya está: se emparejó)
+            if (pairMac != null) { OsLog.i("Código correcto: emparejada"); pairMac = null; closePanel(DIALOG_ID); }
+            return;
+        }
+        boolean shake = wrong && pairChecking;
+        if (!mac.equals(pairMac) || wrong) pairDigits.setLength(0);
+        pairWrong = wrong;
+        pairChecking = false;
+        if (pairMac == null || dialogKind != 1 || !panels.containsKey(DIALOG_ID)) {
+            closePanel(DIALOG_ID);
+            Panel p = createPanel(DIALOG_ID, OsDialogs.W, OsDialogs.pairH(), meters(OsDialogs.W, 1.0f), false);
+            if (p == null) return;
+            dialogKind = 1;
+            connectAt = 0;   // (la Mac contestó: no hace falta el aviso de «no responde»)
+            OsLog.i("Ventanita del código abierta para " + mac);
+        }
+        pairMac = mac;
+        if (wrong) OsLog.i("Código incorrecto");
+        renderPair(shake);
+    }
+
+    private void renderPair(boolean shake) {
+        Panel p = panels.get(DIALOG_ID);
+        if (p == null || pairMac == null) return;
+        show(p, OsDialogs.pair(p.pres.getContext(), pairMac, pairDigits.toString(), pairWrong, pairChecking, shake,
+                k -> {
+                    if (k.equals("⌫")) { if (pairDigits.length() > 0) pairDigits.setLength(pairDigits.length() - 1); }
+                    else if (pairDigits.length() < 6) { pairDigits.append(k); pairWrong = false; }
+                    if (pairDigits.length() == 6) { submitPair(); return; }   // (con el sexto número se manda solo)
+                    renderPair(false);
+                },
+                () -> {
+                    OsLog.i("Emparejar: Cancelar");
+                    pairMac = null; pairDigits.setLength(0);
+                    userDisconnected = true;
+                    Link.I.cancelPairing();
+                    closePanel(DIALOG_ID);
+                    appKey = ""; renderApp(MAC_ID);
+                },
+                this::submitPair));
+    }
+
+    private void submitPair() {
+        if (pairDigits.length() != 6 || pairChecking) return;
+        pairChecking = true;
+        OsLog.i("Código mandado a la Mac");
+        Link.I.submitCode(pairDigits.toString());
+        renderPair(false);
+    }
+
+    // Conectar a mano: si en 10 s la Mac no contesta (ni pide el código), se avisa
+    private long connectAt = 0;
+    private void watchConnect(Link.Mac m) {
+        final long at = SystemClock.uptimeMillis();
+        connectAt = at;
+        ui.postDelayed(() -> {
+            if (connectAt != at || Link.I.isConnected() || pairMac != null) return;
+            connectAt = 0;
+            OsLog.i("La Mac no responde: " + m.name);
+            showAlert(2, I18n.t("La Mac no responde"), I18n.t("¿Está abierto VRmin OS Host en la Mac, en la misma red?"),
+                    I18n.t("Cancelar"), I18n.t("Reintentar"), () -> osActions.disconnect(), () -> osActions.connect(m));
+        }, 10000);
+    }
+
+    /// La pantalla de la Mac (se abre como ventana; si ya estaba, se trae delante)
+    private void showMacScreen() {
+        if (panels.containsKey(TV_ID)) { nativeResetPanel(TV_ID); return; }
+        ensureTv();
+    }
+
+    private boolean isWidgetOn(String file) { return prefs().getBoolean("widget." + file, false); }
+    private void setWidget(String file, boolean on) {
+        for (Widgets.Info w : widgetList) if (w.file.equals(file) && isWidgetOn(file) != on) { toggleWidget(w); return; }
     }
 
     // ------------------------------------------------------------------ las pantallas de VRmin OS (Juegos, Mac, Ajustes)
     private String appKey = "";
 
-    /// Abre una pantalla (si ya estaba abierta, la cierra)
+    /// Abre una app; si ya estaba abierta, la trae delante tuyo (como en visionOS)
+    private void bringApp(int id) {
+        if (panels.containsKey(id)) { nativeResetPanel(id); OsLog.i("App traída al frente: " + Integer.toHexString(id)); return; }
+        openApp(id);
+    }
+
     private void openApp(int id) {
-        if (panels.containsKey(id)) { closePanel(id); return; }
-        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID ? 900 : 640;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 680 : id == NOTES_ID ? 560 : id == MAC_ID ? 620 : 520;
-        Panel p = createPanel(id, w, h, 1.3f * w / 1000f, false);
+        if (panels.containsKey(id)) { nativeResetPanel(id); return; }
+        // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID || id == MAC_ID ? 740 : 560;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 600 : 520;
+        float dist = id == GAMES_ID || id == BROWSER_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : 1.25f;
+        Panel p = createPanel(id, w, h, meters(w, dist), false);
+        OsLog.i("App abierta: " + Integer.toHexString(id));
         if (p == null) return;
         nativeSetClosable(id, true);
         appKey = "";
@@ -1048,7 +1195,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void localKeyboard(KeyboardUi.Target target) {
         KeyboardUi.local = target;
         if (target == null) { closeKeyboard(); return; }
-        if (!panels.containsKey(KEYBOARD_ID)) openKeyboard(panels.containsKey(BROWSER_ID) && target != null ? BROWSER_ID : NOTES_ID);
+        if (!panels.containsKey(KEYBOARD_ID)) openKeyboard(lastTouched == BROWSER_ID || lastTouched == NOTES_ID ? lastTouched : panels.containsKey(BROWSER_ID) ? BROWSER_ID : NOTES_ID);
     }
 
     private void renderApp(int id) {
@@ -1070,27 +1217,49 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         appKey = key;
         if (panels.containsKey(GAMES_ID)) renderApp(GAMES_ID);
         if (panels.containsKey(MAC_ID)) renderApp(MAC_ID);
-        // Esa Mac pide el código de emparejamiento: se muestra la pantalla de siempre para escribirlo
-        if (Link.I.pairingMac() != null && !panels.containsKey(WRIST_ID)) openMenu("macs");
     }
 
     private final OsScreens.Actions osActions = new OsScreens.Actions() {
         @Override public void play(String gameId) { Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
         @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
-        @Override public void quitGame() { Link.I.send("{\"type\":\"quitgame\"}"); }
-        @Override public void connect(Link.Mac m) { userDisconnected = false; prefs().edit().putString("lastMac", m.name).apply(); Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID); }
-        @Override public void disconnect() { userDisconnected = true; Link.I.disconnect(); appKey = ""; renderApp(MAC_ID); }
-        @Override public void showMacScreen() { closePanel(MAC_ID); openMenuTab("desk"); }
+        @Override public void quitGame() {
+            showAlert(3, I18n.t("¿Cerrar el juego?"), I18n.t("Lo que no guardaste se pierde."), I18n.t("Cancelar"), I18n.t("Cerrar"),
+                    () -> Link.I.send("{\"type\":\"quitgame\"}"));
+        }
+        @Override public void connect(Link.Mac m) {
+            OsLog.i("Conectar a " + m.name);
+            userDisconnected = false; prefs().edit().putString("lastMac", m.name).apply();
+            Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID);
+            watchConnect(m);
+        }
+        @Override public void disconnect() {
+            OsLog.i("Desconectar / cancelar");
+            userDisconnected = true; connectAt = 0;
+            if (pairMac != null) { pairMac = null; closePanel(DIALOG_ID); Link.I.cancelPairing(); } else Link.I.disconnect();
+            appKey = ""; renderApp(MAC_ID);
+        }
+        @Override public void forget() {
+            Link.Mac t = Link.I.target();
+            if (t == null) return;
+            showAlert(3, I18n.t("¿Olvidar esta Mac?"), I18n.t("La próxima vez vas a tener que poner el código de nuevo."), I18n.t("Cancelar"), I18n.t("Olvidar"), () -> {
+                userDisconnected = true;
+                Link.I.forget(t.name);
+                Link.I.disconnect();
+                appKey = ""; renderApp(MAC_ID);
+                OsLog.i("Mac olvidada: " + t.name);
+            });
+        }
+        @Override public void showMacScreen() { VrActivity.this.showMacScreen(); }
         @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
-        @Override public void moreSettings() { closePanel(SETTINGS_ID); openMenu("settings"); }
-        @Override public void setEnvironment(int e) { prefs().edit().putInt("env", e).apply(); VrActivity.this.setEnvironment(e); renderApp(SETTINGS_ID); }
+        @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }
         @Override public void setUltrawide(double aspect) { Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = ""; }
         @Override public void openMacWindow(int id, String app, String title, int w, int h) { openWindow(id, app, title, w, h); }
     };
 
     private void closePanel(int id) {
+        if (id == DIALOG_ID) dialogKind = 0;
         if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
         if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);
@@ -1106,14 +1275,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         closePanel(TV_ID);
     }
 
-    private void openMenuTab(String tab) {
-        if (tab.equals("desk")) {
-            Panel tv = ensureTv();
-            if (tv != null && tv.menu != null) tv.menu.openTab(Link.I.state() != null ? "desk" : "macs");
-            return;
-        }
-        openMenu(tab);
-    }
 
     /// Lo que pueden ver los widgets (cada uno solo las partes de sus permisos)
     private String widgetData() {

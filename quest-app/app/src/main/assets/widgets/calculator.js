@@ -1,5 +1,5 @@
 // Calculator: a small four-operation calculator.
-widget({ name: "Calculator", size: "small" })
+widget({ name: "Calculator", size: "tall" })
 
 let shown = "0"   // what the screen shows
 let acc = null    // first number

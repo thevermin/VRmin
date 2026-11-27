@@ -388,6 +388,15 @@ final class Link {
     /** El usuario escribió el código: el próximo intento de conexión lo manda. */
     void submitCode(String code) { pairWrong = false; typedCode = code; }
 
+    /** Olvidar una Mac: la próxima vez pide el código de nuevo. */
+    void forget(String mac) {
+        try {
+            JSONObject f = pairFile();
+            JSONObject toks = f.optJSONObject("macs");
+            if (toks != null && toks.has(mac)) { toks.remove(mac); savePairFile(f); }
+        } catch (Exception ignored) { }
+    }
+
     /** Cancelar el emparejado (y la conexión a esa Mac). */
     void cancelPairing() { awaitMac = null; typedCode = null; pairWrong = false; disconnect(); }
 

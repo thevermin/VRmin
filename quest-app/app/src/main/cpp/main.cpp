@@ -1204,6 +1204,15 @@ static void javaWatch() {
     if (e->ExceptionCheck()) e->ExceptionClear();
 }
 
+/// VRmin OS: la perilla cambió con los controles
+static jmethodID g_jEnvBlend = nullptr;
+static void javaEnvBlend(float b) {
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jEnvBlend) return;
+    e->CallVoidMethod(g_act, g_jEnvBlend, (jfloat)b);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
+
 /// El portal quedó listo: el cartel de cómo dibujarlo se va
 static void javaPortalDone() {
     JNIEnv *e = jenv();
@@ -1315,10 +1324,12 @@ static std::atomic<bool> g_loading{false};
 static bool g_loadingNow = false;              // (hilo de dibujo) se está viendo la pantalla de carga
 static const int LOADING_ID = 0x2FFFFFA0;
 static const int WIDGET_BASE_ID = 0x2E000000;   // widgets de VRmin OS (Widgets.java)
+static float g_homeDir[3] = {0, 0, -1}, g_headPosNow[3] = {0, 1.6f, 0};   // VRmin OS: dónde estaba el Inicio (y la cabeza)
+static double g_homeClosedAt = 0;
 /// Ambientes con la pantalla principal fija (living: sobre su mueble; cine: la pantalla grande).
 /// Ahí la pantalla principal no se mueve, no cambia de tamaño y no se curva. Solo en el espacio flota libre.
 /// Cualquier ambiente nuevo es "fijo" salvo que se agregue acá.
-static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4; }
+static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4 && g_env != 5; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
 /// La perilla: cuánto del ambiente se ve encima de tu cuarto real (1 = todo el ambiente, 0 = solo tu cuarto)
@@ -1327,7 +1338,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 4 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 5 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -1484,7 +1495,7 @@ static std::map<int, XrPosef> g_layout;
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
-    if (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x84) return false;   // (el inicio y el centro de control aparecen adonde mirás)
+    if (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x9F) return false;   // (el inicio, el centro de control, las ventanitas y las apps aparecen adonde mirás)
     return (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) || (p->id == WRIST_MENU_ID && g_menuAtDock);
 }
 static void saveLayout(const UiPanel *p) {
@@ -1647,6 +1658,10 @@ Java_org_questvrbridge_client_VrActivity_nativeDestroyPanel(JNIEnv *, jclass, ji
     std::lock_guard<std::mutex> lk(g_uiLock);
     // Se achica y se desvanece (≈ 0,18 s) y recién ahí se borra; si nunca se vio, se borra ya
     for (UiPanel *p : g_ui) if (p->id == id && !p->dead && p->closeAt == 0) {
+        if (id == WIDGET_BASE_ID + 0x82 && p->placed) {   // VRmin OS: el Inicio se va; la app que se abra aparece ahí
+            float dx = p->pose.position.x - g_headPosNow[0], dz = p->pose.position.z - g_headPosNow[2], l = sqrtf(dx * dx + dz * dz);
+            if (l > 0.05f) { g_homeDir[0] = dx / l; g_homeDir[2] = dz / l; g_homeClosedAt = nowMs(); }
+        }
         if (p->ready && p->placed && !p->hud) p->closeAt = nowMs(); else p->dead = true;
     }
 }
@@ -2078,6 +2093,8 @@ struct App {
     GLuint maskProg = 0, glowProg = 0;
     GLint gTan = -1, gRot = -1, gFwd = -1, gAng = -1, gStr = -1;
     GLint mTan = -1, mRot = -1, mFwd = -1, mAng = -1;
+    GLuint lakeProg = 0; GLint lTan = -1, lRot = -1, lFwd = -1, lRgt = -1, lTime = -1;   // VRmin OS: el lago
+    float dialFwd[3] = {0, 0, -1};   // VRmin OS: hacia dónde se abre el ambiente con la perilla
     bool tpAim = false, tpOk = false;
     float tpTgt[3] = {0, 0, 0};
     std::vector<float> tpArc;
@@ -6758,7 +6775,9 @@ static void processLed(App &app, const uint8_t *data, int lw, int lh) {
 
 struct TvInfo { XrPosef pose; float wm, hm; };
 
+static void renderLake(App &app, const XrView &view);
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
+    if (g_env == 5) { renderLake(app, view); return; }
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
     viewMatrix(view.pose, V);
@@ -7154,7 +7173,9 @@ static XrQuaternionf facingTilt(const float pos[3], const float target[3]) {
 static void placePanel(App &app, UiPanel *p) {
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
-        if (!(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; return; }
+        // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
+        const bool osApp = p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F;
+        if (!osApp && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; return; }
     }
     if (p->id == 0x2FFFFFB0) {
         // Cartel de cómo dibujar el portal: delante tuyo, un poco arriba de la vista
@@ -7177,19 +7198,21 @@ static void placePanel(App &app, UiPanel *p) {
             float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
             if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
-            float d = n == 0x90 || n == 0x93 ? 1.55f : n == 0x94 ? 1.4f : 1.25f;   // (las ventanas grandes, un poco más lejos)
+            float d = n == 0x90 || n == 0x93 ? 1.5f : n == 0x91 || n == 0x94 ? 1.4f : 1.25f;   // (las ventanas grandes, un poco más lejos)
+            // recién cerrado el Inicio (se abrió desde ahí): en la misma dirección en que estaba el Inicio
+            if (nowMs() - g_homeClosedAt < 1500) { f[0] = g_homeDir[0]; f[2] = g_homeDir[2]; l = 1; }
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);
             p->placed = true;
             return;
         }
-        if (n >= 0x82 && n <= 0x84) {
+        if (n >= 0x82 && n <= 0x86) {
             // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
             float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
             if (l < 1e-3f) { f[0] = 0; f[1] = 0; f[2] = -1; l = 1; }
-            float d = n == 0x82 ? 1.3f : n == 0x83 ? 1.0f : 0.95f;
+            float d = n == 0x82 ? 1.3f : 1.0f;   // (el inicio; la flechita, el centro de control y las ventanitas, a 1 m)
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] + f[1] / l * d - (n == 0x82 ? 0.05f : 0.f), app.headPos[2] + f[2] / l * d};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);
@@ -7285,7 +7308,7 @@ static void placePanel(App &app, UiPanel *p) {
     static const float angles[] = {40, -40, 75, -75, 20, -20, 55, -55};
     // La TV va sobre el mueble (que mide 48 cm), a la altura de los ojos si se puede
     // Living: sobre su pie, encima del mueble. Espacio: flotando delante tuyo, a la altura de los ojos
-    bool floating = g_env == 1 || g_env == 3 || g_env == 4;
+    bool floating = g_env == 1 || g_env == 3 || g_env == 4 || g_env == 5;
     if (p->tv) {
         // Tamaño de la TV según el lugar: pantalla de cine enorme, o TV de living
         float W = g_env == 2 ? 11.7f : 2.2f;
@@ -7502,7 +7525,7 @@ static void markHot(int id) {
 }
 
 /// VRmin OS: el inicio, la flechita y el centro de control no tienen barrita (aparecen adonde mirás)
-static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x84; }
+static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x86; }
 static const float CLOSE_DOT_X = 0.135f;   // VRmin OS: el puntito para cerrar, a la izquierda de la barrita (metros desde el centro)
 /// Dónde toca un rayo a un panel: 0 nada, 1 el panel (u,v), 2 la barrita de abajo, 3 el puntito para cerrar
 static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t, float &u, float &v) {
@@ -7593,62 +7616,88 @@ static void watchUpdate(int activeHand, XrTime time, const XrView &head, const R
     g_watchProg = armed ? looked / need : 0;
 }
 
-/// Mirar el borde de la mano (del lado del meñique) durante 0,6 s abre o cierra el menú, que flota encima de esa mano
-/// y la sigue. Mientras lo mirás aparece un puntito que se llena. Hay que dejar de mirarlo para que vuelva a funcionar.
+/// La perilla con los controles: mantené el grip izquierdo y mové el joystick izquierdo arriba (más ambiente) o abajo
+/// (más tu cuarto). Cada 10 % el control da un toquecito. El círculo se abre hacia donde mirabas al apretar el grip.
+static void dialInput(App &app, XrTime time, const XrView &head) {
+    static XrTime last = 0;
+    static bool holding = false, moved = false;
+    float dt = last ? std::min(0.1f, (time - last) * 1e-9f) : 0;
+    last = time;
+    const bool can = g_env != 3 && !g_loadingNow && !g_inputLock && g_ctlInUse;
+    const bool grip = can && getFloat(app, app.aSqueeze, 0) > 0.6f;
+    if (grip && !holding) {
+        holding = true; moved = false;
+        float m[9]; quatToMat(head.pose.orientation, m);
+        float fx = -m[6], fz = -m[8], l = sqrtf(fx * fx + fz * fz);
+        if (l > 1e-3f) { app.dialFwd[0] = fx / l; app.dialFwd[1] = 0; app.dialFwd[2] = fz / l; }
+    }
+    if (!grip && holding) { holding = false; if (moved) javaEnvBlend(g_envBlend.load()); }
+    if (!holding) return;
+    float y = getVec2(app, app.aStick, 0).y;
+    if (fabsf(y) < 0.2f) return;
+    float b0 = g_envBlend.load(), b = std::min(1.f, std::max(0.f, b0 + (y > 0 ? 1.f : -1.f) * (fabsf(y) - 0.2f) / 0.8f * 0.6f * dt));
+    if ((int)(b * 10) != (int)(b0 * 10) || (b != b0 && (b == 0.f || b == 1.f))) uiPulse(0, 0.15f, 8);
+    if (b != b0) { g_envBlend = b; moved = true; }
+}
+
+/// VRmin OS, como visionOS: mirá la palma de tu mano (hacia vos) y aparece un puntito arriba de ella; juntá el pulgar
+/// y el índice de esa mano y se abre o cierra el Inicio. Solo con las manos (con los controles está el botón ≡).
 static float g_palmBestFacing = -2, g_palmBestCentered = -2;   // (para el registro: lo mejor que se logró)
 static int g_palmOpens = 0;
 static void palmMenuUpdate(App &app, XrTime time, const XrView &head) {
-    static XrTime last = 0;
-    static float looked = 0, away = 1;
+    static int showHand = -1;          // la mano que muestra el puntito
+    static float prevPinch[2] = {0, 0};
     static bool armed = true;
-    static int menuHand = -1;   // la mano que abrió el menú (el menú la sigue)
-    float dt = last ? std::min(0.1f, (time - last) * 1e-9f) : 0;
-    last = time;
     float e[3] = {head.pose.position.x, head.pose.position.y, head.pose.position.z};
     const float fw0[3] = {0, 0, -1};
     float fw[3];
     rotate(head.pose.orientation, fw0, fw);
+    g_watchNowOk = false;
     int lookHand = -1;
     float bestScore = -10;
-    for (int s = 0; s < 2 && g_watchOn; s++) {
+    for (int s = 0; s < 2 && g_watchOn && !g_ctlInUse; s++) {
         const RealHands::Hand &H = g_rh.h[s];
-        if (!H.active || !H.edgeOk || H.pinch > 0.6f) continue;
-        float toEye[3] = {e[0] - H.edge[0], e[1] - H.edge[1], e[2] - H.edge[2]};
+        if (!H.active || !H.palmOk) continue;
+        const XrVector3f &pp = H.palmPose.position;
+        float toEye[3] = {e[0] - pp.x, e[1] - pp.y, e[2] - pp.z};
         float dist = sqrtf(dot3(toEye, toEye));
-        if (dist < 0.08f || dist > 0.75f) continue;
+        if (dist < 0.12f || dist > 0.75f || pp.y > e[1] - 0.05f) continue;   // (la mano abajo de los ojos, a menos de 75 cm)
         for (float &k : toEye) k /= dist;
-        float facingEye = dot3(H.edgeDir, toEye), centered = -dot3(fw, toEye);
-        if (centered > 0.75f) g_palmBestFacing = std::max(g_palmBestFacing, facingEye);
-        if (facingEye > 0.2f) g_palmBestCentered = std::max(g_palmBestCentered, centered);
-        // el borde del meñique hacia vos (de costado o con la palma un poco hacia arriba) y cerca del centro de la vista
-        // la palma de costado (ni hacia arriba ni hacia abajo): con la derecha, palma hacia la izquierda
-        bool sideways = fabsf(H.palmN[1]) < 0.55f;
-        if (facingEye > 0.35f && centered > 0.82f && sideways && facingEye + centered > bestScore) { bestScore = facingEye + centered; lookHand = s; }
+        float facingEye = fabsf(dot3(H.palmN, toEye)), centered = -dot3(fw, toEye);
+        if (centered > 0.6f) g_palmBestFacing = std::max(g_palmBestFacing, facingEye);
+        if (facingEye > 0.5f) g_palmBestCentered = std::max(g_palmBestCentered, centered);
+        // la palma hacia vos (abierta, mirando para arriba) y la estás mirando
+        bool shown = s == showHand;   // (una vez que aparece, se tolera un poco más: al pellizcar la mano se mueve)
+        if (facingEye > (shown ? 0.6f : 0.75f) && centered > (shown ? 0.75f : 0.85f) && H.palmN[1] * H.palmN[1] > 0.25f
+                && facingEye + centered > bestScore) { bestScore = facingEye + centered; lookHand = s; }
     }
-    // el menú sigue a la mano que lo abrió (mientras se la vea)
-    if (menuHand >= 0 && g_rh.h[menuHand].active && g_rh.h[menuHand].edgeOk) {
-        for (int k = 0; k < 3; k++) g_watchNow[k] = g_rh.h[menuHand].edge[k];
-        g_watchNowOk = true;
-    } else g_watchNowOk = false;
-    if (lookHand >= 0) { away = 0; if (armed) looked += dt; for (int k = 0; k < 3; k++) g_palmDot[k] = g_rh.h[lookHand].edge[k]; }
-    else { looked = std::max(0.f, looked - dt * 2); away += dt; if (away > 0.35f) armed = true; }
-    const float need = 0.6f;
-    if (armed && looked >= need && lookHand >= 0) {
-        armed = false; looked = 0;
-        menuHand = lookHand;
-        for (int k = 0; k < 3; k++) { g_watchWorld[k] = g_rh.h[lookHand].edge[k]; g_watchNow[k] = g_watchWorld[k]; }
-        g_palmOpens++;
-        // el láser pasa a la otra mano (para elegir en el menú con ella)
-        int other = 1 - lookHand;
-        if (app.activeHand != other) {
-            App::HandPtr &old = app.hp[app.activeHand];
-            if (old.down >= 0) { javaPointer(old.down, 3, 0, 0, 0); old.down = -1; }
-            old.grab = -1;
-            app.activeHand = other;
+    if (lookHand != showHand) { showHand = lookHand; if (lookHand >= 0) armed = prevPinch[lookHand] < 0.5f; }
+    if (showHand >= 0) {
+        const RealHands::Hand &H = g_rh.h[showHand];
+        const XrVector3f &pp = H.palmPose.position;
+        float n[3] = {H.palmN[0], H.palmN[1], H.palmN[2]};
+        float toEye[3] = {e[0] - pp.x, e[1] - pp.y, e[2] - pp.z};
+        if (dot3(n, toEye) < 0) for (float &k : n) k = -k;   // (la normal hacia vos)
+        g_palmDot[0] = pp.x + n[0] * 0.07f; g_palmDot[1] = pp.y + n[1] * 0.07f; g_palmDot[2] = pp.z + n[2] * 0.07f;
+        // juntar el pulgar y el índice de esa mano: Inicio
+        if (armed && H.pinch > 0.8f && prevPinch[showHand] <= 0.8f) {
+            armed = false;
+            g_palmOpens++;
+            for (int k = 0; k < 3; k++) { g_watchWorld[k] = g_palmDot[k]; g_watchNow[k] = g_watchWorld[k]; }
+            // el láser pasa a la otra mano (para elegir en el Inicio con ella)
+            int other = 1 - showHand;
+            if (app.activeHand != other) {
+                App::HandPtr &old = app.hp[app.activeHand];
+                if (old.down >= 0) { javaPointer(old.down, 3, 0, 0, 0); old.down = -1; }
+                old.grab = -1;
+                app.activeHand = other;
+            }
+            javaWatch();
         }
-        javaWatch();
+        if (H.pinch < 0.4f) armed = true;
     }
-    g_watchProg = armed ? looked / need : 0;
+    for (int s = 0; s < 2; s++) prevPinch[s] = g_rh.h[s].active ? g_rh.h[s].pinch : 0;
+    g_watchProg = showHand >= 0 ? 1.f : 0.f;   // (el puntito se dibuja entero mientras mirás la palma)
 }
 
 // ---------------------------------------------------------------- VRmin OS: ventanas pegadas como imán
@@ -7761,6 +7810,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (pressed) hp.trig = true;
         if (released) hp.trig = false;
         XrVector2f stick = byHand ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
+        if (h == 0 && r.squeeze > 0.6f) stick = {0, 0};   // (grip izquierdo apretado: el joystick es la perilla)
 
         // Un solo láser: el gatillo de la otra mano se lo pasa a esa mano (ese apretón no hace clic)
         if (h != app.activeHand) {
@@ -7981,6 +8031,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (!gr && fabsf(p->liftX) < 1e-4f && fabsf(p->liftV) < 1e-3f) { p->liftX = 0; p->liftV = 0; }
     }
     if (!g_inGameNow) palmMenuUpdate(app, time, head);
+    if (!g_inGameNow) dialInput(app, time, head);
     if (false) {   // (manos dibujadas y reloj: reemplazados por las manos reales)
         watchUpdate(app.activeHand, time, head, rays, nr);
         static XrTime lastT = 0;
@@ -8229,7 +8280,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     XrVector2f st = getVec2(app, app.aStick, 1);
     // Sin controles: el joystick virtual de la mano derecha (gestos de la sala)
     if (g_handMove && !g_ctlInUse && g_rh.h[1].active && g_rh.h[1].v.joy) st = {g_rh.h[1].v.sx, g_rh.h[1].v.sy};
-    if (g_env == 3) st = {0, 0};   // passthrough: no te movés (ni girás ni te teletransportás): es tu cuarto real
+    if (g_env == 3 || g_env == 5) st = {0, 0};   // passthrough y el lago: no te movés (ni girás ni te teletransportás), como en visionOS
     if (g_env == 1) st.y = 0;      // espacio: flotás (girar sí; ir a otro lado no: no hay piso)
     // Sin controles, con la mano derecha en «pistola» (índice estirado, los otros tres dedos cerrados):
     //  · apuntando hacia adelante sale el arco; bajá el pulgar («disparo») para ir ahí
@@ -8281,7 +8332,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
         turnA = (st.x > 0 ? 1.f : -1.f) * g_snapDeg.load() * (float)M_PI / 180.f;
     }
     // Caminar con el joystick izquierdo (o el puño izquierdo con el pulgar encima), hacia donde mirás
-    if (g_moveMode >= 1 && dt > 0 && g_env != 3) {
+    if (g_moveMode >= 1 && dt > 0 && g_env != 3 && g_env != 5) {
         XrVector2f mv = getVec2(app, app.aStick, 0);
         if (g_handMove && !g_ctlInUse && g_rh.h[0].active && g_rh.h[0].v.joy) mv = {g_rh.h[0].v.sx, g_rh.h[0].v.sy};   // (joystick virtual de la mano)
         float ml = sqrtf(mv.x * mv.x + mv.y * mv.y);
@@ -8384,6 +8435,108 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     }
     if (handAim && shot && app.tpOk) { doTeleport(); app.tpAim = false; app.tpArc.clear(); return false; }
     return true;
+}
+
+// ---------------------------------------------------------------- VRmin OS: el lago (ambiente tipo visionOS)
+// Un lago quieto al atardecer: montañas lejanas con bruma, el cielo y su reflejo en el agua, y la orilla debajo tuyo.
+// Está «en el infinito» (sin paralaje), como un fondo: se dibuja entero en el procesador gráfico, sin texturas.
+static void renderLake(App &app, const XrView &view) {
+    if (!app.lakeProg) {
+        const char *vs = R"(#version 300 es
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    uv = (p + 1.0) * 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+        const char *fs = R"(#version 300 es
+precision highp float;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 fwd;
+uniform vec3 rgt;
+uniform float time;
+in vec2 uv;
+out vec4 o;
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// perfil de una cordillera según hacia dónde mirás (en un círculo: no hay costura atrás)
+float ridge(float az, float freq, float seed) {
+    vec2 c = vec2(cos(az), sin(az));
+    float a = 0.0, amp = 0.5, fr = freq;
+    for (int i = 0; i < 4; i++) { a += amp * (1.0 - abs(n2(c * fr + seed) * 2.0 - 1.0)); fr *= 2.03; amp *= 0.5; }
+    return a;
+}
+vec3 sky(float e, float az) {
+    vec3 c = mix(vec3(0.93, 0.71, 0.58), vec3(0.16, 0.24, 0.42), pow(clamp(e, 0.0, 1.0), 0.45));
+    float d = acos(clamp(cos(e - 0.04) * cos(az - 0.45), -1.0, 1.0));   // el sol, bajo y un poco a la derecha
+    return c + vec3(1.0, 0.75, 0.5) * (0.35 * exp(-d * 6.0) + 0.9 * exp(-d * 60.0));
+}
+vec3 scene(float e, float az) {
+    // una montaña nevada adelante (como el monte Hood de visionOS), cordilleras lejanas y un bosque oscuro en la orilla
+    float pk = 0.21 * exp(-pow((az - 0.15) / 0.17, 2.0)) * (0.85 + 0.15 * ridge(az, 7.0, 5.1));
+    float far = 0.035 + 0.07 * ridge(az, 1.6, 3.7) + pk;
+    float near = 0.055 * ridge(az + 1.3, 2.4, 9.1) - 0.006;
+    vec3 c = sky(e, az);
+    vec3 farC = vec3(0.47, 0.46, 0.57) * (0.85 + 0.25 * smoothstep(0.0, far, e));
+    float snow = smoothstep(0.085, 0.12, e) * (0.75 + 0.25 * n2(vec2(az * 40.0, e * 40.0)));
+    vec3 snowC = vec3(0.92, 0.86, 0.88) * (0.78 + 0.22 * smoothstep(-0.12, 0.12, az - 0.15));   // (del lado del sol, más clara)
+    farC = mix(farC, snowC, snow);
+    c = mix(c, farC, smoothstep(far, far - 0.002, e));
+    vec3 nearC = vec3(0.09, 0.12, 0.12) + 0.05 * n2(vec2(az * 160.0, e * 160.0));
+    c = mix(c, nearC, smoothstep(near, near - 0.002, e));
+    return mix(c, vec3(0.70, 0.60, 0.62), 0.35 * exp(-max(e, 0.0) * 40.0));   // bruma sobre el agua
+}
+void main() {
+    vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    vec3 dw = rot * dv;
+    float az = atan(dot(dw, rgt), dot(dw, fwd));
+    float e = asin(clamp(dw.y, -1.0, 1.0));
+    vec3 c;
+    if (e >= 0.0) c = scene(e, az);
+    else {
+        // el agua refleja el cielo y las montañas, con ondas suaves que se mueven despacio
+        float w = (0.0012 * sin(az * 90.0 + time * 0.9 + e * 300.0) + 0.0008 * sin(az * 230.0 - time * 1.3)) * smoothstep(-0.6, -0.02, e);
+        vec3 r = scene(-e + w, az + w * 2.0);
+        float fres = 0.25 + 0.75 * pow(1.0 - clamp(-e * 1.6, 0.0, 1.0), 4.0);
+        c = mix(vec3(0.05, 0.08, 0.12), r * 0.9, fres);
+        // la orilla de piedras donde estás parado
+        vec3 rock = vec3(0.13, 0.12, 0.12) * (0.7 + 0.6 * n2(vec2(az * 140.0, e * 140.0)));
+        c = mix(c, rock, smoothstep(-0.55, -0.75, e));
+    }
+    c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // sin escalones en el degradé
+    o = vec4(c, 1.0);
+})";
+        app.lakeProg = glCreateProgram();
+        glAttachShader(app.lakeProg, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(app.lakeProg, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(app.lakeProg);
+        GLint ok = 0; glGetProgramiv(app.lakeProg, GL_LINK_STATUS, &ok);
+        if (!ok) { char log[1024]; glGetProgramInfoLog(app.lakeProg, sizeof log, nullptr, log); LOGE("Lago: %s", log); }
+        app.lTan = glGetUniformLocation(app.lakeProg, "tanLRDU");
+        app.lRot = glGetUniformLocation(app.lakeProg, "rot");
+        app.lFwd = glGetUniformLocation(app.lakeProg, "fwd");
+        app.lRgt = glGetUniformLocation(app.lakeProg, "rgt");
+        app.lTime = glGetUniformLocation(app.lakeProg, "time");
+    }
+    glClearColor(0, 0, 0, 1);
+    glClearDepthf(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(app.lakeProg);
+    glUniform4f(app.lTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(app.lRot, 1, GL_FALSE, m);
+    glUniform3f(app.lFwd, app.fwd[0], 0, app.fwd[2]);
+    glUniform3f(app.lRgt, -app.fwd[2], 0, app.fwd[0]);
+    glUniform1f(app.lTime, (float)fmod(nowMs() / 1000.0, 1000.0));
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);    glBindVertexArray(0);
 }
 
 static void initReveal(App &app) {
@@ -8505,6 +8658,22 @@ static void applyReveal(App &app, const XrView &view, float r) {
     float m[9]; quatToMat(view.pose.orientation, m);
     glUniformMatrix3fv(app.mRot, 1, GL_FALSE, m);
     glUniform3fv(app.mFwd, 1, app.revealFwd);
+    glUniform1f(app.mAng, r * ((float)M_PI + 0.8f));
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+}
+
+/// La perilla (VRmin OS): como girar la corona en visionOS, el ambiente ocupa un círculo que se abre desde adelante
+/// (0 = solo tu cuarto, 1 = todo el ambiente); afuera del círculo se ve tu cuarto real
+static void applyDial(App &app, const XrView &view, float r) {
+    glUseProgram(app.maskProg);
+    glUniform4f(app.mTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(app.mRot, 1, GL_FALSE, m);
+    glUniform3fv(app.mFwd, 1, app.dialFwd);
     glUniform1f(app.mAng, r * ((float)M_PI + 0.8f));
     glEnable(GL_BLEND);
     glBlendFunc(GL_ZERO, GL_SRC_COLOR);
@@ -9013,25 +9182,34 @@ static void renderFrame(App &app) {
         // (con las manos: el gesto que tenga «Menú» en el perfil de la sala o del juego)
         bool mb = getBool(app, app.aMenu, 0) ||
                   ((!showVideo || g_handGestures) && !g_ctlInUse && (vctl(0).menu || vctl(1).menu));
+        // VRmin OS (como la corona de visionOS): tocarlo abre o cierra el Inicio; mantenerlo trae todo delante tuyo.
+        // En un juego: mantenerlo medio segundo abre el menú del juego (como siempre).
+        const bool roomOk = !showVideo && !g_vigia && !g_inputLock && !g_loadingNow;
         if (mb) {
             if (since == 0) since = nowMs();
-            else if (armed && nowMs() - since > 550) {
+            else if (armed && (g_vigia || showVideo) && nowMs() - since > 550) {
                 armed = false;
                 if (g_vigia) g_vigiaCalReq = true;   // Modo Centinela: el botón de menú izquierdo calibra
-                else if (showVideo) { g_gameMenu = !g_gameMenu; javaBool(g_jGameMenu, g_gameMenu); }
-                else if (!g_inputLock && !g_loadingNow) {
-                    // En la sala: abre o cierra el menú flotante delante tuyo (como mirar el borde de la mano)
-                    float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
-                    float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
-                    if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
-                    g_watchWorld[0] = app.headPos[0] + f[0] / l * 0.55f;
-                    g_watchWorld[1] = app.headPos[1] - 0.35f;
-                    g_watchWorld[2] = app.headPos[2] + f[2] / l * 0.55f;
-                    g_watchNowOk = false;
-                    javaWatch();
-                }
+                else { g_gameMenu = !g_gameMenu; javaBool(g_jGameMenu, g_gameMenu); }
+            } else if (armed && roomOk && nowMs() - since > 800) {
+                armed = false;
+                g_recenter = true;   // (lo hace el giro de la sala: todo queda delante de tu vista)
+                uiPulse(0, 0.3f, 30);
+                sendLog("VRmin OS: botón de menú mantenido: todo al frente");
             }
-        } else { since = 0; armed = true; }
+        } else {
+            if (since > 0 && armed && roomOk && nowMs() - since < 800) {
+                float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
+                float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+                if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
+                g_watchWorld[0] = app.headPos[0] + f[0] / l * 0.55f;
+                g_watchWorld[1] = app.headPos[1] - 0.35f;
+                g_watchWorld[2] = app.headPos[2] + f[2] / l * 0.55f;
+                g_watchNowOk = false;
+                javaWatch();
+            }
+            since = 0; armed = true;
+        }
     }
     // Generación de cuadros: la Mac hace dibujar al juego la mitad de cuadros; acá se inventan los intermedios
     // (solo el modo «mitad» le pide a la Mac que el juego dibuje la mitad de cuadros)
@@ -9081,7 +9259,8 @@ static void renderFrame(App &app) {
         // El cuarto real hace falta durante la transición, y en la sala para ver tus manos reales (y en un juego, con
         // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
         const bool gameHandsPt = g_inGameNow && g_gameHands && !g_camMode;
-        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) || (g_env == 3 && !showVideo);
+        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) || (g_env == 3 && !showVideo)
+                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f);
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
@@ -9182,17 +9361,7 @@ static void renderFrame(App &app) {
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
-            if (bl < 0.999f && app.hasPassthrough) {
-                // la perilla: toda la sala (color y transparencia) se multiplica por cuánto del ambiente se ve
-                glUseProgram(app.maskProg);
-                glUniform1f(app.mAng, 0.f);
-                glEnable(GL_BLEND);
-                glBlendColor(bl, bl, bl, bl);
-                glBlendFunc(GL_ZERO, GL_CONSTANT_COLOR);
-                glBindVertexArray(app.vao);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
-                glDisable(GL_BLEND);
-            }
+            if (bl < 0.999f && app.hasPassthrough) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));
@@ -9232,9 +9401,9 @@ static void renderFrame(App &app) {
         app.roomMsSum += nowMs() - roomT0; app.roomMsN++;
         static double lastLog = 0;
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
-            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga"};
+            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 4 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 5 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -9313,6 +9482,7 @@ static void renderFrame(App &app) {
     XrCompositionLayerColorScaleBiasKHR fades[MAXL];
     int nq = 0, ncyl = 0, nf = 0;
     app.headPos[0] = views[0].pose.position.x; app.headPos[1] = views[0].pose.position.y; app.headPos[2] = views[0].pose.position.z;
+    for (int k = 0; k < 3; k++) g_headPosNow[k] = app.headPos[k];
     { const float f0[3] = {0, 0, -1}; rotate(views[0].pose.orientation, f0, app.headFwd); }
     {   // VRmin OS: centro de control al mirar hacia arriba (en la sala, no durante un juego)
         static double lastU = 0;
@@ -9682,6 +9852,7 @@ void android_main(android_app *a) {
     g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
     g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");
     g_jPortalDone = env->GetMethodID(ac, "onPortalDone", "()V");
+    g_jEnvBlend = env->GetMethodID(ac, "onEnvBlend", "(F)V");
     g_jAuth = env->GetMethodID(ac, "authFor", "(Ljava/lang/String;)Ljava/lang/String;");
     g_jGameState = env->GetMethodID(ac, "onGameState", "(Z)V");
     g_jGameMenu = env->GetMethodID(ac, "onGameMenu", "(Z)V");
