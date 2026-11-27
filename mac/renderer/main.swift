@@ -2551,6 +2551,7 @@ final class VirtualMonitor {
     private var display: NSObject?
     private(set) var displayID: CGDirectDisplayID = 0
     private var modeHeight: UInt32 = 1600
+    var hiDPI = true   // (VRmin OS: si macOS no acepta la ultrawide en Retina, se prueba sin)
     // (VRmin OS: la pantalla principal ultrawide es otro monitor virtual, más ancho)
     private let name: String, product: UInt32, maxW: UInt32, maxH: UInt32, maxAspect: Double, mm: NSSize
     init(name: String = "QuestVRBridge", product: UInt32 = 2, maxW: UInt32 = 3840, maxH: UInt32 = 2400, height: UInt32 = 1600,
@@ -2613,7 +2614,7 @@ final class VirtualMonitor {
               let mAlloc = (modeCls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() else { return false }
         let mode = unsafeBitCast(mImp, to: ModeInit.self)(mAlloc, mSel, w, h, 60).takeRetainedValue()
         let st = setCls.init()
-        _ = Self.set(st, "hiDPI", NSNumber(value: UInt32(1)))   // Retina: el texto se ve al doble de nitidez
+        _ = Self.set(st, "hiDPI", NSNumber(value: UInt32(hiDPI ? 1 : 0)))   // Retina: el texto se ve al doble de nitidez
         _ = Self.set(st, "modes", [mode])
         let ok = unsafeBitCast(aImp, to: Apply.self)(disp, aSel, st)
         if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)") }
@@ -3056,7 +3057,7 @@ final class Lobby {
                                           "deskMaxW": DESK_MAX_W, "deskFps": DESK_FPS, "deskMbps": DESK_MBPS,
                                           "deskAudio": DESK_AUDIO == 1 ? "quest" : DESK_AUDIO == 2 ? "both" : "mac"] as [String: Any],
                                   "games": games.map { ["id": $0.id, "name": $0.name, "vr": $0.vr, "dir": $0.dir] as [String: Any] },
-                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
+                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
                                   "typing": Typing.shared.active, "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
                                                            "w": Int($0.frame.width), "h": Int($0.frame.height)] as [String: Any] }]
@@ -3130,8 +3131,11 @@ final class Lobby {
                                       maxAspect: 3.6, mm: NSSize(width: 1190, height: 335))
     private var wideAspect = 0.0
 
+    private var wideErr = ""   // (VRmin OS: lo que salió mal con la ultrawide; se ve en la app Mac del visor)
+
     private func setUltrawide(_ aspect: Double) {
-        guard #available(macOS 13.0, *) else { return }
+        guard #available(macOS 13.0, *) else { wideErr = "Necesita macOS 13 o más nuevo"; return }
+        wideErr = ""
         if aspect <= 0 {
             guard wide.displayID != 0 else { return }
             CGRestorePermanentDisplayConfiguration()
@@ -3142,21 +3146,47 @@ final class Lobby {
             return
         }
         if wide.displayID == 0 {
-            if let e = wide.create(aspect: aspect) { print("[ultrawide] \(e)"); return }
-        } else if !wide.apply(aspect: aspect) { print("[ultrawide] No se pudo cambiar la forma"); return }
+            if let e = wide.create(aspect: aspect) {
+                print("[ultrawide] \(e) (Retina); probando sin Retina")
+                wide.hiDPI = false
+                if let e2 = wide.create(aspect: aspect) { wideErr = e2; print("[ultrawide] \(e2)"); return }
+            }
+        } else if !wide.apply(aspect: aspect) { wideErr = "macOS no aceptó esa forma"; print("[ultrawide] No se pudo cambiar la forma"); return }
         wideAspect = aspect
-        // (macOS tarda un momento en mostrar el monitor nuevo)
-        queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        waitOnline(tries: 16)
+    }
+
+    /// macOS tarda un momento en mostrar el monitor nuevo: se espera a que aparezca (hasta 4 s) y recién ahí se acomoda
+    private func waitOnline(tries: Int) {
+        queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.wide.displayID != 0 else { return }
-            var cfg: CGDisplayConfigRef?
-            guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
-            _ = CGConfigureDisplayOrigin(cfg, self.wide.displayID, 0, 0)   // (la que está en 0,0 es la principal)
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &n)
-            for d in ids.prefix(Int(n)) where CGDisplayIsBuiltin(d) != 0 { _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, self.wide.displayID) }
-            let r = CGCompleteDisplayConfiguration(cfg, .forSession)
-            print("[ultrawide] Pantalla principal ultrawide (\(String(format: "%.2f", aspect)):1): \(r == .success ? "lista" : "macOS no la aceptó")")
-            self.deskDisplay = 0   // (la principal ahora es la ultrawide)
+            let online = Array(ids.prefix(Int(n)))
+            if !online.contains(self.wide.displayID) {
+                if tries > 0 { self.waitOnline(tries: tries - 1) }
+                else { self.wideErr = "macOS no mostró la pantalla ultrawide"; print("[ultrawide] \(self.wideErr)") }
+                return
+            }
+            // La ultrawide pasa a ser la principal (la que está en 0,0); la de la MacBook, en espejo de ella. Si macOS no
+            // acepta el espejo, queda como pantalla aparte (igual está apagada mientras usás el visor).
+            let wideW = Int32(CGDisplayPixelsWide(self.wide.displayID)), wideH = Int32(CGDisplayPixelsHigh(self.wide.displayID))
+            var r: CGError = .failure
+            for mirror in [true, false] {
+                var cfg: CGDisplayConfigRef?
+                guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { continue }
+                _ = CGConfigureDisplayOrigin(cfg, self.wide.displayID, 0, 0)
+                for d in online where d != self.wide.displayID && CGDisplayIsBuiltin(d) != 0 {
+                    if mirror { _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, self.wide.displayID) }
+                    else { _ = CGConfigureDisplayOrigin(cfg, d, wideW, wideH) }   // (en la esquina: el mouse casi no se va para ahí)
+                }
+                r = CGCompleteDisplayConfiguration(cfg, .forSession)
+                print("[ultrawide] \(mirror ? "Con espejo" : "Sin espejo"): \(r == .success ? "lista" : "macOS no la aceptó (\(r.rawValue))")")
+                if r == .success { break }
+            }
+            if r != .success { self.wideErr = "macOS no aceptó la pantalla ultrawide (\(r.rawValue))"; return }
+            print("[ultrawide] Pantalla principal ultrawide (\(String(format: "%.2f", self.wideAspect)):1, \(wideW)×\(wideH))")
+            self.deskDisplay = self.wide.displayID   // (se captura la ultrawide, sea o no la principal)
             self.queue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 guard let self, self.desktopOn else { return }
                 self.toggleDesktop(); self.toggleDesktop()

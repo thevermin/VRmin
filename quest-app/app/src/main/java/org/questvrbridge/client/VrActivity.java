@@ -114,6 +114,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEnvBlend(float b);
+    static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
+    static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetPanel3D(int id, int mode, float strength);
@@ -141,6 +143,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         long downTime;
         View lifted;                  // lo que el láser tiene encima; null: nada que se pueda tocar
         int w, h;
+        int cropW, cropH;             // VRmin OS: tamaño libre (lo que se ve, en píxeles, en el medio del panel)
+        View cropView;                // (lo que se acomoda a ese tamaño)
     }
 
     @Override
@@ -164,10 +168,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         int env0 = prefs().getInt("env", 3);
-        if (env0 != 3 && env0 != 5) prefs().edit().putInt("env", 3).apply();   // (Living, Espacio y Cine ya no están)
+        if (!Panos.valid(env0)) prefs().edit().putInt("env", 3).apply();   // (Living, Espacio y Cine ya no están)
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
+        Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -586,6 +591,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (action == 1 && (p.win != null || id == TV_ID)) { lastMacClick = SystemClock.uptimeMillis(); lastMacPanel = id; }
             if (action == 1 && id != KEYBOARD_ID) lastTouched = id;   // (el teclado del visor aparece debajo de donde tocaste)
             float x = u * p.root.getWidth(), y = v * p.root.getHeight();
+            if (p.cropW > 0) { x = (p.root.getWidth() - p.cropW) / 2f + u * p.cropW; y = (p.root.getHeight() - p.cropH) / 2f + v * p.cropH; }
             long now = SystemClock.uptimeMillis();
             lift(p, id, action, x, y);
             MotionEvent e;
@@ -925,35 +931,54 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     private void showHome(Panel p) {
         Context c = p.pres.getContext();
-        HomeUi.Item[][] rows;
+        HomeUi.Item[] items;
         if (homeTab == 1) {
-            // Cada widget se agrega o se saca tocándolo (los agregados, en ámbar); van todos juntos en un grupo
-            HomeUi.Item[] r = new HomeUi.Item[widgetList.size()];
-            for (int k = 0; k < r.length; k++) {
+            // Cada widget se agrega o se saca tocándolo (los agregados, con el borde ámbar); van todos juntos en un grupo
+            items = new HomeUi.Item[widgetList.size()];
+            for (int k = 0; k < items.length; k++) {
                 Widgets.Info w = widgetList.get(k);
                 boolean on = prefs().getBoolean("widget." + w.file, false);
                 String icon = w.file.startsWith("battery") ? "bulb" : w.file.startsWith("performance") ? "stats" : w.file.startsWith("calculator") ? "plus" : "watch";
-                r[k] = new HomeUi.Item(icon, I18n.t(widgetName(w.name)), on, () -> { toggleWidget(w); showHome(p); });
+                items[k] = new HomeUi.Item(icon, I18n.t(widgetName(w.name)), on, () -> { toggleWidget(w); showHome(p); });
             }
-            rows = new HomeUi.Item[][]{r};
         } else if (homeTab == 2) {
+            // Los lugares, como los ambientes de visionOS: cada uno con su foto
             int env = prefs().getInt("env", 3);
-            String[][] places = {{"3", "eye", "Tu cuarto"}, {"5", "mountain", "Lago"}};
-            HomeUi.Item[] r = new HomeUi.Item[places.length];
-            for (int k = 0; k < places.length; k++) {
-                final int e = Integer.parseInt(places[k][0]);
-                r[k] = new HomeUi.Item(places[k][1], I18n.t(places[k][2]), e == env, () -> { pickEnvironment(e); showHome(p); });
+            int[] all = Panos.all();
+            items = new HomeUi.Item[all.length];
+            for (int k = 0; k < all.length; k++) {
+                final int e = all[k];
+                items[k] = new HomeUi.Item(e == Panos.ROOM ? "eye" : "mountain", Panos.name(e), e == env, () -> { pickEnvironment(e); showHome(p); })
+                        .image(Panos.thumb(this, e));
             }
-            rows = new HomeUi.Item[][]{r};
         } else {
-            rows = new HomeUi.Item[][]{{
-                    new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); bringApp(GAMES_ID); }),
-                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); bringApp(MAC_ID); }),
-                    new HomeUi.Item("globe", I18n.t("Navegador"), false, () -> { closePanel(HOME_ID); bringApp(BROWSER_ID); })},
-                    {new HomeUi.Item("panel", I18n.t("Notas"), false, () -> { closePanel(HOME_ID); bringApp(NOTES_ID); }),
-                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); bringApp(SETTINGS_ID); })}};
+            // Las apps, como en visionOS (las que todavía no andan, apagadas)
+            items = new HomeUi.Item[]{
+                    app("gamepad", "Juegos", 0xFFFF5C7A, 0xFFE0244F, GAMES_ID),
+                    app("laptop", "Mac", 0xFF9AA6BC, 0xFF5A6478, MAC_ID),
+                    app("globe", "Navegador", 0xFF4FB0FF, 0xFF0A6CFF, BROWSER_ID),
+                    app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
+                    app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
+                    app("photo", "Fotos", 0xFFFFB347, 0xFFFF5E9C, 0),
+                    app("music", "Música", 0xFFFF6A86, 0xFFFA233B, 0),
+                    app("film", "Videos", 0xFF45454C, 0xFF151518, 0),
+                    app("folder", "Archivos", 0xFF5CB0FF, 0xFF1E6FE0, 0),
+                    app("calendar", "Calendario", 0xFFFF8475, 0xFFE5483B, 0),
+                    app("check", "Recordatorios", 0xFF7AD0FF, 0xFF3D8BFF, 0),
+                    app("mail", "Correo", 0xFF5CC0FF, 0xFF1D7CF2, 0),
+                    app("chat", "Mensajes", 0xFF74E480, 0xFF29B43C, 0),
+                    app("store", "Tienda", 0xFF66CFFF, 0xFF0A84FF, 0),
+                    app("flower", "Respirar", 0xFF74EADB, 0xFF24B3A8, 0),
+                    app("bulb", "Consejos", 0xFFFFDE73, 0xFFF5B700, 0),
+            };
         }
-        show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
+        show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, items));
+    }
+
+    /// Un ícono de app del Inicio (id 0: todavía no existe, se ve apagada)
+    private HomeUi.Item app(String icon, String name, int c0, int c1, int id) {
+        HomeUi.Item it = new HomeUi.Item(icon, I18n.t(name), false, () -> { closePanel(HOME_ID); bringApp(id); }).colors(c0, c1);
+        return id == 0 ? it.off() : it;
     }
 
     private void toggleWidget(Widgets.Info w) {
@@ -1035,10 +1060,17 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         d.setVolume = v -> am.setStreamVolume(vs, v, 0);
         int env = prefs().getInt("env", 3);
         d.envIsRoom = env == 3;
-        d.envName = env == 3 ? I18n.t("Tu cuarto") : I18n.t("Lago");
+        d.envName = Panos.name(env);
+        d.envImage = Panos.thumb(this, env, HomeUi.CC_CARD_W / (float) HomeUi.CC_CARD_H);
         d.blend = prefs().getInt("envBlend", 100);
         d.setBlend = v -> { prefs().edit().putInt("envBlend", v).apply(); nativeSetEnvBlend(v / 100f); };
-        d.nextEnv = () -> { pickEnvironment(env == 3 ? 5 : 3); showControl(p); };
+        d.nextEnv = () -> {
+            int[] all = Panos.all();
+            int i = 0;
+            for (int k = 0; k < all.length; k++) if (all[k] == env) i = k;
+            pickEnvironment(all[(i + 1) % all.length]);
+            showControl(p);
+        };
         d.close = () -> closePanel(CONTROL_ID);
         show(p, HomeUi.control(c, d));
     }
@@ -1047,9 +1079,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void pickEnvironment(int e) {
         prefs().edit().putInt("env", e).apply();
         if (e != 3) { prefs().edit().putInt("envBlend", 100).apply(); nativeSetEnvBlend(1f); }
-        setEnvironment(e);
+        Panos.load(this, e, () -> { if (prefs().getInt("env", 3) == e) setEnvironment(e); });   // (la foto primero; después se cambia de lugar)
         if (panels.containsKey(SETTINGS_ID)) renderApp(SETTINGS_ID);
-        OsLog.i("Lugar: " + (e == 3 ? "tu cuarto" : "lago"));
+        OsLog.i("Lugar: " + Panos.name(e));
     }
 
     /** La perilla cambió con los controles (grip izquierdo + joystick): se guarda y se ve en el centro de control. Hilo de la VR. */
@@ -1175,6 +1207,25 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     // ------------------------------------------------------------------ las pantallas de VRmin OS (Juegos, Mac, Ajustes)
     private String appKey = "";
 
+    /// Una ventana de tamaño libre: su contenido ocupa el rectángulo del medio que se ve (y se acomoda cuando lo cambiás)
+    private void showCropped(Panel p, View content) {
+        FrameLayout wrap = new FrameLayout(p.pres.getContext());
+        wrap.addView(content, new FrameLayout.LayoutParams(p.cropW, p.cropH, android.view.Gravity.CENTER));
+        p.cropView = content;
+        show(p, wrap);
+    }
+
+    /** Cambiaste el tamaño de una ventana de tamaño libre (tirando de una esquina). Llega en el hilo de la VR. */
+    void onPanelCrop(int id, int cw, int ch) {
+        runOnUiThread(() -> {
+            Panel p = panels.get(id);
+            if (p == null || p.cropView == null) return;
+            p.cropW = cw; p.cropH = ch;
+            p.cropView.setLayoutParams(new FrameLayout.LayoutParams(cw, ch, android.view.Gravity.CENTER));
+            prefs().edit().putInt("size.w." + id, Math.round(cw / DENSITY)).putInt("size.h." + id, Math.round(ch / DENSITY)).apply();
+        });
+    }
+
     /// Abre una app; si ya estaba abierta, la trae delante tuyo (como en visionOS)
     private void bringApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); OsLog.i("App traída al frente: " + Integer.toHexString(id)); return; }
@@ -1187,17 +1238,24 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == NOTES_ID || id == MAC_ID ? 740 : 560;
         int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 600 : 520;
         float dist = id == GAMES_ID || id == BROWSER_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : 1.25f;
-        Panel p = createPanel(id, w, h, meters(w, dist), false);
+        final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
+        int bw = free ? 1700 : w, bh = free ? 1200 : h;
+        Panel p = createPanel(id, bw, bh, meters(bw, dist), false);
         OsLog.i("App abierta: " + Integer.toHexString(id));
+        if (p != null && free) {
+            int cw = prefs().getInt("size.w." + id, w), ch = prefs().getInt("size.h." + id, h);   // (el tamaño que le habías dado)
+            p.cropW = Math.round(Math.min(bw, cw) * DENSITY); p.cropH = Math.round(Math.min(bh, ch) * DENSITY);
+            nativeSetFreeform(id, p.cropW, p.cropH);
+        }
         if (p == null) return;
         nativeSetClosable(id, true);
         appKey = "";
         if (id == BROWSER_ID) {
             browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
-            show(p, browser.view());
+            showCropped(p, browser.view());
             return;
         }
-        if (id == NOTES_ID) { show(p, new NotesApp(p.pres.getContext(), this::localKeyboard).view()); return; }
+        if (id == NOTES_ID) { showCropped(p, new NotesApp(p.pres.getContext(), this::localKeyboard).view()); return; }
         renderApp(id);
     }
 
@@ -1222,7 +1280,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// La Mac mandó su estado: se actualizan las pantallas abiertas (solo si cambió lo que muestran)
     private void refreshApps() {
         org.json.JSONObject st = Link.I.state();
-        String key = (st == null ? "" : st.optJSONArray("games") + "|" + st.optBoolean("busy") + st.optBoolean("game") + st.optString("gameName"))
+        String key = (st == null ? "" : st.optJSONArray("games") + "|" + st.optBoolean("busy") + st.optBoolean("game") + st.optString("gameName")
+                + st.optDouble("ultrawide", 0) + st.optString("ultrawideErr") + st.optJSONArray("windows"))
                 + "|" + Link.I.isConnected() + Link.I.macs().size() + (Link.I.target() == null ? "" : Link.I.target().name);
         if (key.equals(appKey)) return;
         appKey = key;

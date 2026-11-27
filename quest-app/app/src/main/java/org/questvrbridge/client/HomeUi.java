@@ -19,16 +19,25 @@ import android.widget.TextView;
  * Acá solo se arman las vistas; qué hace cada botón lo decide VrActivity.
  */
 final class HomeUi {
-    /** Un botón del inicio: ícono, nombre y qué hace. */
+    /** Un botón del inicio: ícono, nombre, sus colores (como los íconos de visionOS) y qué hace. Apagado: todavía no anda. */
     static final class Item {
         final String icon, name; final boolean hot; final Runnable action;
+        int c0 = 0, c1 = 0; boolean enabled = true; android.graphics.Bitmap image;
         Item(String icon, String name, boolean hot, Runnable action) { this.icon = icon; this.name = name; this.hot = hot; this.action = action; }
+        Item colors(int top, int bottom) { c0 = top; c1 = bottom; return this; }
+        Item off() { enabled = false; return this; }
+        Item image(android.graphics.Bitmap b) { image = b; return this; }
     }
 
     interface Tabs { void show(int tab); }
 
     // ---------------------------------------------------------------- inicio
-    static View home(Context c, int tab, Tabs tabs, Item[][] rows) {
+    /**
+     * Como el Inicio de visionOS: íconos redondos que flotan sobre tu cuarto (sin panel de fondo), en filas corridas como
+     * un panal, y una barrita vertical de secciones a la izquierda. Al apuntarle a un ícono se «levanta»: crece un poco,
+     * el dibujo se corre hacia donde apuntás y el brillo se mueve al revés (el efecto 3D de las capas de visionOS).
+     */
+    static View home(Context c, int tab, Tabs tabs, Item[] items) {
         FrameLayout root = new FrameLayout(c);
         // barrita de secciones (Apps, Widgets, Lugares), por fuera a la izquierda
         LinearLayout side = new LinearLayout(c);
@@ -38,7 +47,7 @@ final class HomeUi {
         GradientDrawable sb = WidgetKit.panel(c);
         sb.setCornerRadius(dp(c, 30));
         side.setBackground(sb);
-        String[][] t = {{"panel", I18n.t("Apps")}, {"watch", I18n.t("Widgets")}, {"room", I18n.t("Lugares")}};
+        String[][] t = {{"panel", I18n.t("Apps")}, {"watch", I18n.t("Widgets")}, {"mountain", I18n.t("Lugares")}};
         for (int i = 0; i < t.length; i++) {
             final int k = i;
             View b = round(c, t[i][0], 46, i == tab ? Color.argb(56, 255, 255, 255) : Color.TRANSPARENT, Color.WHITE, false, v -> tabs.show(k));
@@ -47,24 +56,24 @@ final class HomeUi {
             if (i > 0) lp.topMargin = dp(c, 6);
             side.addView(b, lp);
         }
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
-        root.addView(side, slp);
-        // los íconos, en filas que se corren (como un panal)
+        root.addView(side, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        // el panal: filas de 6 y 5 alternadas (las de 5 quedan corridas medio ícono)
         LinearLayout grid = new LinearLayout(c);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setGravity(Gravity.CENTER_HORIZONTAL);
-        for (int r = 0; r < rows.length; r++) {
+        int at = 0, r = 0;
+        while (at < items.length) {
+            int n = Math.min(r % 2 == 0 ? 6 : 5, items.length - at);
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < rows[r].length; i++) {
-                Item it = rows[r][i];
+            for (int i = 0; i < n; i++) {
+                Item it = items[at + i];
                 LinearLayout cell = new LinearLayout(c);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                View ic = round(c, it.icon, 92, it.hot ? WidgetKit.ACCENT : panelColor(), it.hot ? WidgetKit.ON_ACCENT : Color.WHITE, !it.hot, v -> it.action.run());
-                ic.setContentDescription(it.name);
-                cell.addView(ic, new LinearLayout.LayoutParams(dp(c, 92), dp(c, 92)));
                 TextView l = new TextView(c);
+                AppIcon ic = new AppIcon(c, it, l);
+                cell.addView(ic, new LinearLayout.LayoutParams(dp(c, 104), dp(c, 104)));
                 l.setText(it.name);
                 l.setTextColor(Color.WHITE);
                 l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -72,21 +81,115 @@ final class HomeUi {
                 l.setShadowLayer(dp(c, 5), 0, dp(c, 1), Color.argb(170, 0, 0, 0));   // (se lee sobre cualquier fondo)
                 l.setGravity(Gravity.CENTER);
                 l.setSingleLine(true);
-                LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(dp(c, 118), -2);
-                tl.topMargin = dp(c, 8);
-                cell.addView(l, tl);
-                LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(c, 118), -2);
-                if (i > 0) cl.leftMargin = dp(c, 14);
+                l.setAlpha(it.enabled ? 1f : 0.55f);
+                cell.addView(l, new LinearLayout.LayoutParams(dp(c, 120), -2));
+                LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(dp(c, 120), -2);
+                if (i > 0) cl.leftMargin = dp(c, 8);
                 row.addView(cell, cl);
             }
             LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, -2);
-            if (r > 0) rl.topMargin = dp(c, 18);
+            if (r > 0) rl.topMargin = dp(c, 6);
             grid.addView(row, rl);
+            at += n; r++;
         }
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
         glp.leftMargin = dp(c, 60);
         root.addView(grid, glp);
         return root;
+    }
+
+    /** Un ícono del Inicio, redondo y con «capas» (fondo, dibujo y brillo) que se mueven distinto al apuntarle. */
+    static final class AppIcon extends View {
+        private final Item it;
+        private final TextView label;
+        private final android.graphics.drawable.Drawable glyph;
+        private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                shine = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                rim = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
+                shadow = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float tx, ty, tl, x, y, lift;   // hacia dónde apuntás (-1 a 1) y cuánto está «levantado» (0 a 1)
+        private int shaderW = -1;
+
+        AppIcon(Context c, Item it, TextView label) {
+            super(c);
+            this.it = it; this.label = label;
+            glyph = Icons.of(c, it.icon, 40, it.enabled ? Color.WHITE : Color.argb(200, 255, 255, 255));
+            rim.setStyle(android.graphics.Paint.Style.STROKE);
+            rim.setStrokeWidth(dp(c, 1));
+            shadow.setColor(Color.BLACK);
+            setClickable(true);
+            setOnClickListener(v -> {
+                if (it.enabled) { it.action.run(); return; }
+                label.setText(I18n.t("Pronto"));   // (todavía no anda: lo dice un momento)
+                label.postDelayed(() -> label.setText(it.name), 1500);
+            });
+            setOnHoverListener((v, e) -> {
+                int a = e.getActionMasked();
+                if (a == android.view.MotionEvent.ACTION_HOVER_EXIT) { tx = 0; ty = 0; tl = 0; }
+                else {
+                    tx = Math.max(-1f, Math.min(1f, (e.getX() - getWidth() / 2f) / (getWidth() / 2f)));
+                    ty = Math.max(-1f, Math.min(1f, (e.getY() - getHeight() / 2f) / (getHeight() / 2f)));
+                    tl = 1;
+                }
+                postInvalidateOnAnimation();
+                return false;
+            });
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            // (se acerca suave a donde apuntás)
+            x += (tx - x) * 0.25f; y += (ty - y) * 0.25f; lift += (tl - lift) * 0.22f;
+            boolean moving = Math.abs(tx - x) > 0.01f || Math.abs(ty - y) > 0.01f || Math.abs(tl - lift) > 0.01f;
+            float w = getWidth(), h = getHeight(), cx = w / 2, cy = h / 2, rr = Math.min(w, h) / 2 - dp(getContext(), 6);
+            float s = 1f + 0.09f * lift;
+            cv.save();
+            cv.scale(s, s, cx, cy);
+            // sombra: el ícono «flota» más alto al apuntarle
+            shadow.setAlpha(Math.round(40 + 50 * lift));
+            shadow.setMaskFilter(new android.graphics.BlurMaskFilter(dp(getContext(), 4 + 6 * lift), android.graphics.BlurMaskFilter.Blur.NORMAL));
+            cv.drawCircle(cx, cy + dp(getContext(), 2 + 4 * lift), rr, shadow);
+            // fondo: la foto (lugares) o el degradé de la app
+            if (shaderW != (int) w) {
+                shaderW = (int) w;
+                if (it.image != null) {
+                    android.graphics.BitmapShader bs = new android.graphics.BitmapShader(it.image, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+                    android.graphics.Matrix m = new android.graphics.Matrix();
+                    float k = 2 * rr / Math.min(it.image.getWidth(), it.image.getHeight());
+                    m.setScale(k, k);
+                    m.postTranslate(cx - it.image.getWidth() * k / 2, cy - it.image.getHeight() * k / 2);
+                    bs.setLocalMatrix(m);
+                    fill.setShader(bs);
+                } else {
+                    int c0 = it.c0 != 0 ? it.c0 : Color.argb(Math.round(WidgetKit.opacity * 255), 60, 60, 66);
+                    int c1 = it.c1 != 0 ? it.c1 : Color.argb(Math.round(WidgetKit.opacity * 255), 30, 30, 34);
+                    fill.setShader(new android.graphics.LinearGradient(0, cy - rr, 0, cy + rr, c0, c1, android.graphics.Shader.TileMode.CLAMP));
+                }
+                if (!it.enabled) {   // apagada: sin color
+                    android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+                    cm.setSaturation(0.1f);
+                    fill.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+                    fill.setAlpha(150);
+                }
+            }
+            cv.drawCircle(cx, cy, rr, fill);
+            // el dibujo: se corre un poco hacia donde apuntás (está «adelante» del fondo)
+            if (it.image == null) {
+                float gs = rr * 0.9f, off = dp(getContext(), 5) * lift;
+                int gx = Math.round(cx + x * off - gs / 2), gy = Math.round(cy + y * off - gs / 2);
+                glyph.setBounds(gx, gy, gx + Math.round(gs), gy + Math.round(gs));
+                glyph.draw(cv);
+            }
+            // el brillo: se mueve al revés (como la luz sobre un vidrio curvo)
+            float sx = cx - x * rr * 0.5f, sy = cy - rr * 0.35f - y * rr * 0.4f;
+            shine.setShader(new android.graphics.RadialGradient(sx, sy, rr * 1.1f,
+                    Color.argb(Math.round(55 + 70 * lift), 255, 255, 255), Color.TRANSPARENT, android.graphics.Shader.TileMode.CLAMP));
+            cv.drawCircle(cx, cy, rr, shine);
+            rim.setColor(it.hot ? WidgetKit.ACCENT : Color.argb(Math.round(50 + 60 * lift), 255, 255, 255));
+            rim.setStrokeWidth(dp(getContext(), it.hot ? 3 : 1));
+            cv.drawCircle(cx, cy, rr - rim.getStrokeWidth() / 2, rim);
+            cv.restore();
+            if (moving) postInvalidateOnAnimation();
+        }
     }
 
     // ---------------------------------------------------------------- centro de control
@@ -115,7 +218,7 @@ final class HomeUi {
         String date, time, status;
         Toggle[] toggles; Row[] rows;
         int volume, volumeMax; java.util.function.IntConsumer setVolume;
-        String envName; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
+        String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
         Runnable close;
     }
 
@@ -194,10 +297,18 @@ final class HomeUi {
         cards.addView(m, ml);
         // 3 · el ambiente: su nombre, un botón para cambiarlo y la perilla
         LinearLayout e = card(c);
-        GradientDrawable eg = d.envIsRoom ? WidgetKit.panel(c) : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.rgb(48, 60, 98), Color.rgb(150, 120, 128), Color.rgb(34, 40, 56)});   // (los colores del lago)
-        eg.setCornerRadius(dp(c, 28));
-        e.setBackground(eg);
+        if (d.envImage != null) {   // la foto del lugar de fondo, como en visionOS
+            android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(c.getResources(), d.envImage);
+            e.setBackground(bd);
+            e.setClipToOutline(true);
+            e.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(c, 28)); }
+            });
+        } else {
+            GradientDrawable eg = WidgetKit.panel(c);
+            eg.setCornerRadius(dp(c, 28));
+            e.setBackground(eg);
+        }
         LinearLayout top = new LinearLayout(c);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -212,7 +323,7 @@ final class HomeUi {
         e.addView(en, enl);
         e.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
         if (d.envIsRoom) {
-            TextView h = text(c, I18n.t("Elegí el lago para mezclarlo con tu cuarto."), 13, false, true);
+            TextView h = text(c, I18n.t("Tocá la montaña para elegir un lugar."), 13, false, true);
             e.addView(h);
         } else {
             TextView h = text(c, I18n.t("Grip izquierdo + joystick: perilla"), 12, false, true);

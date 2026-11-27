@@ -1204,6 +1204,15 @@ static void javaWatch() {
     if (e->ExceptionCheck()) e->ExceptionClear();
 }
 
+/// VRmin OS: una ventana de tamaño libre cambió de tamaño (Java acomoda su contenido)
+static jmethodID g_jPanelCrop = nullptr;
+static void javaPanelCrop(int id, int cw, int ch) {
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jPanelCrop) return;
+    e->CallVoidMethod(g_act, g_jPanelCrop, (jint)id, (jint)cw, (jint)ch);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
+
 /// VRmin OS: la perilla cambió con los controles
 static jmethodID g_jEnvBlend = nullptr;
 static void javaEnvBlend(float b) {
@@ -1274,6 +1283,8 @@ struct UiPanel {
     float barK = 0, grabK = 0;              // barrita: 0 quieta · 0,5 apuntada · 1 agarrada; ventana «levantada» al moverla
     bool closable = false;                  // VRmin OS: un puntito al lado de la barrita la cierra (como en visionOS)
     bool fromLayout = false;                // VRmin OS: volvió a donde lo habías dejado (no se corre)
+    bool freeform = false; int cw = 0, ch = 0; float mpp = 0;   // VRmin OS: tamaño libre (se ve solo el centro de cw × ch píxeles)
+    double cropSentAt = 0;
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     int group = 0;                          // VRmin OS: ventanas pegadas como imán (mismo número = mismo grupo)
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
@@ -1330,7 +1341,7 @@ static double g_homeClosedAt = 0;
 /// Ambientes con la pantalla principal fija (living: sobre su mueble; cine: la pantalla grande).
 /// Ahí la pantalla principal no se mueve, no cambia de tamaño y no se curva. Solo en el espacio flota libre.
 /// Cualquier ambiente nuevo es "fijo" salvo que se agregue acá.
-static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4 && g_env != 5; }
+static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4 && g_env < 5; }   // (5 en adelante: los lugares de VRmin OS)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
 /// La perilla: cuánto del ambiente se ve encima de tu cuarto real (1 = todo el ambiente, 0 = solo tu cuarto)
@@ -1339,7 +1350,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 5 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 8 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -1594,6 +1605,18 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetPanelInGame(JNIEnv *, jclass, jint id, jboolean on) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (UiPanel *p : g_ui) if (p->id == id) { p->inGame = on; if (on && g_inGameNow) p->placed = false; }   // durante el juego: delante tuyo
+}
+
+/// VRmin OS: ventana de tamaño libre (como Safari en visionOS). El buffer es grande; se ve solo un rectángulo del medio
+/// de cw × ch píxeles, que cambia al tirar de las esquinas (y Java acomoda su contenido a ese rectángulo).
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetFreeform(JNIEnv *, jclass, jint id, jint cw, jint ch) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id && !p->dead) {
+        if (!p->freeform) { p->mpp = p->wm / (float)p->w; p->freeform = true; }
+        p->cw = std::min(p->w, std::max(64, (int)cw)) & ~1; p->ch = std::min(p->h, std::max(64, (int)ch)) & ~1;
+        p->wm = p->cw * p->mpp; p->hm = p->ch * p->mpp;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2095,6 +2118,7 @@ struct App {
     GLint gTan = -1, gRot = -1, gFwd = -1, gAng = -1, gStr = -1;
     GLint mTan = -1, mRot = -1, mFwd = -1, mAng = -1;
     GLuint lakeProg = 0; GLint lTan = -1, lRot = -1, lFwd = -1, lRgt = -1, lTime = -1;   // VRmin OS: el lago
+    GLuint panoProg = 0, panoTex = 0; int panoEnv = -1; float panoYaw = 0;   // VRmin OS: la foto del lugar
     float dialFwd[3] = {0, 0, -1};   // VRmin OS: hacia dónde se abre el ambiente con la perilla
     bool tpAim = false, tpOk = false;
     float tpTgt[3] = {0, 0, 0};
@@ -6777,8 +6801,9 @@ static void processLed(App &app, const uint8_t *data, int lw, int lh) {
 struct TvInfo { XrPosef pose; float wm, hm; };
 
 static void renderLake(App &app, const XrView &view);
+static bool renderPano(App &app, const XrView &view);
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
-    if (g_env == 5) { renderLake(app, view); return; }
+    if (g_env >= 5) { if (!renderPano(app, view)) renderLake(app, view); return; }   // (la foto, o el lago dibujado mientras carga)
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
     viewMatrix(view.pose, V);
@@ -7310,7 +7335,7 @@ static void placePanel(App &app, UiPanel *p) {
     static const float angles[] = {40, -40, 75, -75, 20, -20, 55, -55};
     // La TV va sobre el mueble (que mide 48 cm), a la altura de los ojos si se puede
     // Living: sobre su pie, encima del mueble. Espacio: flotando delante tuyo, a la altura de los ojos
-    bool floating = g_env == 1 || g_env == 3 || g_env == 4 || g_env == 5;
+    bool floating = g_env == 1 || g_env == 3 || g_env >= 4;
     if (p->tv) {
         // Tamaño de la TV según el lugar: pantalla de cine enorme, o TV de living
         float W = g_env == 2 ? 11.7f : 2.2f;
@@ -7569,10 +7594,13 @@ static bool panelInGame(const UiPanel *p) {
     return false;
 }
 
+static bool windowLike(const UiPanel *p);
 static bool hiddenByLoading(const UiPanel *p) {
     const UiPanel *top = p;
     if (p->parent) for (UiPanel *q : g_ui) if (q->id == p->parent) top = q;
     if (top->id == LOADING_ID) return !g_loadingNow;
+    // VRmin OS, como en visionOS: con el Inicio abierto, las ventanas se ocultan (vuelven al cerrarlo o al abrir una app)
+    if (!g_inGameNow && windowLike(top)) for (UiPanel *q : g_ui) if (q->id == WIDGET_BASE_ID + 0x82 && !q->dead && q->closeAt == 0) return true;
     return g_loadingNow && !top->hud;   // (la pantalla de carga es solo eso: ni menús ni ventanas)
 }
 
@@ -7891,7 +7919,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (hp.resize >= 0) {
             UiPanel *g = nullptr;
             for (UiPanel *p : g_ui) if (p->id == hp.resize && !p->dead) g = p;
-            if (!g || released) { if (g) saveLayout(g); hp.resize = -1; }
+            if (!g || released) { if (g) { saveLayout(g); if (g->freeform) javaPanelCrop(g->id, g->cw, g->ch); } hp.resize = -1; }
             else {
                 float ax[3], ay[3], n[3]; axesOf(g, ax, ay, n);
                 float den = dot3(r.d, n);
@@ -7900,7 +7928,16 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     float t = dot3(co, n) / den;
                     float q[3] = {r.o[0] + r.d[0] * t - g->pose.position.x, r.o[1] + r.d[1] * t - g->pose.position.y, r.o[2] + r.d[2] * t - g->pose.position.z};
                     float l = fabsf(dot3(q, ax));
-                    if (t > 0 && hp.resL0 > 0.02f) {
+                    if (t > 0 && g->freeform && g->mpp > 0) {
+                        float ly = dot3(q, ay);   // (negativo: debajo del centro)
+                        float top = g->hm / 2;
+                        int ncw = std::min(g->w, std::max(240, (int)lroundf(2 * l / g->mpp))) & ~1;
+                        int nch = std::min(g->h, std::max(200, (int)lroundf((top - ly) / g->mpp))) & ~1;
+                        float nhm = nch * g->mpp, sh = top - nhm / 2;   // (el centro baja o sube para que el borde de arriba no se mueva)
+                        g->pose.position.x += ay[0] * sh; g->pose.position.y += ay[1] * sh; g->pose.position.z += ay[2] * sh;
+                        g->cw = ncw; g->ch = nch; g->wm = ncw * g->mpp; g->hm = nhm;
+                        if (nowMs() - g->cropSentAt > 100) { g->cropSentAt = nowMs(); javaPanelCrop(g->id, g->cw, g->ch); }
+                    } else if (t > 0 && hp.resL0 > 0.02f) {
                         float nw = std::min(6.f, std::max(0.25f, hp.resW0 * l / hp.resL0));
                         g->hm *= nw / g->wm; g->wm = nw;
                     }
@@ -8355,7 +8392,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     XrVector2f st = getVec2(app, app.aStick, 1);
     // Sin controles: el joystick virtual de la mano derecha (gestos de la sala)
     if (g_handMove && !g_ctlInUse && g_rh.h[1].active && g_rh.h[1].v.joy) st = {g_rh.h[1].v.sx, g_rh.h[1].v.sy};
-    if (g_env == 3 || g_env == 5) st = {0, 0};   // passthrough y el lago: no te movés (ni girás ni te teletransportás), como en visionOS
+    if (g_env == 3 || g_env >= 5) st = {0, 0};   // passthrough y los lugares de VRmin OS: no te movés (ni girás ni te teletransportás), como en visionOS
     if (g_env == 1) st.y = 0;      // espacio: flotás (girar sí; ir a otro lado no: no hay piso)
     // Sin controles, con la mano derecha en «pistola» (índice estirado, los otros tres dedos cerrados):
     //  · apuntando hacia adelante sale el arco; bajá el pulgar («disparo») para ir ahí
@@ -8407,7 +8444,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
         turnA = (st.x > 0 ? 1.f : -1.f) * g_snapDeg.load() * (float)M_PI / 180.f;
     }
     // Caminar con el joystick izquierdo (o el puño izquierdo con el pulgar encima), hacia donde mirás
-    if (g_moveMode >= 1 && dt > 0 && g_env != 3 && g_env != 5) {
+    if (g_moveMode >= 1 && dt > 0 && g_env != 3 && g_env < 5) {
         XrVector2f mv = getVec2(app, app.aStick, 0);
         if (g_handMove && !g_ctlInUse && g_rh.h[0].active && g_rh.h[0].v.joy) mv = {g_rh.h[0].v.sx, g_rh.h[0].v.sy};   // (joystick virtual de la mano)
         float ml = sqrtf(mv.x * mv.x + mv.y * mv.y);
@@ -8509,6 +8546,113 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
         for (int k = 0; k < 3; k++) p[k] = np[k];
     }
     if (handAim && shot && app.tpOk) { doTeleport(); app.tpAim = false; app.tpArc.clear(); return false; }
+    return true;
+}
+
+// ---------------------------------------------------------------- VRmin OS: lugares con fotos panorámicas (Poly Haven, CC0)
+// Java decodifica la foto (equirectangular) y la pasa acá; el hilo de dibujo la sube a una textura con mipmaps.
+// Un poco de 3D: el piso de la foto se proyecta sobre el piso real (a la altura de la cámara de la foto) y el resto, sobre
+// una esfera de 30 m; así, al mover la cabeza, lo que está cerca (el piso, la orilla) se mueve distinto que el cielo.
+static std::mutex g_panoLock;
+static jobject g_panoBuf = nullptr;   // (referencia global al ByteBuffer de Java hasta que se sube)
+static const void *g_panoPix = nullptr;
+static int g_panoW = 0, g_panoH = 0, g_panoEnvNew = -1;
+static float g_panoYawNew = 0;
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetPano(JNIEnv *env, jclass, jint e, jobject buf, jint w, jint h, jfloat yaw) {
+    void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
+    std::lock_guard<std::mutex> lk(g_panoLock);
+    if (g_panoBuf) env->DeleteGlobalRef(g_panoBuf);
+    g_panoBuf = px ? env->NewGlobalRef(buf) : nullptr;
+    g_panoPix = px; g_panoW = w; g_panoH = h; g_panoEnvNew = e; g_panoYawNew = yaw;
+}
+
+static bool renderPano(App &app, const XrView &view) {
+    {   // ¿llegó una foto nueva? se sube (una vez) y se suelta la memoria de Java
+        std::lock_guard<std::mutex> lk(g_panoLock);
+        // (en un cambio de lugar, la foto nueva se sube recién cuando ya se está viendo ese lugar: la vieja se ve hasta cerrarse)
+        if (g_panoPix && (g_env == g_panoEnvNew || app.panoEnv != g_env)) {
+            if (!app.panoTex) glGenTextures(1, &app.panoTex);
+            glBindTexture(GL_TEXTURE_2D, app.panoTex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            app.panoEnv = g_panoEnvNew; app.panoYaw = g_panoYawNew;
+            g_panoPix = nullptr;
+            JNIEnv *e = jenv();
+            if (e && g_panoBuf) { e->DeleteGlobalRef(g_panoBuf); g_panoBuf = nullptr; }
+            sendLog("Lugar: foto %dx%d lista (lugar %d)", g_panoW, g_panoH, app.panoEnv);
+        }
+    }
+    if (!app.panoTex || app.panoEnv != g_env) return false;
+    if (!app.panoProg) {
+        const char *vs = R"(#version 300 es
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    uv = (p + 1.0) * 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+        const char *fs = R"(#version 300 es
+precision highp float;
+uniform sampler2D pano;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 eye;    // tu ojo (en la sala)
+uniform vec3 org;    // dónde estaba la cámara de la foto (a 1,7 m del piso, donde arrancaste)
+uniform vec3 fwd;
+uniform vec3 rgt;
+uniform float yaw0;
+in vec2 uv;
+out vec4 o;
+void main() {
+    vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    vec3 dw = rot * dv;
+    float t = 30.0;
+    if (dw.y < -0.001) t = min(t, max(eye.y, 0.3) / -dw.y);   // el piso de la foto, sobre el piso real
+    vec3 s = normalize(eye + dw * t - org);
+    float az = atan(dot(s, rgt), dot(s, fwd)) + yaw0;
+    float u = az / 6.2831853 + 0.5, v = acos(clamp(s.y, -1.0, 1.0)) / 3.1415927;
+    // (en la costura de atrás, las derivadas de u saltan: se usan las de la otra mitad para no ver una línea)
+    vec2 a = vec2(u, v), b = vec2(fract(u + 0.5), v);
+    vec2 dxa = dFdx(a), dya = dFdy(a), dxb = dFdx(b), dyb = dFdy(b);
+    vec2 dx = dot(dxb, dxb) < dot(dxa, dxa) ? dxb : dxa, dy = dot(dyb, dyb) < dot(dya, dya) ? dyb : dya;
+    o = vec4(textureGrad(pano, vec2(fract(u), v), dx, dy).rgb, 1.0);
+})";
+        app.panoProg = glCreateProgram();
+        glAttachShader(app.panoProg, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(app.panoProg, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(app.panoProg);
+        GLint ok = 0; glGetProgramiv(app.panoProg, GL_LINK_STATUS, &ok);
+        if (!ok) { char log[1024]; glGetProgramInfoLog(app.panoProg, sizeof log, nullptr, log); LOGE("Foto: %s", log); }
+    }
+    GLuint P = app.panoProg;
+    glClearColor(0, 0, 0, 1);
+    glClearDepthf(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glUseProgram(P);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, app.panoTex);
+    glUniform1i(glGetUniformLocation(P, "pano"), 0);
+    glUniform4f(glGetUniformLocation(P, "tanLRDU"), tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(glGetUniformLocation(P, "rot"), 1, GL_FALSE, m);
+    glUniform3f(glGetUniformLocation(P, "eye"), view.pose.position.x, view.pose.position.y, view.pose.position.z);
+    glUniform3f(glGetUniformLocation(P, "org"), app.anc[0], 1.7f, app.anc[2]);
+    glUniform3f(glGetUniformLocation(P, "fwd"), app.fwd[0], 0, app.fwd[2]);
+    glUniform3f(glGetUniformLocation(P, "rgt"), -app.fwd[2], 0, app.fwd[0]);
+    glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
     return true;
 }
 
@@ -9312,7 +9456,7 @@ static void renderFrame(App &app) {
             else {
                 app.envSwitchStart = tNow; app.envSwitchTo = want; app.envSwitched = false;
                 // del passthrough (o hacia él) se pasa por tu cuarto; entre dos salas, la nueva aparece directo sobre la vieja
-                app.envSwitchPT = g_env == 3 || want == 3;
+                app.envSwitchPT = g_env == 3 || want == 3 || (g_env >= 5 && want >= 5);   // (de una foto a otra: se cierra a tu cuarto y se abre la nueva)
                 app.envFrom = g_env;
                 if (!app.envSwitchPT) { app.envSwitched = true; g_env = want; g_envChanged = true; }
                 // el borde avanza como al entrar: la sala nueva aparece desde atrás tuyo y termina adelante
@@ -9476,9 +9620,9 @@ static void renderFrame(App &app) {
         app.roomMsSum += nowMs() - roomT0; app.roomMsN++;
         static double lastLog = 0;
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
-            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago"};
+            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 5 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 8 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -9666,7 +9810,7 @@ static void renderFrame(App &app) {
             c.space = app.space;
             c.eyeVisibility = eye;
             c.subImage.swapchain = sc;
-            c.subImage.imageRect = {{0, 0}, {p->w, p->h}};
+            c.subImage.imageRect = p->freeform ? XrRect2Di{{(p->w - p->cw) / 2, (p->h - p->ch) / 2}, {p->cw, p->ch}} : XrRect2Di{{0, 0}, {p->w, p->h}};
             const float ez[3] = {0, 0, 1};
             float n[3]; rotate(p->pose.orientation, ez, n);
             c.pose.orientation = p->pose.orientation;
@@ -9683,7 +9827,7 @@ static void renderFrame(App &app) {
             q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;   // (VRmin OS: siempre con transparencia: bordes redondos y el cuarto alrededor)
             q.eyeVisibility = eye;
             q.subImage.swapchain = sc;
-            q.subImage.imageRect = {{0, 0}, {p->w, p->h}};
+            q.subImage.imageRect = p->freeform ? XrRect2Di{{(p->w - p->cw) / 2, (p->h - p->ch) / 2}, {p->cw, p->ch}} : XrRect2Di{{0, 0}, {p->w, p->h}};
             q.pose = p->pose;
             q.pose.position = {p->pose.position.x + animOff[0], p->pose.position.y + animOff[1], p->pose.position.z + animOff[2]};
             q.size = {p->wm * animS, p->hm * animS};
@@ -9928,6 +10072,7 @@ void android_main(android_app *a) {
     g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");
     g_jPortalDone = env->GetMethodID(ac, "onPortalDone", "()V");
     g_jEnvBlend = env->GetMethodID(ac, "onEnvBlend", "(F)V");
+    g_jPanelCrop = env->GetMethodID(ac, "onPanelCrop", "(III)V");
     g_jAuth = env->GetMethodID(ac, "authFor", "(Ljava/lang/String;)Ljava/lang/String;");
     g_jGameState = env->GetMethodID(ac, "onGameState", "(Z)V");
     g_jGameMenu = env->GetMethodID(ac, "onGameMenu", "(Z)V");

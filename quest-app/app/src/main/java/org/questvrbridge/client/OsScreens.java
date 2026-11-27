@@ -151,6 +151,8 @@ final class OsScreens {
                     k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
             sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
             body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+            String uwErr = st == null ? "" : st.optString("ultrawideErr");
+            if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
             // las ventanas de la Mac, cada una suelta en tu cuarto
             JSONArray ws = st == null ? null : st.optJSONArray("windows");
             int n = ws == null ? 0 : ws.length();
@@ -209,10 +211,11 @@ final class OsScreens {
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(section(c, I18n.t("Lugar")));
-        int[] envs = {3, 5};
+        int[] envs = Panos.all();
+        String[] names = new String[envs.length];
         int at = 0;
-        for (int i = 0; i < envs.length; i++) if (envs[i] == env) at = i;
-        body.addView(chips(c, new String[]{I18n.t("Tu cuarto"), I18n.t("Lago")}, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
+        for (int i = 0; i < envs.length; i++) { names[i] = Panos.name(envs[i]); if (envs[i] == env) at = i; }
+        body.addView(chips(c, names, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
         body.addView(section(c, I18n.t("Transparencia de las ventanas")));
         float[] ops = {0.5f, 0.66f, 0.8f, 0.95f};
         int oi = 1;
