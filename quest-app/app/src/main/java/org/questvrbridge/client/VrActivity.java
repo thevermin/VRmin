@@ -497,29 +497,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     String authFor(String mac) { String a = Link.I.authJson(mac); return a == null ? "" : a; }
 
     /** Miraste el reloj de la mano izquierda: abrir o cerrar el menú (igual que el botón del menú). Llega en el hilo de la VR. */
-    void onWatch() { runOnUiThread(this::toggleWristMenu); }
+    void onWatch() { runOnUiThread(this::toggleHome); }   // (VRmin OS: el inicio, como la corona de visionOS)
 
     /// El menú del reloj: el mismo menú, en una pantallita que flota encima del reloj (otra forma de llegar a él)
     private static final int WRIST_ID = 0x2FFFFFE0;
 
     private boolean wristFree = false;   // el menú del reloj quedó suelto (como una ventana más)
-
-    /// Mirar el reloj: abre el menú encima del reloj; si ya está, lo cierra; si estaba suelto, lo vuelve a traer al reloj
-    private void toggleWristMenu() {
-        if (loading.active()) return;   // (la pantalla de carga es solo para esperar)
-        if (panels.containsKey(WRIST_ID)) {
-            if (wristFree) setWristMenuFree(false); else closeWristMenu();
-            return;
-        }
-        wristFree = false;
-        nativeSetWristFollow(true);
-        nativeSetMenuAtDock(false);
-        Panel p = createPanel(WRIST_ID, 1150, 740, 0.46f, false);
-        if (p == null) return;
-        p.menu = new MenuUi(p.pres.getContext(), this, true);
-        show(p, p.menu.view());
-        p.menu.start();
-    }
 
     @Override public boolean isWristMenuFree() { return wristFree; }
 
@@ -871,7 +854,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             col.addView(row, rp);
             show(g, col);
         }
-        createDock();
         Widgets.start(this, list, new Widgets.Listener() {
             @Override public void onShow(int id, String tree) {
                 FrameLayout slot = widgetSlots.get(id);
@@ -885,57 +867,97 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }, this::widgetData);
     }
 
-    /// El dock: inicio, la Mac, los juegos, Studio y los ajustes, y el cambio entre Espacio y Juego
-    private boolean gameMode = false;
+    // ------------------------------------------------------------------ inicio y centro de control (como visionOS)
+    private static final int HOME_ID = Widgets.BASE_ID + 0x82, CHEVRON_ID = Widgets.BASE_ID + 0x83, CONTROL_ID = Widgets.BASE_ID + 0x84;
+    private int homeTab = 0;
+    private boolean widgetsHidden = false;
 
-    private void createDock() {
-        Panel d = panels.get(Widgets.DOCK_ID);
-        if (d == null) {
-            d = createPanel(Widgets.DOCK_ID, 600, 64, 0.5f, false);
-            if (d == null) return;
-            d.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        }
-        Context c = d.pres.getContext();
-        android.widget.LinearLayout bar = new android.widget.LinearLayout(c);
-        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        int pad = WidgetKit.dp(c, 8);
-        bar.setPadding(pad, pad, pad, pad);
-        bar.setBackground(WidgetKit.panel(c));
-        String[][] items = {{"menu", "Inicio", "macs"}, {"laptop", "Mac", "desk"}, {"gamepad", "Juegos", "games"},
-                {"studio", "Studio", "room"}, {"sliders", "Ajustes", "settings"}};
-        for (int k = 0; k < items.length; k++) {
-            final String tab = items[k][2];
-            View b = WidgetKit.dockButton(c, items[k][0], I18n.t(items[k][1]), k == 0 && !gameMode, v -> openMenuTab(tab));
-            android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(WidgetKit.dp(c, 48), WidgetKit.dp(c, 48));
-            if (k > 0) lp.leftMargin = WidgetKit.dp(c, 6);
-            bar.addView(b, lp);
-        }
-        bar.addView(new View(c), new android.widget.LinearLayout.LayoutParams(0, 1, 1f));
-        android.widget.LinearLayout seg = new android.widget.LinearLayout(c);
-        seg.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        int sp = WidgetKit.dp(c, 4);
-        seg.setPadding(sp, sp, sp, sp);
-        android.graphics.drawable.GradientDrawable sg = new android.graphics.drawable.GradientDrawable();
-        sg.setCornerRadius(WidgetKit.dp(c, 12));
-        sg.setStroke(WidgetKit.dp(c, 1.5f), WidgetKit.ring());
-        seg.setBackground(sg);
-        seg.addView(WidgetKit.dockText(c, I18n.t("Espacio"), !gameMode, v -> setGameMode(false)), new android.widget.LinearLayout.LayoutParams(-2, -1));
-        android.widget.LinearLayout.LayoutParams jp = new android.widget.LinearLayout.LayoutParams(-2, -1);
-        jp.leftMargin = sp;
-        seg.addView(WidgetKit.dockText(c, I18n.t("Juego"), gameMode, v -> setGameMode(true)), jp);
-        bar.addView(seg, new android.widget.LinearLayout.LayoutParams(-2, WidgetKit.dp(c, 48)));
-        show(d, bar);
+    /// El botón del menú (o mirar el borde de la mano): abre o cierra el inicio delante tuyo
+    private void toggleHome() {
+        if (loading.active()) return;
+        if (panels.containsKey(HOME_ID)) { closePanel(HOME_ID); return; }
+        closePanel(CONTROL_ID);
+        homeTab = 0;
+        Panel p = createPanel(HOME_ID, 1000, 520, 1.15f, false);
+        if (p == null) return;
+        showHome(p);
     }
 
-    /// Juego: el menú de juegos al frente y los widgets guardados (todo el visor para el juego). Espacio: vuelven.
-    private void setGameMode(boolean on) {
-        gameMode = on;
+    private void showHome(Panel p) {
+        Context c = p.pres.getContext();
+        HomeUi.Item[][] rows;
+        if (homeTab == 1) {
+            rows = new HomeUi.Item[][]{{
+                    new HomeUi.Item(widgetsHidden ? "eye" : "watch", I18n.t(widgetsHidden ? "Mostrar widgets" : "Esconder widgets"), false, () -> { setWidgetsHidden(!widgetsHidden); showHome(p); })}};
+        } else if (homeTab == 2) {
+            int env = prefs().getInt("env", 3);
+            String[][] places = {{"3", "eye", "Tu cuarto"}, {"1", "studio", "Espacio"}, {"0", "room", "Living"}, {"2", "display", "Cine"}};
+            HomeUi.Item[] r = new HomeUi.Item[places.length];
+            for (int k = 0; k < places.length; k++) {
+                final int e = Integer.parseInt(places[k][0]);
+                r[k] = new HomeUi.Item(places[k][1], I18n.t(places[k][2]), e == env, () -> { prefs().edit().putInt("env", e).apply(); setEnvironment(e); showHome(p); });
+            }
+            rows = new HomeUi.Item[][]{r};
+        } else {
+            rows = new HomeUi.Item[][]{
+                    {new HomeUi.Item("gamepad", I18n.t("Juegos"), true, () -> { closePanel(HOME_ID); openMenuTab("games"); }),
+                     new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openMenuTab("desk"); }),
+                     new HomeUi.Item("studio", I18n.t("Studio"), false, () -> { closePanel(HOME_ID); openMenuTab("room"); })},
+                    {new HomeUi.Item("cable", I18n.t("Conexión"), false, () -> { closePanel(HOME_ID); openMenuTab("macs"); }),
+                     new HomeUi.Item("sliders", I18n.t("Ajustes"), false, () -> { closePanel(HOME_ID); openMenuTab("settings"); })}};
+        }
+        show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, rows));
+    }
+
+    private void setWidgetsHidden(boolean on) {
+        widgetsHidden = on;
         Panel g = panels.get(Widgets.GROUP_ID);
         if (g != null && g.root != null) g.root.setVisibility(on ? View.INVISIBLE : View.VISIBLE);
         nativeSetPanelNoTouch(Widgets.GROUP_ID, on);
-        if (on) openMenuTab("games");
-        createDock();
+    }
+
+    /// Miraste hacia arriba (lo avisa la parte nativa): aparece la flechita del centro de control; al bajar la vista, se va
+    void onLookUp(boolean up) {
+        runOnUiThread(() -> {
+            if (!up) { if (!panels.containsKey(CONTROL_ID)) closePanel(CHEVRON_ID); return; }
+            if (panels.containsKey(CHEVRON_ID) || panels.containsKey(CONTROL_ID) || loading.active()) return;
+            Panel p = createPanel(CHEVRON_ID, 64, 64, 0.07f, false);
+            if (p != null) show(p, HomeUi.chevron(p.pres.getContext(), this::openControl));
+        });
+    }
+
+    private void openControl() {
+        closePanel(CHEVRON_ID);
+        Panel p = panels.get(CONTROL_ID);
+        if (p == null) { p = createPanel(CONTROL_ID, 520, 380, 0.5f, false); if (p == null) return; }
+        showControl(p);
+    }
+
+    private void showControl(Panel p) {
+        Context c = p.pres.getContext();
+        android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        final int vs = android.media.AudioManager.STREAM_MUSIC;
+        String time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(new java.util.Date());
+        int bat = 0;
+        try { bat = new org.json.JSONObject(widgetData()).getJSONObject("battery").getInt("headset"); } catch (Exception ignored) { }
+        boolean mac = Link.I.state() != null;
+        String status = time + "   ·   " + I18n.t("Visor ") + bat + "%   ·   " + (mac ? I18n.t("Mac conectada") : I18n.t("Sin Mac"));
+        boolean hands = prefs().getBoolean("realHands", true);
+        HomeUi.Toggle[] t = {
+                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); openMenuTab(mac ? "desk" : "macs"); }),
+                new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
+                new HomeUi.Toggle("hand", I18n.t("Manos"), hands, () -> { prefs().edit().putBoolean("realHands", !hands).apply(); nativeSetRealHands(!hands); showControl(p); }),
+                new HomeUi.Toggle("stats", I18n.t("Rendimiento"), hud != null, () -> { setHud(hud == null); showControl(p); }),
+                new HomeUi.Toggle("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); openMenuTab("settings"); }),
+        };
+        show(p, HomeUi.control(c, status, t, am.getStreamVolume(vs), am.getStreamMaxVolume(vs), v -> am.setStreamVolume(vs, v, 0)));
+    }
+
+    private void closePanel(int id) {
+        Panel p = panels.remove(id);
+        if (p == null) return;
+        release(p);
+        nativeDestroyPanel(id);
     }
 
     private void openMenuTab(String tab) {

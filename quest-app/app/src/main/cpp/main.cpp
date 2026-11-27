@@ -833,6 +833,7 @@ static void javaConnection(bool c, const std::string &name) {
 }
 
 static jmethodID g_jInputLock = nullptr;
+static jmethodID g_jLookUp = nullptr;   // VRmin OS: miraste hacia arriba (centro de control)
 static jmethodID g_jMacs = nullptr, g_jWatch = nullptr, g_jAuth = nullptr, g_jGameState = nullptr, g_jGameMenu = nullptr, g_jPortalDone = nullptr;
 static void javaMacs(const std::string &json) {
     JNIEnv *e = jenv();
@@ -1171,6 +1172,20 @@ Java_org_questvrbridge_client_VrActivity_nativeRecenter(JNIEnv *, jclass) { g_re
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetFrameGen(JNIEnv *, jclass, jint mode) { g_frameGenMode = std::max(0, std::min(2, (int)mode)); g_frameGenSent = false; }
 
+/// VRmin OS: mirar hacia arriba un momento muestra la flechita del centro de control; bajar la vista la saca
+static void lookUpCheck(const float fwd[3], float dt) {
+    static bool up = false;
+    static float held = 0;
+    const bool now = up ? fwd[1] > 0.30f : fwd[1] > 0.50f;   // (~30° para que aparezca; vuelve a bajar cerca de ~17°)
+    held = now != up ? held + dt : 0;
+    if (held < (now ? 0.35f : 0.6f)) return;
+    up = now; held = 0;
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jLookUp) return;
+    e->CallVoidMethod(g_act, g_jLookUp, (jboolean)up);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
+
 /// Miraste el reloj: abrir o cerrar el menú
 static void javaWatch() {
     JNIEnv *e = jenv();
@@ -1451,6 +1466,7 @@ static std::map<int, XrPosef> g_layout;
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
+    if (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x84) return false;   // (el inicio y el centro de control aparecen adonde mirás)
     return (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) || (p->id == WRIST_MENU_ID && g_menuAtDock);
 }
 static void saveLayout(const UiPanel *p) {
@@ -7130,9 +7146,20 @@ static void placePanel(App &app, UiPanel *p) {
         // VRmin OS: el grupo de widgets, un poco más abajo que la vista y más cerca que la pantalla principal; el dock,
         // más abajo y más cerca todavía (inclinado hacia vos); otros paneles, a los costados
         int n = p->id - WIDGET_BASE_ID;
+        if (n >= 0x82 && n <= 0x84) {
+            // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
+            float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};
+            float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+            if (l < 1e-3f) { f[0] = 0; f[1] = 0; f[2] = -1; l = 1; }
+            float d = n == 0x82 ? 1.3f : n == 0x83 ? 1.0f : 0.95f;
+            float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] + f[1] / l * d - (n == 0x82 ? 0.05f : 0.f), app.headPos[2] + f[2] / l * d};
+            p->pose.position = {pos[0], pos[1], pos[2]};
+            p->pose.orientation = facingTilt(pos, app.headPos);
+            p->placed = true;
+            return;
+        }
         float off = 0, dist = 1.45f, y = app.eyeH - 0.40f;
-        if (n == 0x80) { dist = 1.2f; y = app.eyeH - 0.66f; }
-        else if (n > 0) off = (n % 2 ? 1.f : -1.f) * ((n + 1) / 2) * 0.9f;
+        if (n > 0) off = (n % 2 ? 1.f : -1.f) * ((n + 1) / 2) * 0.9f;
         float rx = -app.fwd[2], rz = app.fwd[0];                      // (a la derecha de adelante)
         float pos[3] = {app.anc[0] + app.fwd[0] * dist + rx * off, y, app.anc[2] + app.fwd[2] * dist + rz * off};
         p->pose.position = {pos[0], pos[1], pos[2]};
@@ -9059,6 +9086,13 @@ static void renderFrame(App &app) {
     int nq = 0, ncyl = 0, nf = 0;
     app.headPos[0] = views[0].pose.position.x; app.headPos[1] = views[0].pose.position.y; app.headPos[2] = views[0].pose.position.z;
     { const float f0[3] = {0, 0, -1}; rotate(views[0].pose.orientation, f0, app.headFwd); }
+    {   // VRmin OS: centro de control al mirar hacia arriba (en la sala, no durante un juego)
+        static double lastU = 0;
+        double tu = nowMs();
+        float du = lastU > 0 ? std::min(0.1f, (float)(tu - lastU) / 1000.f) : 0.f;
+        lastU = tu;
+        if (!g_inGameNow) lookUpCheck(app.headFwd, du);
+    }
     // Ventanas fijadas a la vista: te siguen con un poco de demora (sin moverse con cada pequeño giro)
     {
         static double lastF = 0;
@@ -9417,6 +9451,7 @@ void android_main(android_app *a) {
     g_jPointer = env->GetMethodID(ac, "onPointer", "(IIFFF)V");
     g_jMacs = env->GetMethodID(ac, "onMacs", "(Ljava/lang/String;)V");
     g_jWatch = env->GetMethodID(ac, "onWatch", "()V");
+    g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
     g_jPortalDone = env->GetMethodID(ac, "onPortalDone", "()V");
     g_jAuth = env->GetMethodID(ac, "authFor", "(Ljava/lang/String;)Ljava/lang/String;");
     g_jGameState = env->GetMethodID(ac, "onGameState", "(Z)V");

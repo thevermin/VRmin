@@ -38,7 +38,6 @@ final class Widgets {
 
     static final int BASE_ID = 0x2E000000;      // números de panel de VRmin OS (ver placePanel en main.cpp)
     static final int GROUP_ID = BASE_ID;        // el grupo de widgets de la sala
-    static final int DOCK_ID = BASE_ID + 0x80;  // el dock
 
     private static Listener listener;
     private static Data data;

@@ -174,36 +174,6 @@ final class WidgetKit {
         return t;
     }
 
-    /** Botón del dock: un ícono en un cuadrado con un redondeo intermedio (el elegido, en ámbar). */
-    static View dockButton(Context c, String icon, String name, boolean on, View.OnClickListener click) {
-        FrameLayout f = new FrameLayout(c);
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(c, 12));
-        if (on) g.setColor(ACCENT); else { g.setColor(Color.TRANSPARENT); g.setStroke(dp(c, 1.5f), ring()); }
-        f.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), hover(c, g, 12), null));
-        f.setForeground(Icons.of(c, icon, 24, on ? ON_ACCENT : text()));
-        f.setForegroundGravity(Gravity.CENTER);
-        f.setContentDescription(name);
-        f.setClickable(true);
-        f.setFocusable(true);
-        f.setOnClickListener(click);
-        return f;
-    }
-
-    /** Botón de texto del dock (Espacio / Juego). */
-    static TextView dockText(Context c, String name, boolean on, View.OnClickListener click) {
-        TextView b = tv(c, name, 15, on ? ON_ACCENT : text(), MEDIUM);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(c, 16), 0, dp(c, 16), 0);
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(c, 9));
-        g.setColor(on ? ACCENT : Color.TRANSPARENT);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), hover(c, g, 9), null));
-        b.setClickable(true);
-        b.setOnClickListener(click);
-        return b;
-    }
-
     /** El brillo sutil al apuntar con el láser o la mano (como en visionOS). */
     static android.graphics.drawable.Drawable hover(Context c, GradientDrawable base, float radiusDp) {
         android.graphics.drawable.StateListDrawable s = new android.graphics.drawable.StateListDrawable();
