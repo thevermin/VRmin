@@ -1,0 +1,99 @@
+diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
+index c0e670d..1d4d8b9 100644
+--- a/src/d3d11/d3d11_resource.hpp
++++ b/src/d3d11/d3d11_resource.hpp
+@@ -16,6 +16,7 @@
+ #include "../d3d10/d3d10_buffer.hpp"
+ #include "../d3d10/d3d10_texture.hpp"
+ #include "../d3d10/d3d10_view.hpp"
++#include <atomic>
+ #include <memory>
+ #include <type_traits>
+ #include <random>
+@@ -30,6 +31,73 @@ DEFINE_COM_INTERFACE("9a6f6549-d4b1-45ea-8794-8503d190d3d1",
+ 
+ namespace dxmt {
+ 
++/* IDXGIKeyedMutex for resources created SHARED_KEYEDMUTEX or SHARED_NTHANDLE
++ * (Chromium's GPU process asks for it on the images it shares, and crashes
++ * without it). The acquire and release don't wait: within one Metal device the
++ * GPU work of the processes sharing the resource isn't reordered by the key.
++ * DXMT's own keyed mutex isn't used yet: the other side of a shared texture
++ * doesn't always take part in it (SteamVR's Vulkan games through Wine), and
++ * then SteamVR's compositor waited for a key nobody released ("AcquireSync
++ * FAILED with WAIT_TIMEOUT") and skipped the texture: its panels flickered.
++ * Resources created only SHARED (SteamVR's compositor and drivers) still have
++ * none.
++ */
++class MTLDXGIKeyedMutexNoWait final : public IDXGIKeyedMutex {
++  std::atomic<ULONG> refs_{1};
++  ID3D11Resource *resource_;
++
++public:
++  MTLDXGIKeyedMutexNoWait(ID3D11Resource *resource) : resource_(resource) { resource_->AddRef(); }
++  ~MTLDXGIKeyedMutexNoWait() { resource_->Release(); }
++
++  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppvObject) override {
++    if (!ppvObject)
++      return E_POINTER;
++    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDXGIObject) || riid == __uuidof(IDXGIDeviceSubObject) ||
++        riid == __uuidof(IDXGIKeyedMutex)) {
++      AddRef();
++      *ppvObject = this;
++      return S_OK;
++    }
++    return resource_->QueryInterface(riid, ppvObject);
++  }
++  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
++  ULONG STDMETHODCALLTYPE Release() override {
++    ULONG r = --refs_;
++    if (!r)
++      delete this;
++    return r;
++  }
++  HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID Name, UINT DataSize, const void *pData) override {
++    return resource_->SetPrivateData(Name, DataSize, pData);
++  }
++  HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID Name, const IUnknown *pUnknown) override {
++    return resource_->SetPrivateDataInterface(Name, pUnknown);
++  }
++  HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID Name, UINT *pDataSize, void *pData) override {
++    return resource_->GetPrivateData(Name, pDataSize, pData);
++  }
++  HRESULT STDMETHODCALLTYPE GetParent(REFIID riid, void **ppParent) override {
++    IDXGIResource *r = nullptr;
++    if (FAILED(resource_->QueryInterface(__uuidof(IDXGIResource), (void **)&r)))
++      return E_NOINTERFACE;
++    HRESULT hr = r->GetParent(riid, ppParent);
++    r->Release();
++    return hr;
++  }
++  HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void **ppDevice) override {
++    ID3D11Device *d = nullptr;
++    resource_->GetDevice(&d);
++    if (!d)
++      return E_FAIL;
++    HRESULT hr = d->QueryInterface(riid, ppDevice);
++    d->Release();
++    return hr;
++  }
++  HRESULT STDMETHODCALLTYPE AcquireSync(UINT64 Key, DWORD dwMilliseconds) override { return S_OK; }
++  HRESULT STDMETHODCALLTYPE ReleaseSync(UINT64 Key) override { return S_OK; }
++};
++
+ template <typename RESOURCE_DESC>
+ void UpgradeResourceDescription(const RESOURCE_DESC *pSrc, RESOURCE_DESC &dst) {
+   dst = *pSrc;
+@@ -308,9 +376,10 @@ public:
+     }
+ 
+     if (riid == __uuidof(IDXGIKeyedMutex)) {
+-      if (!(this->desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
++      if (!(this->desc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE)))
+         return E_NOINTERFACE;
+-      *ppvObject = ref(&keyed_mutex);
++      *ppvObject = static_cast<IDXGIKeyedMutex *>(new MTLDXGIKeyedMutexNoWait(ref_and_cast<D3D11ResourceCommon>(this)));
++      static_cast<D3D11ResourceCommon *>(this)->Release();   // (the mutex object holds its own reference)
+       return S_OK;
+     }
+ 
