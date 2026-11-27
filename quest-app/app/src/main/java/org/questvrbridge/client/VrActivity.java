@@ -72,7 +72,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetMenuAtDock(boolean on);
     static native void nativeSetClosable(int id, boolean on);
     static native void nativeSetCorner(int id, float px);
-    static native void nativeSetDepth(int id, int w, int h, byte[] px);
+    static native void nativeSetSpatial(int id, java.nio.ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float x0, float y0, float x1, float y1);
     static native void nativeSetLayoutFile(String path);
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
@@ -150,6 +150,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         View lifted;                  // lo que el láser tiene encima; null: nada que se pueda tocar
         int w, h;
         int cropW, cropH;             // VRmin OS: tamaño libre (lo que se ve, en píxeles, en el medio del panel)
+        int shapeW, shapeH;           // (el tamaño de antes de que un video en pantalla completa le diera su forma)
         View cropView;                // (lo que se acomoda a ese tamaño)
     }
 
@@ -1343,6 +1344,27 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
     }
 
+    /** Un video en pantalla completa: la ventana toma su forma, con la misma altura (si no entra, más baja); 0 = vuelve a la de antes */
+    private void videoShape(int id, float aspect) {
+        Panel p = panels.get(id);
+        if (p == null || p.cropView == null) return;
+        int cw, ch;
+        if (aspect > 0) {
+            if (p.shapeW == 0) { p.shapeW = p.cropW; p.shapeH = p.cropH; }
+            ch = p.cropH; cw = Math.round(ch * aspect);
+            if (cw > p.w) { cw = p.w; ch = Math.round(cw / aspect); }
+            if (ch > p.h) { ch = p.h; cw = Math.round(ch * aspect); }
+        } else {
+            if (p.shapeW == 0) return;
+            cw = p.shapeW; ch = p.shapeH; p.shapeW = p.shapeH = 0;
+        }
+        cw &= ~1; ch &= ~1;
+        p.cropW = cw; p.cropH = ch;
+        p.cropView.setLayoutParams(new FrameLayout.LayoutParams(cw, ch, android.view.Gravity.CENTER));
+        nativeSetFreeform(id, cw, ch);
+        OsLog.i("Video en pantalla completa: la ventana toma su forma (" + cw + " × " + ch + ")");
+    }
+
     /// Abre una app; si ya estaba abierta, la trae delante tuyo (como en visionOS)
     private void bringApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); OsLog.i("App traída al frente: " + Integer.toHexString(id)); return; }
@@ -1369,7 +1391,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetCorner(id, 36 * DENSITY);   // (el redondeo de su vidrio: las esquinas para el tamaño lo siguen)
         appKey = "";
         if (id == BROWSER_ID) {
-            browser = new BrowserApp(p.pres.getContext(), this::localKeyboard, prefs().getString("browserUrl", ""));
+            browser = new BrowserApp(p.pres.getContext(), new BrowserApp.Host() {
+                @Override public void keyboard(KeyboardUi.Target t) { localKeyboard(t); }
+                @Override public void videoShape(float a) { videoShape(BROWSER_ID, a); }
+            }, prefs().getString("browserUrl", ""));
             browser.onMedia(this::mediaChanged);
             showCropped(p, browser.view());
             return;
@@ -1378,11 +1403,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (id == PHOTOS_ID) {
             photos = new PhotosApp(p.pres.getContext(), new PhotosApp.Host() {
                 @Override public void askQuestPhotos(java.util.function.Consumer<Boolean> ok) { askPhotos(ok); }
-                @Override public void depth3D(byte[] gray, int w, int h, float[] r) {
-                    if (gray == null) { nativeSetPanel3D(PHOTOS_ID, 0, 0); nativeSetDepth(PHOTOS_ID, 0, 0, null); return; }
-                    nativeSetDepth(PHOTOS_ID, w, h, gray);
-                    nativePanelRect(PHOTOS_ID, r[0], r[1], r[2], r[3]);
-                    nativeSetPanel3D(PHOTOS_ID, 1, prefs().getInt("3dStrength", 30) / 100f * MAX_3D);
+                @Override public void spatial(java.nio.ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float[] r) {
+                    if (rgba == null) { nativeSetSpatial(PHOTOS_ID, null, 0, 0, null, 0, 0, 0, 0, 0, 0); return; }
+                    nativeSetSpatial(PHOTOS_ID, rgba, w, h, depth, dw, dh, r[0], r[1], r[2], r[3]);
                 }
             });
             show(p, photos.view());

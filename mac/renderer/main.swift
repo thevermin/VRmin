@@ -334,7 +334,13 @@ final class MacPhotos {
     func handle(_ m: InMsg) {
         q.async { [self] in
             switch m.op ?? "" {
-            case "list": list(offset: m.offset ?? 0, count: min(m.count ?? 120, 300))
+            case "list": list(offset: m.offset ?? 0, count: min(m.count ?? 120, 600), favs: m.mode == "fav")
+            case "fav":   // marcar o desmarcar como favorita (el corazón)
+                if let id = m.pid, let a = asset(id) {
+                    PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest(for: a).isFavorite = m.on ?? !a.isFavorite }) { ok, _ in
+                        self.reply(["op": "fav", "pid": id, "on": ok ? (m.on ?? !a.isFavorite) : a.isFavorite])
+                    }
+                }
             case "thumbs": for id in m.ids ?? [] { image(id, side: 360, kind: 1) }
             case "full": if let id = m.pid { image(id, side: 2560, kind: 2) }
             case "depth":
@@ -354,19 +360,20 @@ final class MacPhotos {
         if let d = try? JSONSerialization.data(withJSONObject: o), let js = String(data: d, encoding: .utf8) { sendText(js) }
     }
 
-    private func list(offset: Int, count: Int) {
+    private func list(offset: Int, count: Int, favs: Bool) {
         let go = { [self] in
             q.async { [self] in
                 let opts = PHFetchOptions()
                 opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                if favs { opts.predicate = NSPredicate(format: "favorite == YES") }
                 let r = PHAsset.fetchAssets(with: .image, options: opts)
                 var items: [[String: Any]] = []
                 let end = min(r.count, offset + count)
                 if offset < end { for i in offset..<end {
                     let a = r.object(at: i)
-                    items.append(["id": a.localIdentifier, "w": a.pixelWidth, "h": a.pixelHeight, "t": (a.creationDate ?? Date()).timeIntervalSince1970])
+                    items.append(["id": a.localIdentifier, "w": a.pixelWidth, "h": a.pixelHeight, "t": (a.creationDate ?? Date()).timeIntervalSince1970, "fav": a.isFavorite])
                 } }
-                reply(["op": "list", "offset": offset, "total": r.count, "items": items])
+                reply(["op": "list", "offset": offset, "total": r.count, "items": items, "fav": favs])
                 print("[fotos] lista: \(items.count) de \(r.count)")
             }
         }

@@ -895,9 +895,17 @@ final class I18nEn {
         m.put("Conectá la Mac para ver sus fotos.", "Connect your Mac to see its photos.");
         m.put("No hay fotos en el Quest (o falta el permiso).", "No photos on the Quest (or permission is missing).");
         m.put("Atrás", "Back");
-        m.put("Preparando el 3D…", "Preparing 3D…");
-        m.put("Conectá la Mac para el 3D.", "Connect your Mac for 3D.");
         m.put("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin OS Host.", "The Mac didn't allow access to its photos: open System Settings › Privacy › Photos and turn on VRmin OS Host.");
         m.put("No hay fotos en la app Fotos de la Mac.", "There are no photos in the Mac's Photos app.");
+        m.put("Todas", "All");
+        m.put("Favoritas", "Favorites");
+        m.put("Capturas", "Screenshots");
+        m.put("Buscando las fotos del Quest…", "Looking for the Quest's photos…");
+        m.put("No hay capturas en el Quest.", "No screenshots on the Quest.");
+        m.put("Todavía no marcaste ninguna favorita.", "You haven't marked any favorites yet.");
+        m.put("Favorita", "Favorite");
+        m.put("Espacial", "Spatial");
+        m.put("Preparando la foto espacial…", "Preparing the spatial photo…");
+        m.put("Conectá la Mac para ver fotos espaciales.", "Connect your Mac to see spatial photos.");
     }
 }

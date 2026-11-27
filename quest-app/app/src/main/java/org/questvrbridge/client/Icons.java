@@ -110,6 +110,18 @@ final class Icons {
                 case "pause":
                     line(c, 9, 6, 9, 18); line(c, 15, 6, 15, 18);
                     break;
+                case "heart":   // favorita: un corazón
+                case "heartFull":
+                    p.moveTo(12, 19.5f);
+                    p.cubicTo(5, 14.5f, 3.5f, 11.5f, 3.5f, 8.8f);
+                    p.cubicTo(3.5f, 6.2f, 5.5f, 4.5f, 7.8f, 4.5f);
+                    p.cubicTo(9.6f, 4.5f, 11.1f, 5.6f, 12, 7.2f);
+                    p.cubicTo(12.9f, 5.6f, 14.4f, 4.5f, 16.2f, 4.5f);
+                    p.cubicTo(18.5f, 4.5f, 20.5f, 6.2f, 20.5f, 8.8f);
+                    p.cubicTo(20.5f, 11.5f, 19, 14.5f, 12, 19.5f);
+                    p.close();
+                    c.drawPath(p, name.equals("heartFull") ? fill : stroke);
+                    break;
                 case "play":   // reproducir: un triángulo lleno
                     p.moveTo(8, 5.5f); p.lineTo(18.5f, 12); p.lineTo(8, 18.5f); p.close(); c.drawPath(p, fill);
                     break;

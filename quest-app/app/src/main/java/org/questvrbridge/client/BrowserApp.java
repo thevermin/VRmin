@@ -20,12 +20,17 @@ import android.widget.LinearLayout;
  * Se escribe con el teclado del visor: en la dirección, o en el campo de la página que tocaste.
  */
 final class BrowserApp {
-    interface Host { void keyboard(KeyboardUi.Target target); }
+    interface Host {
+        void keyboard(KeyboardUi.Target target);
+        /** Un video pasó a pantalla completa: la ventana toma su forma (ancho / alto); 0 = vuelve a como estaba */
+        void videoShape(float aspect);
+    }
 
     private static final String HOME = "file:///android_asset/start.html";   // (los accesos directos y la hora)
     private final WebView web;
     private final EditText address;
     private final View root;
+    private final Host host;
     private final FrameLayout outer;          // (la ventana, y encima el video en pantalla completa)
     private View full; private WebChromeClient.CustomViewCallback fullCb;
 
@@ -37,6 +42,7 @@ final class BrowserApp {
     }
 
     BrowserApp(Context c, Host host, String startUrl) {
+        this.host = host;
         outer = new FrameLayout(c);
         web = new WebView(c);
         WebSettings s = web.getSettings();
@@ -78,6 +84,10 @@ final class BrowserApp {
                 });
                 outer.addView(v, new FrameLayout.LayoutParams(-1, -1));
                 root.setVisibility(View.INVISIBLE);
+                web.evaluateJavascript("(function(){var f=document.fullscreenElement,v=f&&f.tagName==='VIDEO'?f:(f&&f.querySelector('video'))||document.querySelector('video');"
+                        + "return v&&v.videoWidth?v.videoWidth/v.videoHeight:0;})()", r -> {
+                    try { float a = Float.parseFloat(r); if (a > 0.2f && a < 5f && full != null) host.videoShape(a); } catch (Exception ignored) { }
+                });
             }
             @Override public void onHideCustomView() { leaveFull(); }
         });
@@ -220,6 +230,7 @@ final class BrowserApp {
         full = null;
         root.setVisibility(View.VISIBLE);
         WebChromeClient.CustomViewCallback cb = fullCb; fullCb = null;
+        host.videoShape(0);
         if (cb != null) cb.onCustomViewHidden();
     }
     String url() { return web.getUrl(); }

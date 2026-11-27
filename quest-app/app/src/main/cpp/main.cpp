@@ -1363,7 +1363,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLeds(JNIEnv *, jclass, jboolean on) { g_leds = on; }
 static std::mutex g_depthLock;
 /// Profundidad que manda la Mac: la clave 0 es el escritorio (TV); las demás, el número de cada ventana
-struct DepthBuf { std::vector<uint8_t> px; int w = 0, h = 0; double at = 0; bool still = false; };   // (still: de una foto, no vence)
+struct DepthBuf { std::vector<uint8_t> px; int w = 0, h = 0; double at = 0; };
 static std::map<uint32_t, DepthBuf> g_depth;
 static float g_deskRect[4] = {0, 0, 1, 1};
 static std::atomic<bool> g_deskVisible{false};
@@ -1447,17 +1447,6 @@ static void receiveDepth(const uint8_t *p, size_t n) {
 }
 
 static std::vector<UiPanel *> g_ui;
-
-/// VRmin OS: la profundidad de una foto quieta (la app Fotos), para el 3D de su ventana (blanco = cerca; null = se borra)
-extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetDepth(JNIEnv *env, jclass, jint id, jint w, jint h, jbyteArray px) {
-    std::lock_guard<std::mutex> lk(g_depthLock);
-    if (!px || w <= 0 || h <= 0 || env->GetArrayLength(px) < w * h) { g_depth.erase((uint32_t)id); return; }
-    DepthBuf &d = g_depth[(uint32_t)id];
-    d.px.resize((size_t)w * h);
-    env->GetByteArrayRegion(px, 0, w * h, (jbyte *)d.px.data());
-    d.w = w; d.h = h; d.at = nowMs(); d.still = true;
-}
 
 /// 3D de una ventana: prendido o apagado, e intensidad
 extern "C" JNIEXPORT void JNICALL
@@ -8030,47 +8019,44 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         mYaw += g_mouseDX * mRad; mPitch -= g_mouseDY * mRad;
         mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
         mYaw = remainderf(mYaw, 6.2831853f);
-        // el puntero nunca se pierde: queda sobre las ventanas o apenas afuera de ellas (la más cercana adonde apunta).
-        // Se mide sobre la ventana misma (su plano o su curva), no con ángulos: así las inclinadas o curvas no lo frenan antes del borde
+        // el puntero nunca se pierde: se mueve libre por la zona que ocupan todas las ventanas juntas (con un poquito
+        // de margen), así cruza los huecos entre ventanas aunque estén a distintas distancias. Los bordes se miden con
+        // puntos reales de cada ventana (sus esquinas y los medios de sus lados, o su curva), no con aproximaciones.
         {
-            const float cpch = cosf(mPitch), d[3] = {sinf(mYaw) * cpch, sinf(mPitch), -cosf(mYaw) * cpch};
-            float bestE = 1e9f, bQ[3] = {0, 0, 0};
+            float y0 = 1e9f, y1 = -1e9f, p0 = 1e9f, p1 = -1e9f;
+            float bestE = 1e9f, nearL = mDist;
             for (UiPanel *p : g_ui) {
                 if (p->dead || p->closeAt > 0 || !p->ready || !p->placed || !panelShown(p) || p->hud || hiddenByLoading(p)) continue;
                 if (g_inGameNow && !panelInGame(p)) continue;
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 const float P[3] = {p->pose.position.x, p->pose.position.y, p->pose.position.z};
-                float op[3] = {hpos[0] - P[0], hpos[1] - P[1], hpos[2] - P[2]};
+                float op[3] = {P[0] - hpos[0], P[1] - hpos[1], P[2] - hpos[2]};
                 float l = sqrtf(dot3(op, op));
                 if (l < 0.2f) continue;
                 const bool cur = p->curved && p->radius > 0.3f;
-                const float R = p->radius;
-                float lx, ly;
-                if (cur) {
-                    float cc[3] = {P[0] + n[0] * R, P[1] + n[1] * R, P[2] + n[2] * R};
-                    float oc[3] = {hpos[0] - cc[0], hpos[1] - cc[1], hpos[2] - cc[2]};
-                    float ox = dot3(oc, ax), oy = dot3(oc, ay), oz = dot3(oc, n), dx = dot3(d, ax), dy = dot3(d, ay), dz = dot3(d, n);
-                    float A = dx * dx + dz * dz, B = 2 * (ox * dx + oz * dz), C = ox * ox + oz * oz - R * R, disc = B * B - 4 * A * C;
-                    if (A < 1e-6f || disc < 0) { lx = atan2f(dx, -dz) * R; ly = dy * 1e3f; }
-                    else { float t = (-B + sqrtf(disc)) / (2 * A); lx = atan2f(ox + dx * t, -(oz + dz * t)) * R; ly = oy + dy * t; }
-                } else {
-                    float den = dot3(d, n);
-                    if (den > -0.05f) { lx = dot3(d, ax) * 1e3f; ly = dot3(d, ay) * 1e3f; }   // (no apunta hacia ella: hacia su borde más cercano)
-                    else { float t = -dot3(op, n) / den; lx = dot3(op, ax) + dot3(d, ax) * t; ly = dot3(op, ay) + dot3(d, ay) * t; }
-                }
-                const float m = 0.05f, bar = noBarOs(p) ? 0.f : 0.04f * chromeK(p);   // (abajo también la barrita y el puntito)
-                float clx = std::max(-p->wm / 2 - m, std::min(p->wm / 2 + m, lx)), cly = std::max(-p->hm / 2 - m - bar, std::min(p->hm / 2 + m, ly));
-                float e = sqrtf((lx - clx) * (lx - clx) + (ly - cly) * (ly - cly)) / l;
-                if (e < bestE) {
-                    bestE = e;
+                const float R = p->radius, m = 0.05f, bar = noBarOs(p) ? 0.f : 0.04f * chromeK(p);
+                const float hx = p->wm / 2 + m, top = p->hm / 2 + m, bot = -(p->hm / 2 + m + bar);
+                float py0 = 1e9f, py1 = -1e9f, pp0 = 1e9f, pp1 = -1e9f;
+                for (int i = 0; i <= 4; i++) for (int j = 0; j <= 2; j++) {
+                    float lx = -hx + hx * 0.5f * i, ly = bot + (top - bot) * 0.5f * j, q[3];
                     for (int k = 0; k < 3; k++)
-                        bQ[k] = cur ? P[k] + n[k] * R + ax[k] * R * sinf(clx / R) - n[k] * R * cosf(clx / R) + ay[k] * cly
-                                    : P[k] + ax[k] * clx + ay[k] * cly;
+                        q[k] = (cur ? P[k] + n[k] * R + ax[k] * R * sinf(lx / R) - n[k] * R * cosf(lx / R) : P[k] + ax[k] * lx) + ay[k] * ly - hpos[k];
+                    float ql = sqrtf(dot3(q, q));
+                    if (ql < 1e-3f) continue;
+                    float yy = remainderf(atan2f(q[0], -q[2]) - mYaw, 6.2831853f), pp = asinf(std::max(-1.f, std::min(1.f, q[1] / ql)));
+                    py0 = std::min(py0, yy); py1 = std::max(py1, yy); pp0 = std::min(pp0, pp); pp1 = std::max(pp1, pp);
                 }
+                y0 = std::min(y0, py0); y1 = std::max(y1, py1); p0 = std::min(p0, pp0); p1 = std::max(p1, pp1);
+                // la ventana más cercana adonde apunta: a esa distancia se ve el puntero cuando no toca nada
+                float ey = std::max(0.f, std::max(py0, -py1)), ep = std::max(0.f, std::max(pp0 - mPitch, mPitch - pp1));
+                float e = ey * ey + ep * ep;
+                if (e < bestE) { bestE = e; nearL = l; }
             }
-            if (bestE > 1e-5f && bestE < 1e8f) {
-                float q[3] = {bQ[0] - hpos[0], bQ[1] - hpos[1], bQ[2] - hpos[2]}, l = sqrtf(dot3(q, q));
-                if (l > 0.1f) { mYaw = atan2f(q[0], -q[2]); mPitch = asinf(std::max(-1.f, std::min(1.f, q[1] / l))); mDist = l; }
+            if (y0 < y1 && p0 < p1) {
+                mYaw += std::max(y0, std::min(y1, 0.f));
+                mPitch = std::max(p0, std::min(p1, mPitch));
+                mYaw = remainderf(mYaw, 6.2831853f);
+                mDist += (nearL - mDist) * 0.25f;   // (suave: no salta de una distancia a otra)
             }
         }
         g_mouseDX = g_mouseDY = 0;
@@ -8525,7 +8511,7 @@ static bool update3D(App &app, UiPanel *p) {
         else for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
         auto it = g_depth.find(key);
         bool needDepth = mode == 1;   // SBS y arriba/abajo no necesitan la IA
-        if (needDepth && (it == g_depth.end() || nowMs() - it->second.at > 2000) && !(it != g_depth.end() && it->second.still)) return false;   // la Mac dejó de mandar profundidad
+        if (needDepth && (it == g_depth.end() || nowMs() - it->second.at > 2000)) return false;   // la Mac dejó de mandar profundidad
         if (needDepth && it->second.at != p->depthSeenAt && it->second.w > 0) {
             DepthBuf &d = it->second;
             if (!p->depthTex) {
@@ -9145,6 +9131,156 @@ static float crossAmount(App &app) {
 }
 
 /// La sala que se va, encima de la nueva fuera del borde: se dibuja aparte (en una textura) y se mezcla con la máscara
+// ---------------------------------------------------------------- VRmin OS: foto espacial
+// Como las fotos espaciales de visionOS y las fotos 3D de Meta: la foto es una malla con la profundidad que calculó la
+// Mac, detrás del marco de su ventana (como mirar por una ventana): al mover la cabeza se ve el relieve de verdad.
+static std::mutex g_spLock;
+static jobject g_spBuf = nullptr;              // (la imagen RGBA, en memoria de Java hasta que se sube)
+static void *g_spPix = nullptr;
+static int g_spW = 0, g_spH = 0, g_spDW = 0, g_spDH = 0, g_spId = 0;
+static std::vector<uint8_t> g_spDepth;
+static float g_spRect[4] = {0, 0, 1, 1};
+static bool g_spOn = false, g_spNew = false;
+static GLuint g_spProg = 0, g_spVao = 0, g_spCol = 0, g_spDep = 0;
+static GLint g_spVP = -1, g_spC = -1, g_spAX = -1, g_spAY = -1, g_spN = -1, g_spS = -1, g_spD = -1;
+static int g_spCount = 0;
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetSpatial(JNIEnv *env, jclass, jint id, jobject buf, jint w, jint h,
+                                                          jbyteArray depth, jint dw, jint dh, jfloat x0, jfloat y0, jfloat x1, jfloat y1) {
+    std::lock_guard<std::mutex> lk(g_spLock);
+    if (g_spBuf) { env->DeleteGlobalRef(g_spBuf); g_spBuf = nullptr; g_spPix = nullptr; }
+    void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
+    if (!px || !depth || w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || env->GetArrayLength(depth) < dw * dh) { g_spOn = false; return; }
+    g_spBuf = env->NewGlobalRef(buf); g_spPix = px; g_spW = w; g_spH = h;
+    g_spDepth.resize((size_t)dw * dh);
+    env->GetByteArrayRegion(depth, 0, dw * dh, (jbyte *)g_spDepth.data());
+    g_spDW = dw; g_spDH = dh; g_spId = id;
+    g_spRect[0] = x0; g_spRect[1] = y0; g_spRect[2] = x1; g_spRect[3] = y1;
+    g_spOn = true; g_spNew = true;
+}
+
+static void drawSpatial(App &app, const XrView &view) {
+    if (!g_spOn) return;
+    {
+        std::lock_guard<std::mutex> lk(g_spLock);
+        if (g_spNew && g_spPix) {   // (una foto nueva: se sube una vez y se suelta la memoria de Java)
+            if (!g_spCol) glGenTextures(1, &g_spCol);
+            glBindTexture(GL_TEXTURE_2D, g_spCol);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_spW, g_spH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_spPix);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (!g_spDep) glGenTextures(1, &g_spDep);
+            glBindTexture(GL_TEXTURE_2D, g_spDep);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_spDW, g_spDH, 0, GL_RED, GL_UNSIGNED_BYTE, g_spDepth.data());
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            g_spNew = false; g_spPix = nullptr;
+            JNIEnv *e = jenv();
+            if (e && g_spBuf) { e->DeleteGlobalRef(g_spBuf); g_spBuf = nullptr; }
+        }
+    }
+    if (!g_spCol || !g_spDep) return;
+    // dónde está la ventana de la foto (si se ve)
+    float C[3], AX[3], AY[3], N[3], S[2];
+    {
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        UiPanel *p = nullptr;
+        for (UiPanel *q : g_ui) if (q->id == g_spId && !q->dead && q->closeAt == 0 && q->ready && q->placed && panelShown(q) && !hiddenByLoading(q)) p = q;
+        if (!p) return;
+        axesOf(p, AX, AY, N);
+        const float *r = g_spRect;
+        float cx = ((r[0] + r[2]) / 2 - 0.5f) * p->wm, cy = (0.5f - (r[1] + r[3]) / 2) * p->hm;
+        for (int k = 0; k < 3; k++) C[k] = (&p->pose.position.x)[k] + AX[k] * cx + AY[k] * cy;
+        S[0] = (r[2] - r[0]) * p->wm / 2; S[1] = (r[3] - r[1]) * p->hm / 2;
+    }
+    if (!g_spProg) {
+        const char *vs = R"(#version 300 es
+uniform mat4 VP;
+uniform vec3 C, AX, AY, N;
+uniform vec2 S;
+uniform float D;
+uniform sampler2D dep;
+layout(location = 0) in vec2 g;
+out vec2 uv;
+void main() {
+    uv = g;
+    float d = textureLod(dep, g, 0.0).r;                       // 1 = cerca
+    vec3 p = C + AX * (g.x * 2.0 - 1.0) * S.x + AY * (1.0 - g.y * 2.0) * S.y + N * (d - 0.85) * D;
+    gl_Position = VP * vec4(p, 1.0);
+})";
+        const char *fs = R"(#version 300 es
+precision mediump float;
+uniform sampler2D col;
+in vec2 uv;
+out vec4 o;
+void main() {
+    vec4 c = texture(col, uv);
+    // el borde se esfuma apenas, como en visionOS
+    float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    float a = smoothstep(0.0, 0.025, e);
+    o = vec4(c.rgb * a, a);
+})";
+        g_spProg = glCreateProgram();
+        GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, fs);
+        glAttachShader(g_spProg, v); glAttachShader(g_spProg, f);
+        glLinkProgram(g_spProg);
+        glDeleteShader(v); glDeleteShader(f);
+        g_spVP = glGetUniformLocation(g_spProg, "VP"); g_spC = glGetUniformLocation(g_spProg, "C");
+        g_spAX = glGetUniformLocation(g_spProg, "AX"); g_spAY = glGetUniformLocation(g_spProg, "AY");
+        g_spN = glGetUniformLocation(g_spProg, "N"); g_spS = glGetUniformLocation(g_spProg, "S"); g_spD = glGetUniformLocation(g_spProg, "D");
+        glUseProgram(g_spProg);
+        glUniform1i(glGetUniformLocation(g_spProg, "col"), 0);
+        glUniform1i(glGetUniformLocation(g_spProg, "dep"), 1);
+        // una grilla de 160 × 120 cuadraditos
+        const int GX = 160, GY = 120;
+        std::vector<float> vtx; vtx.reserve((GX + 1) * (GY + 1) * 2);
+        for (int y = 0; y <= GY; y++) for (int x = 0; x <= GX; x++) { vtx.push_back((float)x / GX); vtx.push_back((float)y / GY); }
+        std::vector<uint32_t> idx; idx.reserve(GX * GY * 6);
+        for (int y = 0; y < GY; y++) for (int x = 0; x < GX; x++) {
+            uint32_t a = y * (GX + 1) + x, b = a + 1, c = a + GX + 1, d = c + 1;
+            idx.insert(idx.end(), {a, c, b, b, c, d});
+        }
+        g_spCount = (int)idx.size();
+        GLuint vb, ib;
+        glGenVertexArrays(1, &g_spVao); glBindVertexArray(g_spVao);
+        glGenBuffers(1, &vb); glBindBuffer(GL_ARRAY_BUFFER, vb);
+        glBufferData(GL_ARRAY_BUFFER, vtx.size() * sizeof(float), vtx.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * sizeof(uint32_t), idx.data(), GL_STATIC_DRAW);
+        glBindVertexArray(0);
+    }
+    float P[16], V[16], VP[16];
+    projMatrix(view.fov, P); viewMatrix(view.pose, V); mul4(P, V, VP);
+    GLint depthType = GL_NONE;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &depthType);
+    if (depthType != GL_NONE) { glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); }
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(g_spProg);
+    glUniformMatrix4fv(g_spVP, 1, GL_FALSE, VP);
+    glUniform3fv(g_spC, 1, C); glUniform3fv(g_spAX, 1, AX); glUniform3fv(g_spAY, 1, AY); glUniform3fv(g_spN, 1, N);
+    glUniform2f(g_spS, S[0], S[1]);
+    glUniform1f(g_spD, 0.45f * 2 * S[0]);   // (cuánto relieve: casi la mitad del ancho de la foto, hacia adentro)
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_spDep);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_spCol);
+    glBindVertexArray(g_spVao);
+    glDrawElements(GL_TRIANGLES, g_spCount, GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
+}
+
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv);
 static void crossFrom(App &app, int e, const XrView &view, const TvInfo *tv, GLuint dstFbo, int w, int h, float k) {
     if (!app.blitProg) {
@@ -9823,6 +9959,7 @@ static void renderFrame(App &app) {
             if (reveal < 1.f && app.hasPassthrough) glClearColor(0, 0, 0, 0); else glClearColor(k, k, k * 1.6f, 1);
             glClear(GL_COLOR_BUFFER_BIT);
         }
+        if (!g_inGameNow) drawSpatial(app, views[e]);   // VRmin OS: la foto espacial, detrás del marco de su ventana
         // Al entrar o salir de un juego, la imagen nueva se abre desde el centro (0,6 s)
         if (app.gameTransAt > 0 && nowMs() - app.gameTransAt < 600) {
             float x = (float)((nowMs() - app.gameTransAt) / 600.0);
