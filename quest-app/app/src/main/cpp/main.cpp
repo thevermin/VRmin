@@ -1273,6 +1273,7 @@ struct UiPanel {
     double openAt = 0, closeAt = 0;         // animaciones: cuándo apareció (y cuándo se empezó a cerrar)
     float barK = 0, grabK = 0;              // barrita: 0 quieta · 0,5 apuntada · 1 agarrada; ventana «levantada» al moverla
     bool closable = false;                  // VRmin OS: un puntito al lado de la barrita la cierra (como en visionOS)
+    bool fromLayout = false;                // VRmin OS: volvió a donde lo habías dejado (no se corre)
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     int group = 0;                          // VRmin OS: ventanas pegadas como imán (mismo número = mismo grupo)
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
@@ -4705,7 +4706,7 @@ static void drawQuad(App &app, const float v[20]) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; };
+struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; };
 
 // ---------------------------------------------------------------------------
 // Manos: cada control se ve como un objeto (control remoto, celular, banana o lápiz), armado con cajitas.
@@ -6119,7 +6120,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
         }
         glUniform1f(app.uRound, 2);
-        glUniform4f(app.uCol, 1, 1, 1, b.a);
+        glUniform4f(app.uCol, b.col, b.col, b.col, b.a);
         drawQuad(app, q);
     }
     for (int i = 0; i < nr; i++) {
@@ -7175,7 +7176,8 @@ static void placePanel(App &app, UiPanel *p) {
         XrPosef saved;
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
         const bool osApp = p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F;
-        if (!osApp && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; return; }
+        p->fromLayout = false;
+        if (!osApp && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; p->fromLayout = true; return; }
     }
     if (p->id == 0x2FFFFFB0) {
         // Cartel de cómo dibujar el portal: delante tuyo, un poco arriba de la vista
@@ -7314,6 +7316,19 @@ static void placePanel(App &app, UiPanel *p) {
         float W = g_env == 2 ? 11.7f : 2.2f;
         p->hm = p->hm / p->wm * W; p->wm = W;
     }
+    if (floating && !(p->inGame && g_inGameNow)) {
+        // VRmin OS: la pantalla de la Mac y las ventanas de la Mac aparecen delante de donde mirás, como las apps
+        if (p->tv && p->openAt == 0) { p->hm = p->hm / p->wm * 1.6f; p->wm = 1.6f; }   // (si ya la agrandaste, se queda así)
+        float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
+        float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+        if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
+        float d = p->tv ? 1.8f : 1.6f;
+        float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
+        p->pose.position = {pos[0], pos[1], pos[2]};
+        p->pose.orientation = facingTilt(pos, app.headPos);
+        p->placed = true;
+        return;
+    }
     float ang = 0, dist = floating ? 2.6f : 2.85f, y = floating ? app.eyeH : 0.59f + p->hm / 2;
     if (p->tv && g_env == 2) { dist = 8.6f; y = 3.3f; }
     if (!floating) y += app.worldY;
@@ -7326,6 +7341,52 @@ static void placePanel(App &app, UiPanel *p) {
     p->pose.position = {pos[0], pos[1], pos[2]};
     p->pose.orientation = facing(pos, tgt);
     p->placed = true;
+}
+
+// ---------------------------------------------------------------- VRmin OS: las ventanas no se tapan
+/// Lo que cuenta como ventana para acomodar: apps, la pantalla de la Mac, las ventanas de la Mac y el grupo de widgets
+static bool windowLike(const UiPanel *p) {
+    if (p->parent || p->hud || p->dead || p->closeAt > 0) return false;
+    if (p->tv) return true;
+    if (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) { int n = p->id - WIDGET_BASE_ID; return n == 0 || (n >= 0x90 && n <= 0x9F); }
+    return p->closable && p->id != KEYBOARD_ID && p->id != LOADING_ID && p->id != WRIST_MENU_ID && p->id != GAME_MENU_ID;
+}
+/// Una ventana nueva que caería encima de otra se corre (girando a tu alrededor, a la misma distancia) al lugar libre
+/// más cercano a donde mirás: primero a la derecha, después a la izquierda, y así.
+static void avoidOverlap(App &app, UiPanel *p) {
+    float hx = app.headPos[0], hz = app.headPos[2];
+    float dx = p->pose.position.x - hx, dz = p->pose.position.z - hz, dist = sqrtf(dx * dx + dz * dz);
+    if (dist < 0.3f) return;
+    const float yaw0 = atan2f(dx, dz), half = atan2f(p->wm / 2, dist), gap = 0.035f;
+    struct Occ { float yaw, half; };
+    std::vector<Occ> occ;
+    for (UiPanel *q : g_ui) {
+        if (q == p || !q->placed || !windowLike(q) || !panelShown(q)) continue;
+        if (fabsf(q->pose.position.y - p->pose.position.y) >= (q->hm + p->hm) / 2) continue;   // (una arriba de la otra: no se tapan)
+        float qx = q->pose.position.x - hx, qz = q->pose.position.z - hz, qd = sqrtf(qx * qx + qz * qz);
+        if (qd < 0.3f) continue;
+        occ.push_back({atan2f(qx, qz), atan2f(q->wm / 2, qd)});
+    }
+    auto freeAt = [&](float yaw) {
+        for (const Occ &o : occ) {
+            float d = fabsf(remainderf(yaw - o.yaw, 2 * (float)M_PI));
+            if (d < half + o.half + gap) return false;
+        }
+        return true;
+    };
+    float yaw = yaw0;
+    bool found = freeAt(yaw0);
+    for (int i = 1; i <= 28 && !found; i++) {
+        for (int sd = 1; sd >= -1 && !found; sd -= 2) {
+            float y = yaw0 - sd * i * 0.05f;   // (primero a la derecha)
+            if (freeAt(y)) { yaw = y; found = true; }
+        }
+    }
+    if (!found || yaw == yaw0) return;
+    float pos[3] = {hx + sinf(yaw) * dist, p->pose.position.y, hz + cosf(yaw) * dist};
+    p->pose.position = {pos[0], pos[1], pos[2]};
+    p->pose.orientation = facingTilt(pos, app.headPos);
+    sendLog("VRmin OS: ventana %08x corrida %.0f° para no tapar otra", p->id, (yaw - yaw0) * 180.f / (float)M_PI);
 }
 
 static void destroyPanelGL(App &app, UiPanel *p) {
@@ -7421,7 +7482,10 @@ static void updateUiPanels(App &app) {
                 }
                 p->placed = true;
             }
-        } else if (!p->placed && app.anchor) placePanel(app, p);
+        } else if (!p->placed && app.anchor) {
+            placePanel(app, p);
+            if (p->placed && !p->fromLayout && windowLike(p) && !(p->id == WIDGET_BASE_ID)) avoidOverlap(app, p);
+        }
         if (p->sc == XR_NULL_HANDLE) {
             Swapchain tmp;
             if (!createSwapchain(app, tmp, p->w, p->h, mipLevels(p->w, p->h))) continue;
@@ -7935,6 +7999,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             }
             continue;
         }
+        // VRmin OS: tocaste en el aire (sin ninguna ventana): se cierran el centro de control y las ventanitas, como en visionOS
+        if (pressed && hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !g_groupHot[h] && !r.hidden && noTouchT > 1e8f) javaClose(-1);
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)
         if (hp.down >= 0) {
@@ -8013,6 +8079,15 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             d.hw = d.hh = 0.0085f + 0.004f * p->dotK;   // (un cuadradito con bordes suaves: un puntito)
             d.a = (0.4f + 0.55f * p->dotK) * (b.a > 0 ? std::min(1.f, b.a / 0.32f) : 0.f);
             bars.push_back(d);
+            if (p->dotK > 0.05f) {   // apuntándole, el puntito se agranda y muestra una X (como en visionOS)
+                for (int sd = -1; sd <= 1; sd += 2) {
+                    Bar x = d;
+                    for (int k = 0; k < 3; k++) { x.ax[k] = (d.ax[k] + sd * d.ay[k]) * 0.7071f; x.ay[k] = (d.ay[k] - sd * d.ax[k]) * 0.7071f; }
+                    x.hw = 0.0058f * p->dotK; x.hh = 0.0011f;
+                    x.col = 0.12f; x.a = p->dotK * d.a;
+                    bars.push_back(x);
+                }
+            }
         }
     }
     for (const GroupBar &gb : groupBars()) {   // VRmin OS: la barrita de cada grupo

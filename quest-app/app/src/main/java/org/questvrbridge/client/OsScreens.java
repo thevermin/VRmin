@@ -42,6 +42,7 @@ final class OsScreens {
         void openMac();
         void setRealHands(boolean on);
         void forget();
+        void setDeskQuality(int maxW, int fps);
         void setEnvironment(int env);
         void setOpacity(float a);
         void setUltrawide(double aspect);
@@ -204,7 +205,7 @@ final class OsScreens {
     }
 
     // ---------------------------------------------------------------- Ajustes (lo justo; el resto, en «Más ajustes»)
-    static View settings(Context c, boolean hands, int env, float opacity, Actions a) {
+    static View settings(Context c, boolean hands, int env, float opacity, int deskMaxW, int deskFps, Actions a) {
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(section(c, I18n.t("Lugar")));
@@ -219,6 +220,12 @@ final class OsScreens {
         body.addView(chips(c, new String[]{I18n.t("Mucha"), I18n.t("Normal"), I18n.t("Poca"), I18n.t("Nada")}, oi, k -> a.setOpacity(ops[k])), wrap(c, 0));
         body.addView(section(c, I18n.t("Manos")));
         body.addView(chips(c, new String[]{I18n.t("Tus manos reales"), I18n.t("Manos virtuales")}, hands ? 0 : 1, k -> a.setRealHands(k == 0)), wrap(c, 0));
+        body.addView(section(c, I18n.t("Pantalla de la Mac")));
+        int[] ws = {1280, 1920, 2560};
+        int wi = 2;
+        for (int i = 0; i < ws.length; i++) if (ws[i] == deskMaxW) wi = i;
+        body.addView(chips(c, new String[]{I18n.t("Liviana"), I18n.t("Normal"), I18n.t("Nítida")}, wi, k -> a.setDeskQuality(ws[k], deskFps)), wrap(c, 0));
+        body.addView(chips(c, new String[]{"30 fps", "60 fps"}, deskFps <= 30 ? 0 : 1, k -> a.setDeskQuality(deskMaxW, k == 0 ? 30 : 60)), wrap(c, 8));
         body.addView(section(c, I18n.t("Controles")));
         body.addView(note(c, I18n.t("Botón ≡ izquierdo: el Inicio · mantenerlo: todo delante tuyo · grip izquierdo + joystick: la perilla del lugar")));
         return window(c, I18n.t("Ajustes"), body, true);

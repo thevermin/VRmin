@@ -36,6 +36,82 @@ func tr(_ es: String, _ en: String) -> String { IDIOMA_ES ? es : en }
 setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
 
+/// VRmin OS, como visionOS: mientras ves la pantalla de la Mac en el visor, la pantalla de la MacBook se apaga (brillo en 0)
+/// y vuelve sola al brillo que tenía cuando la cerrás, cuando el visor se desconecta o cuando se cierra VRmin OS Host.
+/// Si se cerró de golpe con la pantalla apagada, al volver a abrirlo la pantalla vuelve como estaba.
+/// (Usa DisplayServices, lo mismo que usan las teclas de brillo; las teclas de brillo también la vuelven a prender.)
+final class BuiltinDim {
+    static let shared = BuiltinDim()
+    private typealias GetFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private var getB: GetFn?, setB: SetFn?
+    private var saved: Float = -1
+    private let lock = NSLock()
+    private let key = "vrminOsDimmedFrom"
+
+    private init() {
+        if let h = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_NOW) {
+            if let g = dlsym(h, "DisplayServicesGetBrightness") { getB = unsafeBitCast(g, to: GetFn.self) }
+            if let st = dlsym(h, "DisplayServicesSetBrightness") { setB = unsafeBitCast(st, to: SetFn.self) }
+        }
+        let left = UserDefaults.standard.float(forKey: key)
+        if left > 0, let id = builtin(), let setB {
+            _ = setB(id, left)
+            UserDefaults.standard.removeObject(forKey: key)
+            print("[pantalla] La pantalla de la MacBook había quedado apagada: vuelve al brillo de antes")
+        }
+    }
+
+    private func builtin() -> CGDirectDisplayID? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        return ids.prefix(Int(n)).first { CGDisplayIsBuiltin($0) != 0 }
+    }
+
+    /// Apagada mientras se ve en el visor. Al dejar de verla, vuelve un momento después (así, cuando la captura arranca de
+    /// nuevo, por ejemplo al cambiar al ultrawide, la pantalla no parpadea).
+    private var want = false
+    func dim(_ on: Bool) {
+        lock.lock(); want = on; lock.unlock()
+        if on { apply(true); return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { [self] in
+            lock.lock(); let w = want; lock.unlock()
+            if !w { apply(false) }
+        }
+    }
+    func restoreNow() { lock.lock(); want = false; lock.unlock(); apply(false) }
+
+    private func apply(_ on: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard let id = builtin(), let getB, let setB else { return }
+        if on {
+            guard saved < 0 else { return }
+            var b: Float = 0
+            guard getB(id, &b) == 0, b > 0 else { return }
+            saved = b
+            UserDefaults.standard.set(b, forKey: key)
+            _ = setB(id, 0)
+            print("[pantalla] Pantalla de la MacBook apagada mientras la ves en el visor")
+        } else {
+            guard saved >= 0 else { return }
+            _ = setB(id, saved)
+            saved = -1
+            UserDefaults.standard.removeObject(forKey: key)
+            print("[pantalla] Pantalla de la MacBook prendida otra vez")
+        }
+    }
+}
+_ = BuiltinDim.shared   // (si había quedado apagada, vuelve ya)
+// al cerrar VRmin OS Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
+var signalSources: [DispatchSourceSignal] = []
+for sg in [SIGTERM, SIGINT, SIGHUP] {
+    signal(sg, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: sg, queue: .global())
+    src.setEventHandler { BuiltinDim.shared.restoreNow(); exit(0) }
+    src.resume()
+    signalSources.append(src)
+}
+
 // MARK: - Configuración (se puede cambiar con variables de entorno)
 let env = ProcessInfo.processInfo.environment
 let EYE = Int(env["VR_EYE"] ?? "") ?? 1024          // resolución por ojo (cuadrada)
@@ -3545,7 +3621,11 @@ final class Lobby {
                 (capture as? DesktopCapture)?.stop(); capture = nil; deskTex = nil; deskCV = []
             }
         }
+        BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
     }
+
+    /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
+    func deskOff() { if desktopOn { toggleDesktop() } }
 
     // MARK: Por cuadro
     private func vec(_ a: [Float], _ i: Int) -> SIMD3<Float> { SIMD3<Float>(a[i], a[i + 1], a[i + 2]) }
@@ -4501,7 +4581,7 @@ if #available(macOS 14.2, *), let a = audioTap as? AudioTap {
     a.gameActive = { shared.gameActive }
     a.deskActive = { native.isConnected && (renderer.lobby?.mode2D == true || renderer.lobby?.uiInHeadset == true) }
 }
-native.onDisconnect = { renderQueue.async { renderer.lobby?.stopWindows(); renderer.lobby?.stopMonitor() } }
+native.onDisconnect = { renderQueue.async { renderer.lobby?.stopWindows(); renderer.lobby?.stopMonitor(); renderer.lobby?.deskOff() } }
 native.onDeskDrop = { p in
     // Se descartó un cuadro del escritorio o de una ventana: pedir uno completo de ese mismo video
     if p.first == 8, p.count >= 5 {

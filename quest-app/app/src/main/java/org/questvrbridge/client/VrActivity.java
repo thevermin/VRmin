@@ -976,6 +976,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Tocaste el puntito para cerrar una ventana (lo avisa la parte nativa)
     void onCloseDot(int id) {
         runOnUiThread(() -> {
+            if (id == -1) { onTapOutside(); return; }
             if (id == TV_ID) closeTv();
             else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
             else if (id >= Widgets.BASE_ID && id < Widgets.BASE_ID + 0x100) closePanel(id);
@@ -1066,7 +1067,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     // ------------------------------------------------------------------ ventanitas (como las alertas de visionOS)
     private static final int DIALOG_ID = Widgets.BASE_ID + 0x85;
-    private int dialogKind = 0;   // 0 ninguna · 1 el código de la Mac · 2 «la Mac no responde» · 3 otra pregunta
+    private int dialogKind = 0;
+    private Runnable dialogCancel;
+
+    /// Tocaste en el aire (fuera de todo): como en visionOS, se cierra el centro de control, y una pregunta abierta
+    /// cuenta como Cancelar (la del código de la Mac no, para no perder lo que escribiste)
+    private void onTapOutside() {
+        if (panels.containsKey(CONTROL_ID)) { OsLog.i("Toque afuera: se cierra el centro de control"); closePanel(CONTROL_ID); }
+        if (panels.containsKey(DIALOG_ID) && dialogKind >= 2 && dialogCancel != null) { OsLog.i("Toque afuera: Cancelar"); dialogCancel.run(); }
+    }   // 0 ninguna · 1 el código de la Mac · 2 «la Mac no responde» · 3 otra pregunta
 
     private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onOk) { showAlert(kind, title, msg, cancel, ok, null, onOk); }
     private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onCancel, Runnable onOk) {
@@ -1076,8 +1085,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (p == null) return;
         dialogKind = kind;
         OsLog.i("Ventanita: " + title);
+        dialogCancel = () -> { OsLog.i("Ventanita: Cancelar"); closePanel(DIALOG_ID); if (onCancel != null) onCancel.run(); };
         show(p, OsDialogs.alert(p.pres.getContext(), title, msg, cancel, ok,
-                () -> { OsLog.i("Ventanita: Cancelar"); closePanel(DIALOG_ID); if (onCancel != null) onCancel.run(); },
+                dialogCancel,
                 () -> { OsLog.i("Ventanita: " + ok); closePanel(DIALOG_ID); onOk.run(); }));
     }
 
@@ -1204,7 +1214,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Context c = p.pres.getContext();
         View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
                 : id == MAC_ID ? OsScreens.mac(c, osActions)
-                : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity, osActions);
+                : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity,
+                        prefs().getInt("deskMaxW", 2560), prefs().getInt("deskFps", 60), osActions);
         show(p, v);
     }
 
@@ -1250,6 +1261,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             });
         }
         @Override public void showMacScreen() { VrActivity.this.showMacScreen(); }
+        @Override public void setDeskQuality(int maxW, int fps) {
+            prefs().edit().putInt("deskMaxW", maxW).putInt("deskFps", fps).apply();
+            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + maxW + ",\"fps\":" + fps + ",\"mbps\":" + prefs().getInt("deskMbps", 20)
+                    + ",\"audio\":\"" + prefs().getString("deskAudio", "mac") + "\"}");
+            renderApp(SETTINGS_ID);
+            OsLog.i("Calidad de la pantalla de la Mac: " + maxW + " px, " + fps + " fps");
+        }
         @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
@@ -1259,7 +1277,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     };
 
     private void closePanel(int id) {
-        if (id == DIALOG_ID) dialogKind = 0;
+        if (id == DIALOG_ID) { dialogKind = 0; dialogCancel = null; }
         if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
         if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);

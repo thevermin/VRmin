@@ -292,6 +292,8 @@ final class I18nEn {
         m.put("Agregar monitor", "Add display");
         m.put("Ajustes", "Settings");
         m.put("Ambiente", "Environment");
+        m.put("Liviana", "Light");
+        m.put("Nítida", "Sharp");
         m.put("Lago", "Lake");
         m.put("Pantalla de la Mac", "Mac screen");
         m.put("Cambiar de lugar", "Change place");
