@@ -399,8 +399,9 @@ final class PhotosApp implements Link.PhotoSink {
         float x0 = at[0] + (hw - w) / 2, y0 = at[1] + (hh - ht) / 2;
         final float[] rect = {x0 / W, y0 / H, (x0 + w) / W, (y0 + ht) / H};
         final Bitmap src = big;
-        final byte[] d = depthPx; final int dw = depthW, dh = depthH;
+        final byte[] d0 = depthPx; final int dw = depthW, dh = depthH;
         io.execute(() -> {
+            byte[] d = layers(d0, dw, dh);   // (en otro hilo: tarda un poco)
             Bitmap s = scaled(src, 2048);
             if (s.getConfig() != Bitmap.Config.ARGB_8888) s = s.copy(Bitmap.Config.ARGB_8888, false);
             ByteBuffer buf = ByteBuffer.allocateDirect(s.getWidth() * s.getHeight() * 4);
@@ -411,22 +412,47 @@ final class PhotosApp implements Link.PhotoSink {
         });
     }
 
-    /** Suaviza la profundidad (si no, los bordes de las cosas se estiran feo) */
-    private static byte[] soften(byte[] px, int w, int h) {
+    /** Suaviza la profundidad (r: cuánto; pasadas: cuántas veces) */
+    private static byte[] soften(byte[] px, int w, int h, int r, int passes) {
         byte[] a = px.clone(), b = new byte[px.length];
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < passes; pass++) {
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // horizontal
                 int s = 0, n = 0;
-                for (int k = -3; k <= 3; k++) { int xx = x + k; if (xx < 0 || xx >= w) continue; s += a[y * w + xx] & 0xff; n++; }
+                for (int k = -r; k <= r; k++) { int xx = x + k; if (xx < 0 || xx >= w) continue; s += a[y * w + xx] & 0xff; n++; }
                 b[y * w + x] = (byte) (s / n);
             }
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // vertical
                 int s = 0, n = 0;
-                for (int k = -3; k <= 3; k++) { int yy = y + k; if (yy < 0 || yy >= h) continue; s += b[yy * w + x] & 0xff; n++; }
+                for (int k = -r; k <= r; k++) { int yy = y + k; if (yy < 0 || yy >= h) continue; s += b[yy * w + x] & 0xff; n++; }
                 a[y * w + x] = (byte) (s / n);
             }
         }
         return a;
+    }
+
+    /**
+     * Las dos profundidades de la foto espacial, una tras otra: la de adelante (apenas suavizada) y la del fondo, donde
+     * lo lejano se corre por detrás de los bordes de lo cercano (así, al moverte, detrás de un borde aparece fondo).
+     */
+    private static byte[] layers(byte[] d, int w, int h) {
+        byte[] fg = soften(d, w, h, 1, 1);
+        byte[] far = new byte[d.length], tmp = new byte[d.length];
+        final int r = 8;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // lo más lejano alrededor (horizontal)
+            int m = 255;
+            for (int k = -r; k <= r; k++) { int xx = x + k; if (xx < 0 || xx >= w) continue; m = Math.min(m, d[y * w + xx] & 0xff); }
+            tmp[y * w + x] = (byte) m;
+        }
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // (vertical)
+            int m = 255;
+            for (int k = -r; k <= r; k++) { int yy = y + k; if (yy < 0 || yy >= h) continue; m = Math.min(m, tmp[yy * w + x] & 0xff); }
+            far[y * w + x] = (byte) m;
+        }
+        byte[] bg = soften(far, w, h, 4, 2);
+        byte[] out = new byte[d.length * 2];
+        System.arraycopy(fg, 0, out, 0, d.length);
+        System.arraycopy(bg, 0, out, d.length, d.length);
+        return out;
     }
 
     // ---------------------------------------------------------------- lo que manda la Mac
@@ -442,7 +468,7 @@ final class PhotosApp implements Link.PhotoSink {
             d.getPixels(px, 0, w, 0, 0, w, h);
             byte[] g = new byte[w * h];
             for (int i = 0; i < px.length; i++) g[i] = (byte) ((px[i] >> 16) & 0xff);
-            depthPx = soften(g, w, h); depthW = w; depthH = h; depthOf = id;
+            depthPx = g; depthW = w; depthH = h; depthOf = id;
             if (spatial && id.equals(viewKey())) render();
         }
     }

@@ -1169,6 +1169,7 @@ static std::atomic<bool> g_recenter{false};
 // Recentrar con el botón de Meta: el espacio de la sala (STAGE) no gira con el recentrado, así que la sala quedaba
 // donde estaba (a veces a un costado): unos cuadros después (con la pose ya nueva) se trae todo al frente
 static std::atomic<int> g_recenterIn{0};
+static std::atomic<int64_t> g_recenterAt{0};   // VRmin OS: cuándo cambia de verdad el espacio al recentrar con el botón de Meta
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeRecenter(JNIEnv *, jclass) { g_recenter = true; }
 extern "C" JNIEXPORT void JNICALL
@@ -6933,186 +6934,7 @@ struct TvInfo { XrPosef pose; float wm, hm; };
 
 static void renderLake(App &app, const XrView &view);
 static bool renderPano(App &app, const XrView &view);
-// ---------------------------------------------------------------- VRmin OS: Aurora (la sala propia)
-// Un lago de noche con aurora boreal: estás parado en un muelle de madera; cerca hay pinos (a 42 y 85 m: se mueven
-// distinto cuando movés la cabeza), atrás montañas con nieve y la luna. La aurora ondula, las estrellas titilan y el
-// agua (40 cm debajo del muelle) lo refleja todo con olitas. Todo se dibuja en el procesador gráfico, sin texturas.
-static GLuint g_auProg = 0;
-static GLint g_auTan = -1, g_auRot = -1, g_auEye = -1, g_auOrg = -1, g_auFwd = -1, g_auRgt = -1, g_auTime = -1;
-static void renderAurora(App &app, const XrView &view) {
-    if (!g_auProg) {
-        const char *vs = R"(#version 300 es
-out vec2 uv;
-void main() {
-    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
-    uv = (p + 1.0) * 0.5;
-    gl_Position = vec4(p, 0.0, 1.0);
-})";
-        const char *fs = R"(#version 300 es
-precision highp float;
-uniform vec4 tanLRDU;
-uniform mat3 rot;
-uniform vec3 eye, org, fwd, rgt;
-uniform float time;
-in vec2 uv;
-out vec4 o;
-float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
-float n2(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = h2(i), b = h2(i + vec2(1.0, 0.0)), c = h2(i + vec2(0.0, 1.0)), d = h2(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-float fbm2(vec2 p) { return 0.5 * n2(p) + 0.25 * n2(p * 2.03 + vec2(1.7, -0.9)); }
-float fbm3(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 3; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
-float fbm4(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 4; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
-float ridge(float az, float fr, float seed) {
-    vec2 c = vec2(cos(az), sin(az));
-    float a = 0.0, m = 0.5;
-    for (int i = 0; i < 5; i++) { a += m * (1.0 - abs(n2(c * fr + vec2(seed, seed * 1.3)) * 2.0 - 1.0)); fr *= 2.03; m *= 0.5; }
-    return a;
-}
-vec3 aurora(vec3 d, int layers) {
-    vec3 col = vec3(0.0);
-    float up = max(d.y, 0.02);
-    vec2 s = d.xz / up;
-    float streak = pow(clamp(fbm3(vec2(s.x * 3.2 + s.y * 1.1 + time * 0.12, 0.5)) * 1.6 - 0.35, 0.0, 1.0), 1.5);
-    float fade0 = smoothstep(0.0, 0.10, d.y);
-    for (int k = 0; k < 6; k++) {
-        if (k >= layers) break;
-        float fk = float(k);
-        vec2 p = s * (1.0 + fk * 0.09);
-        float w = p.y * 0.35 + sin(p.x * 0.22 + time * 0.05) * 1.3 + fbm3(vec2(p.x * 0.18 + time * 0.02, p.y * 0.18)) * 1.6;
-        float b1 = fract(w * 0.12) - 0.5, b2 = fract(w * 0.12 + 0.37) - 0.5;
-        float band = exp(-b1 * b1 * 256.0) + 0.4 * exp(-b2 * b2 * 576.0);
-        float inten = band * streak * exp(-length(p) * 0.05) * fade0 * pow(1.0 - fk / 6.0, 1.3);
-        col += inten * mix(vec3(0.15, 1.0, 0.55), vec3(0.55, 0.25, 0.95), fk / 5.0) * 1.1 * 6.0 / float(layers);
-    }
-    return col;
-}
-const vec3 MOON = vec3(0.5525, 0.2210, -0.8036);
-vec3 sky(vec3 d, bool stars, int layers) {
-    float e = asin(clamp(d.y, -1.0, 1.0));
-    vec3 c = mix(vec3(0.020, 0.035, 0.075), vec3(0.002, 0.005, 0.016), pow(clamp(e, 0.0, 1.0), 0.5));
-    if (stars) {
-        vec3 g = d * 260.0, i = floor(g), f = g - i - 0.5;
-        float r = fract(sin(i.x * 12.9898 + i.y * 78.233 + i.z * 37.719) * 43758.5453);
-        float tw = 0.6 + 0.4 * sin(time * (1.5 + r * 3.0) + r * 40.0);
-        if (r > 0.985) c += vec3(0.9, 0.95, 1.0) * 1.4 * exp(-dot(f, f) * 40.0) * (r - 0.985) / 0.015 * tw * smoothstep(0.0, 0.15, d.y);
-    }
-    float cm = dot(d, MOON);
-    c += vec3(1.0, 0.97, 0.9) * 1.6 * exp((cm - 1.0) * 4000.0) + vec3(0.6, 0.7, 1.0) * 0.06 * exp((cm - 1.0) * 30.0);
-    return c + aurora(d, layers);
-}
-vec3 mountains(vec3 d, vec3 c) {
-    float az = atan(d.x, -d.z), e = asin(clamp(d.y, -1.0, 1.0));
-    if (e < -0.02 || e > 0.25) return c;
-    for (int k = 0; k < 3; k++) {
-        float hgt = k == 0 ? 0.20 : k == 1 ? 0.12 : 0.06, fr = k == 0 ? 1.1 : k == 1 ? 1.9 : 3.1, seed = k == 0 ? 3.0 : k == 1 ? 7.0 : 11.0;
-        vec3 col = k == 0 ? vec3(0.030, 0.045, 0.085) : k == 1 ? vec3(0.014, 0.022, 0.045) : vec3(0.006, 0.010, 0.020);
-        float top = 0.012 + hgt * pow(ridge(az, fr, seed), 1.6);
-        float m = smoothstep(top + 0.002, top - 0.002, e);
-        float snow = smoothstep(top - 0.06, top - 0.008, e) * (0.5 + 0.5 * n2(vec2(az * 40.0, e * 60.0)));
-        c = mix(c, col + snow * vec3(0.16, 0.19, 0.25) * (hgt / 0.20), m);
-    }
-    return c;
-}
-// pinos sobre un círculo de radio R alrededor tuyo (con paralaje de verdad)
-bool pines(vec3 d, vec3 e, float R, float spacing, float seed) {
-    float A = dot(d.xz, d.xz), B = 2.0 * dot(e.xz, d.xz), C = dot(e.xz, e.xz) - R * R;
-    float t = (-B + sqrt(max(B * B - 4.0 * A * C, 0.0))) / (2.0 * max(A, 1e-6));
-    vec3 p = e + d * t;
-    float py = p.y + 0.5;
-    if (py < -0.5 || py > 17.0) return false;
-    float u = atan(p.x, -p.z) * R / spacing, cell = floor(u);
-    float f = (u - cell - 0.5 - (h2(vec2(cell, seed + 5.0)) - 0.5) * 0.5) * spacing;
-    float grove = smoothstep(0.35, 0.55, n2(vec2(cell * 0.11, seed)));
-    float hgt = (6.0 + 10.0 * pow(h2(vec2(cell, seed)), 1.5)) * grove;
-    if (hgt < 0.5) return false;
-    float y = py / hgt;
-    if (y >= 1.0) return false;
-    float tier = fract(y * 7.0 + h2(vec2(cell, seed + 2.0)));
-    float w = pow(max(1.0 - y, 0.0), 0.9) * (0.30 + 0.16 * tier) * hgt * 0.42 * (0.85 + 0.3 * n2(vec2(py * 3.0 + cell, f * 2.0)));
-    return abs(f) < w || (abs(f) < 0.12 && y < 0.12);
-}
-vec3 trees(vec3 d, vec3 e, vec3 c) {
-    if (abs(d.y) > 0.45) return c;
-    if (pines(d, e, 42.0, 2.6, 1.0)) return vec3(0.004, 0.007, 0.009);
-    if (pines(d, e, 85.0, 3.2, 9.0)) return mix(vec3(0.006, 0.010, 0.014), vec3(0.025, 0.035, 0.06), 0.45);
-    return c;
-}
-void main() {
-    vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
-    vec3 dw = rot * dv;
-    // a la sala: x a tu derecha, -z adelante (adonde mirabas al entrar), y para arriba desde el piso
-    vec3 d = vec3(dot(dw, rgt), dw.y, -dot(dw, fwd));
-    vec3 rel = eye - org;
-    vec3 e = vec3(dot(rel, rgt), eye.y, -dot(rel, fwd));
-    vec3 c;
-    if (d.y >= -0.0005) {
-        c = trees(d, e, mountains(d, sky(d, true, 6)));
-    } else {
-        const float WY = -0.4;
-        float t = (e.y - WY) / -d.y;
-        vec2 g = e.xz + d.xz * t;
-        vec2 sh = g - vec2(0.0, 16.0);
-        bool behind = length(sh) < 13.0 + 3.0 * fbm3(vec2(atan(sh.x, sh.y) * 2.5, 2.0));
-        if (behind) {
-            c = vec3(0.10, 0.12, 0.16) * (0.7 + 0.5 * fbm4(g * 1.5)) * exp(-t * 0.01);
-        } else {
-            vec2 n = vec2(0.0);
-            if (t < 150.0) n = (vec2(fbm3(g * 1.3 + vec2(time * 0.35, 0.0)), fbm3(g * 1.3 + vec2(7.0, -time * 0.3))) - 0.5) * 0.05 * exp(-t * 0.02);
-            vec3 r = normalize(vec3(d.x + n.x, -d.y, d.z + n.y));
-            vec3 rc = trees(r, vec3(g.x, WY, g.y), mountains(r, sky(r, false, 3)));
-            float fres = 0.2 + 0.8 * pow(1.0 - clamp(-d.y, 0.0, 1.0), 5.0);
-            c = rc * fres + vec3(0.002, 0.005, 0.008);
-        }
-        // el muelle: 1,6 m de ancho, desde atrás tuyo hasta 7 m adelante, a la altura del piso
-        float td = e.y / -d.y;
-        vec2 q = e.xz + d.xz * td;
-        if (abs(q.x) < 0.8 && q.y < 3.0 && q.y > -7.0) {
-            float plank = fract(q.y / 0.16);
-            vec3 wood = vec3(0.075, 0.055, 0.042) * (0.75 + 0.5 * fbm3(vec2(q.x * 18.0, q.y * 1.5)))
-                      * (0.55 + 0.45 * smoothstep(0.0, 0.06, plank) * smoothstep(1.0, 0.94, plank));
-            wood = mix(wood, vec3(0.14, 0.16, 0.20), smoothstep(0.55, 0.75, fbm3(vec2(q.x * 3.0 + 2.0, q.y * 3.0))) * 0.8);
-            c = wood * (0.6 + 0.4 * smoothstep(0.8, 0.74, abs(q.x)));
-        }
-    }
-    o = vec4(min(c * 1.25, vec3(1.0)), 1.0);
-})";
-        g_auProg = glCreateProgram();
-        GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, fs);
-        glAttachShader(g_auProg, v); glAttachShader(g_auProg, f);
-        glLinkProgram(g_auProg);
-        glDeleteShader(v); glDeleteShader(f);
-        GLint ok = 0; glGetProgramiv(g_auProg, GL_LINK_STATUS, &ok);
-        if (!ok) { char log[1024]; glGetProgramInfoLog(g_auProg, sizeof log, nullptr, log); LOGE("Aurora: %s", log); sendLog("Aurora: el shader no compiló: %s", log); }
-        g_auTan = glGetUniformLocation(g_auProg, "tanLRDU"); g_auRot = glGetUniformLocation(g_auProg, "rot");
-        g_auEye = glGetUniformLocation(g_auProg, "eye"); g_auOrg = glGetUniformLocation(g_auProg, "org");
-        g_auFwd = glGetUniformLocation(g_auProg, "fwd"); g_auRgt = glGetUniformLocation(g_auProg, "rgt");
-        g_auTime = glGetUniformLocation(g_auProg, "time");
-    }
-    glClearColor(0, 0, 0, 1);
-    glClearDepthf(1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glUseProgram(g_auProg);
-    glUniform4f(g_auTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
-    float m[9]; quatToMat(view.pose.orientation, m);
-    glUniformMatrix3fv(g_auRot, 1, GL_FALSE, m);
-    glUniform3f(g_auEye, view.pose.position.x, view.pose.position.y, view.pose.position.z);
-    glUniform3f(g_auOrg, app.anc[0], 0, app.anc[2]);
-    glUniform3f(g_auFwd, app.fwd[0], 0, app.fwd[2]);
-    glUniform3f(g_auRgt, -app.fwd[2], 0, app.fwd[0]);
-    glUniform1f(g_auTime, (float)fmod(nowMs() / 1000.0, 10000.0));
-    glBindVertexArray(app.vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
-}
-
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
-    if (g_env == 9) { renderAurora(app, view); return; }   // VRmin OS: la sala propia, con movimiento
     if (g_env >= 5) { if (!renderPano(app, view)) renderLake(app, view); return; }   // (la foto, o el lago dibujado mientras carga)
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
@@ -7948,7 +7770,7 @@ static float barYOf(const UiPanel *p) { return -(p->hm / 2 + 0.02f * chromeK(p))
 static float dotXOf(const UiPanel *p) { return 0.068f * chromeK(p); }
 /// El redondeo de las esquinas de una ventana, en metros (la pantalla de la Mac se redondea acá; las demás, en su vidrio)
 static float cornerM(const UiPanel *p) {
-    if (p->tv) return 0.03f * chromeK(p);
+    if (p->tv) return std::min(0.035f, 0.04f * std::min(p->wm, p->hm));   // (fijo: no depende de a qué distancia estás)
     if (p->cornerPx <= 0) return 0.026f * chromeK(p);
     float mpp = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
     return p->cornerPx * mpp;
@@ -8829,6 +8651,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
         }
     }
     // «Traer todo al frente»: el ángulo entre hacia dónde mira la sala y hacia dónde mirás vos
+    { int64_t at = g_recenterAt.load(); if (at && time >= (XrTime)at) { g_recenterAt = 0; g_recenterIn = 3; } }
     if (g_recenterIn > 0 && --g_recenterIn == 0) g_recenter = true;
     if (g_recenter.exchange(false)) {
         float m[9]; quatToMat(head.pose.orientation, m);
@@ -8978,6 +8801,23 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPano(JNIEnv *env, jclass, jint
     g_panoPix = px; g_panoW = w; g_panoH = h; g_panoEnvNew = e; g_panoYawNew = yaw;
 }
 
+// VRmin OS: efectos sobre la foto de un lugar: una máscara del cielo (blanco = cielo) donde va la aurora y las
+// estrellas titilan. La manda Java con la foto; se sube cuando ese lugar ya se está viendo.
+static std::mutex g_fxLock;
+static jobject g_fxBuf = nullptr;
+static void *g_fxPix = nullptr;
+static int g_fxW = 0, g_fxH = 0, g_fxEnvNew = -1, g_fxEnv = -1;
+static GLuint g_fxTex = 0;
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject buf, jint w, jint h) {
+    std::lock_guard<std::mutex> lk(g_fxLock);
+    if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
+    void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
+    g_fxBuf = px ? env->NewGlobalRef(buf) : nullptr;
+    g_fxPix = px; g_fxW = w; g_fxH = h; g_fxEnvNew = e;
+}
+
 static bool renderPano(App &app, const XrView &view) {
     {   // ¿llegó una foto nueva? se sube (una vez) y se suelta la memoria de Java
         std::lock_guard<std::mutex> lk(g_panoLock);
@@ -9001,6 +8841,28 @@ static bool renderPano(App &app, const XrView &view) {
         }
     }
     if (!app.panoTex || app.panoEnv != g_env) return false;
+    {   // la máscara de efectos de este lugar (o ninguna)
+        std::lock_guard<std::mutex> lk(g_fxLock);
+        if (g_fxEnvNew == g_env && (g_fxPix || g_fxEnv != g_env)) {
+            if (g_fxPix) {
+                if (!g_fxTex) glGenTextures(1, &g_fxTex);
+                glBindTexture(GL_TEXTURE_2D, g_fxTex);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_fxW, g_fxH, 0, GL_RED, GL_UNSIGNED_BYTE, g_fxPix);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                g_fxPix = nullptr;
+                JNIEnv *e = jenv();
+                if (e && g_fxBuf) { e->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
+                g_fxEnv = g_env;
+            } else g_fxEnv = -1;   // (este lugar no tiene efectos)
+        }
+    }
+    const bool fx = g_fxTex && g_fxEnv == g_env;
     if (!app.panoProg) {
         const char *vs = R"(#version 300 es
 out vec2 uv;
@@ -9019,8 +8881,35 @@ uniform vec3 org;    // dónde estaba la cámara de la foto (donde arrancaste, a
 uniform vec3 fwd;
 uniform vec3 rgt;
 uniform float yaw0;
+uniform sampler2D fxm;   // VRmin OS: dónde es cielo (la aurora y las estrellas que titilan)
+uniform float fx;
+uniform float time;
 in vec2 uv;
 out vec4 o;
+float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
+float n2(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm3(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 3; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
+// aurora boreal: cortinas a distintas alturas que ondulan despacio, con rayos verticales
+vec3 aurora(vec3 d) {
+    vec3 col = vec3(0.0);
+    float up = max(d.y, 0.02);
+    vec2 s = d.xz / up;
+    float streak = pow(clamp(fbm3(vec2(s.x * 3.2 + s.y * 1.1 + time * 0.12, 0.5)) * 1.6 - 0.35, 0.0, 1.0), 1.5);
+    float fade0 = smoothstep(0.0, 0.10, d.y);
+    for (int k = 0; k < 6; k++) {
+        float fk = float(k);
+        vec2 p = s * (1.0 + fk * 0.09);
+        float w = p.y * 0.35 + sin(p.x * 0.22 + time * 0.05) * 1.3 + fbm3(vec2(p.x * 0.18 + time * 0.02, p.y * 0.18)) * 1.6;
+        float b1 = fract(w * 0.12) - 0.5, b2 = fract(w * 0.12 + 0.37) - 0.5;
+        float band = exp(-b1 * b1 * 256.0) + 0.4 * exp(-b2 * b2 * 576.0);
+        col += band * streak * exp(-length(p) * 0.05) * fade0 * pow(1.0 - fk / 6.0, 1.3) * mix(vec3(0.15, 1.0, 0.55), vec3(0.55, 0.25, 0.95), fk / 5.0) * 1.1;
+    }
+    return col;
+}
 void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
@@ -9033,7 +8922,24 @@ void main() {
     vec2 a = vec2(u, v), b = vec2(fract(u + 0.5), v);
     vec2 dxa = dFdx(a), dya = dFdy(a), dxb = dFdx(b), dyb = dFdy(b);
     vec2 dx = dot(dxb, dxb) < dot(dxa, dxa) ? dxb : dxa, dy = dot(dyb, dyb) < dot(dya, dya) ? dyb : dya;
-    o = vec4(textureGrad(pano, vec2(fract(u), v), dx, dy).rgb, 1.0);
+    // justo debajo tuyo (el polo de la foto) toda foto 360 se estira: ahí se ve suavizado
+    float nad = smoothstep(-0.93, -0.99, s.y);
+    dx *= 1.0 + nad * 40.0; dy *= 1.0 + nad * 40.0;
+    vec3 c = textureGrad(pano, vec2(fract(u), v), dx, dy).rgb;
+    if (fx > 0.5) {
+        float m = texture(fxm, vec2(fract(u), v)).r;
+        if (m > 0.01) {
+            vec3 lin = pow(c, vec3(2.2));
+            // las estrellas titilan (cada una a su ritmo) y encima, la aurora
+            float l = dot(c, vec3(0.3, 0.59, 0.11));
+            float h = h2(floor(vec2(fract(u), v) * vec2(3072.0, 1536.0)));
+            float tw = 1.0 + 0.35 * sin(time * (1.3 + h * 2.5) + h * 30.0);
+            lin *= mix(1.0, tw, smoothstep(0.30, 0.65, l) * m);
+            lin += aurora(s) * m * 0.9;
+            c = pow(lin, vec3(1.0 / 2.2));
+        }
+    }
+    o = vec4(c, 1.0);
 })";
         app.panoProg = glCreateProgram();
         glAttachShader(app.panoProg, compileShader(GL_VERTEX_SHADER, vs));
@@ -9060,10 +8966,17 @@ void main() {
     glUniform3f(glGetUniformLocation(P, "fwd"), app.fwd[0], 0, app.fwd[2]);
     glUniform3f(glGetUniformLocation(P, "rgt"), -app.fwd[2], 0, app.fwd[0]);
     glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);
+    glUniform1f(glGetUniformLocation(P, "fx"), fx ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
+    glUniform1i(glGetUniformLocation(P, "fxm"), 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, fx ? g_fxTex : 0);
+    glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(app.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return true;
 }
 
@@ -9330,8 +9243,9 @@ static int g_spW = 0, g_spH = 0, g_spDW = 0, g_spDH = 0, g_spId = 0;
 static std::vector<uint8_t> g_spDepth;
 static float g_spRect[4] = {0, 0, 1, 1};
 static bool g_spOn = false, g_spNew = false;
-static GLuint g_spProg = 0, g_spVao = 0, g_spCol = 0, g_spDep = 0;
-static GLint g_spVP = -1, g_spC = -1, g_spAX = -1, g_spAY = -1, g_spN = -1, g_spS = -1, g_spD = -1;
+static GLuint g_spProg = 0, g_spVao = 0, g_spCol = 0, g_spDep = 0, g_spBg = 0;
+static GLint g_spVP = -1, g_spC = -1, g_spAX = -1, g_spAY = -1, g_spN = -1, g_spS = -1, g_spD = -1, g_spLayer = -1, g_spAsp = -1;
+static double g_spAt = 0;   // (cuándo apareció: el relieve crece suave, como en visionOS)
 static int g_spCount = 0;
 
 extern "C" JNIEXPORT void JNICALL
@@ -9340,12 +9254,14 @@ Java_org_questvrbridge_client_VrActivity_nativeSetSpatial(JNIEnv *env, jclass, j
     std::lock_guard<std::mutex> lk(g_spLock);
     if (g_spBuf) { env->DeleteGlobalRef(g_spBuf); g_spBuf = nullptr; g_spPix = nullptr; }
     void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
-    if (!px || !depth || w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || env->GetArrayLength(depth) < dw * dh) { g_spOn = false; return; }
+    // depth: la profundidad de adelante y después la del fondo (rellenado detrás de los bordes), una tras otra
+    if (!px || !depth || w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || env->GetArrayLength(depth) < 2 * dw * dh) { g_spOn = false; return; }
     g_spBuf = env->NewGlobalRef(buf); g_spPix = px; g_spW = w; g_spH = h;
-    g_spDepth.resize((size_t)dw * dh);
-    env->GetByteArrayRegion(depth, 0, dw * dh, (jbyte *)g_spDepth.data());
+    g_spDepth.resize((size_t)2 * dw * dh);
+    env->GetByteArrayRegion(depth, 0, 2 * dw * dh, (jbyte *)g_spDepth.data());
     g_spDW = dw; g_spDH = dh; g_spId = id;
     g_spRect[0] = x0; g_spRect[1] = y0; g_spRect[2] = x1; g_spRect[3] = y1;
+    if (!g_spOn || g_spId != id) g_spAt = nowMs();
     g_spOn = true; g_spNew = true;
 }
 
@@ -9357,7 +9273,7 @@ static void drawSpatial(App &app, const XrView &view) {
             if (!g_spCol) glGenTextures(1, &g_spCol);
             glBindTexture(GL_TEXTURE_2D, g_spCol);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_spW, g_spH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_spPix);
+            glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_spW, g_spH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_spPix);   // (ya viene en sRGB: así no cambian los colores)
             glGenerateMipmap(GL_TEXTURE_2D);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -9367,6 +9283,13 @@ static void drawSpatial(App &app, const XrView &view) {
             glBindTexture(GL_TEXTURE_2D, g_spDep);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_spDW, g_spDH, 0, GL_RED, GL_UNSIGNED_BYTE, g_spDepth.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (!g_spBg) glGenTextures(1, &g_spBg);
+            glBindTexture(GL_TEXTURE_2D, g_spBg);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_spDW, g_spDH, 0, GL_RED, GL_UNSIGNED_BYTE, g_spDepth.data() + (size_t)g_spDW * g_spDH);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -9378,7 +9301,7 @@ static void drawSpatial(App &app, const XrView &view) {
             if (e && g_spBuf) { e->DeleteGlobalRef(g_spBuf); g_spBuf = nullptr; }
         }
     }
-    if (!g_spCol || !g_spDep) return;
+    if (!g_spCol || !g_spDep || !g_spBg) return;
     // dónde está la ventana de la foto (si se ve)
     float C[3], AX[3], AY[3], N[3], S[2];
     {
@@ -9393,30 +9316,46 @@ static void drawSpatial(App &app, const XrView &view) {
         S[0] = (r[2] - r[0]) * p->wm / 2; S[1] = (r[3] - r[1]) * p->hm / 2;
     }
     if (!g_spProg) {
+        // dos capas, como las fotos 3D de Meta y las espaciales de Apple: atrás, el fondo «rellenado» (su profundidad se
+        // corrió por detrás de los bordes de las cosas); adelante, la foto, que en los bordes de las cosas se hace
+        // transparente en vez de estirarse. Al moverte, detrás de un borde se ve fondo, no una tela estirada.
         const char *vs = R"(#version 300 es
 uniform mat4 VP;
 uniform vec3 C, AX, AY, N;
 uniform vec2 S;
 uniform float D;
-uniform sampler2D dep;
+uniform float layer;          // 0 el fondo · 1 adelante
+uniform sampler2D dep, bg;
 layout(location = 0) in vec2 g;
 out vec2 uv;
+out float edge;
+float depthAt(vec2 q) { return layer > 0.5 ? textureLod(dep, q, 0.0).r : textureLod(bg, q, 0.0).r; }
 void main() {
     uv = g;
-    float d = textureLod(dep, g, 0.0).r;                       // 1 = cerca
-    vec3 p = C + AX * (g.x * 2.0 - 1.0) * S.x + AY * (1.0 - g.y * 2.0) * S.y + N * (d - 0.85) * D;
+    float d = depthAt(g);                                        // 1 = cerca
+    // cuánto cambia la profundidad alrededor: mucho = el borde de algo (ahí la capa de adelante se hace transparente)
+    vec2 e = vec2(1.0 / 160.0, 1.0 / 120.0);
+    edge = max(max(abs(depthAt(g + vec2(e.x, 0.0)) - d), abs(depthAt(g - vec2(e.x, 0.0)) - d)),
+               max(abs(depthAt(g + vec2(0.0, e.y)) - d), abs(depthAt(g - vec2(0.0, e.y)) - d)));
+    vec3 p = C + AX * (g.x * 2.0 - 1.0) * S.x + AY * (1.0 - g.y * 2.0) * S.y + N * ((d - 0.6) * D - (1.0 - layer) * 0.002);
     gl_Position = VP * vec4(p, 1.0);
 })";
         const char *fs = R"(#version 300 es
 precision mediump float;
 uniform sampler2D col;
+uniform float layer;
+uniform float asp;            // ancho / alto de la foto
 in vec2 uv;
+in float edge;
 out vec4 o;
 void main() {
     vec4 c = texture(col, uv);
-    // el borde se esfuma apenas, como en visionOS
-    float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-    float a = smoothstep(0.0, 0.025, e);
+    // esquinas redondeadas (como las fotos en visionOS), con el borde apenas suave
+    vec2 q = (uv - 0.5) * vec2(asp, 1.0);
+    vec2 b = vec2(asp, 1.0) * 0.5 - 0.045;
+    float r = length(max(abs(q) - b, 0.0)) - 0.045;
+    float a = 1.0 - smoothstep(-0.006, 0.0, r);
+    if (layer > 0.5) a *= 1.0 - smoothstep(0.035, 0.09, edge);
     o = vec4(c.rgb * a, a);
 })";
         g_spProg = glCreateProgram();
@@ -9427,9 +9366,11 @@ void main() {
         g_spVP = glGetUniformLocation(g_spProg, "VP"); g_spC = glGetUniformLocation(g_spProg, "C");
         g_spAX = glGetUniformLocation(g_spProg, "AX"); g_spAY = glGetUniformLocation(g_spProg, "AY");
         g_spN = glGetUniformLocation(g_spProg, "N"); g_spS = glGetUniformLocation(g_spProg, "S"); g_spD = glGetUniformLocation(g_spProg, "D");
+        g_spLayer = glGetUniformLocation(g_spProg, "layer"); g_spAsp = glGetUniformLocation(g_spProg, "asp");
         glUseProgram(g_spProg);
         glUniform1i(glGetUniformLocation(g_spProg, "col"), 0);
         glUniform1i(glGetUniformLocation(g_spProg, "dep"), 1);
+        glUniform1i(glGetUniformLocation(g_spProg, "bg"), 2);
         // una grilla de 160 × 120 cuadraditos
         const int GX = 160, GY = 120;
         std::vector<float> vtx; vtx.reserve((GX + 1) * (GY + 1) * 2);
@@ -9459,12 +9400,21 @@ void main() {
     glUniformMatrix4fv(g_spVP, 1, GL_FALSE, VP);
     glUniform3fv(g_spC, 1, C); glUniform3fv(g_spAX, 1, AX); glUniform3fv(g_spAY, 1, AY); glUniform3fv(g_spN, 1, N);
     glUniform2f(g_spS, S[0], S[1]);
-    glUniform1f(g_spD, 0.45f * 2 * S[0]);   // (cuánto relieve: casi la mitad del ancho de la foto, hacia adentro)
+    // relieve sutil (un sexto del ancho), que crece suave al aparecer: lo cercano sale apenas del marco, el fondo se va atrás
+    float grow = (float)std::min(1.0, (nowMs() - g_spAt) / 700.0);
+    grow = grow * grow * (3 - 2 * grow);
+    glUniform1f(g_spD, 0.17f * 2 * S[0] * grow);
+    glUniform1f(g_spAsp, S[0] / std::max(1e-4f, S[1]));
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_spBg);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_spDep);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_spCol);
     glBindVertexArray(g_spVao);
-    glDrawElements(GL_TRIANGLES, g_spCount, GL_UNSIGNED_INT, nullptr);
+    for (int layer = 0; layer < 2; layer++) {   // (primero el fondo, después lo de adelante)
+        glUniform1f(g_spLayer, (float)layer);
+        glDrawElements(GL_TRIANGLES, g_spCount, GL_UNSIGNED_INT, nullptr);
+    }
     glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
     glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
@@ -10562,7 +10512,13 @@ static void pollXrEvents(App &app) {
             // recentrado (botón de Meta): medir de nuevo la altura; en el Modo Centinela (visor apoyado) la altura no se
             // mide (es la elegida) y se recentra el juego hacia donde estás mirando
             if (g_vigia) { g_vg.needFrame = true; vigiaSay("recentrado"); }
-            else { g_heightDirty = true; g_recenterIn = 6; }
+            else {
+                // (el visor avisa antes de que el cambio pase: se trae todo al frente recién cuando ya pasó; si no, se medía
+                //  hacia dónde mirás en el espacio viejo y todo quedaba en un lugar equivocado)
+                const auto *rc = reinterpret_cast<const XrEventDataReferenceSpaceChangePending *>(&ev);
+                g_heightDirty = true;
+                g_recenterAt = rc->changeTime > 0 ? (int64_t)rc->changeTime : 1;
+            }
         } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
             app.exitRequested = true;
         }

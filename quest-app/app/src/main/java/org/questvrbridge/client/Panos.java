@@ -15,11 +15,10 @@ import java.util.Map;
  */
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
-    static final int AURORA = 9;  // la sala propia: dibujada (con movimiento); su foto es solo la miniatura
-    static final int[] ENVS = {AURORA, 5, 6, 7, 8};
+    static final int[] ENVS = {9, 5, 6, 7, 8};
     private static final String[] NAMES = {"Aurora", "Lago", "Playa", "Noche", "Montaña"};
-    private static final String[] FILES = {"aurora", "lakeside_sunrise", "secluded_beach", "rogland_clear_night", "alps_field"};
-    private static final float[] YAW = {0f, 0.4f, 0.75f, 0.94f, 0f};   // (qué parte de la foto queda adelante)
+    private static final String[] FILES = {"dikhololo_night", "lakeside_sunrise", "secluded_beach", "rogland_clear_night", "alps_field"};
+    private static final float[] YAW = {0.94f, 0.4f, 0.75f, 0.94f, 0f};   // (qué parte de la foto queda adelante)
 
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
@@ -34,7 +33,7 @@ final class Panos {
     /** Carga la foto de ese lugar (en otro hilo) y la pasa a la parte nativa; después llama a done (en el hilo principal). */
     static void load(Context c, int env, Runnable done) {
         int i = idx(env);
-        if (i < 0 || env == loaded || env == AURORA) { if (done != null) done.run(); return; }
+        if (i < 0 || env == loaded) { if (done != null) done.run(); return; }
         if (env == loading) return;
         loading = env;
         final Context app = c.getApplicationContext();
@@ -50,6 +49,21 @@ final class Panos {
                 b.copyPixelsToBuffer(buf);   // (RGBA, como la espera la textura)
                 int w = b.getWidth(), h = b.getHeight();
                 b.recycle();
+                // los efectos (si tiene): una máscara del cielo, donde van la aurora y las estrellas que titilan
+                ByteBuffer fx = null; int fw = 0, fh = 0;
+                try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_cielo.png")) {
+                    Bitmap m = BitmapFactory.decodeStream(mi);
+                    if (m != null) {
+                        fw = m.getWidth(); fh = m.getHeight();
+                        int[] px = new int[fw * fh];
+                        m.getPixels(px, 0, fw, 0, 0, fw, fh);
+                        fx = ByteBuffer.allocateDirect(fw * fh);
+                        for (int p : px) fx.put((byte) ((p >> 16) & 0xff));
+                        fx.rewind();
+                        m.recycle();
+                    }
+                } catch (Exception ignored) { }   // (sin máscara: la foto sola)
+                VrActivity.nativeSetPanoFx(env, fx, fw, fh);
                 VrActivity.nativeSetPano(env, buf, w, h, YAW[i]);
                 OsLog.i("Lugar: foto " + FILES[i] + " cargada (" + w + "×" + h + ")");
                 ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
@@ -74,7 +88,7 @@ final class Panos {
         if (t != null) return t;
         try (InputStream in = c.getAssets().open("panos/" + FILES[i] + ".jpg")) {
             BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = env == AURORA ? 2 : 8;   // (6144 → 768 de ancho; la de Aurora ya es chica)
+            o.inSampleSize = 8;   // (6144 → 768 de ancho)
             Bitmap b = BitmapFactory.decodeStream(in, null, o);
             if (b == null) return null;
             // la parte de adelante (la que se ve al entrar), cuadrada

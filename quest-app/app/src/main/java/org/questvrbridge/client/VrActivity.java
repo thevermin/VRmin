@@ -117,6 +117,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
+    static native void nativeSetPanoFx(int env, java.nio.ByteBuffer mask, int w, int h);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
     static native float nativePanelHeight(int id);
