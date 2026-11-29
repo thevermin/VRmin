@@ -387,7 +387,8 @@ final class HomeUi {
         LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, 0, 1f);
         ll.topMargin = dp(c, 12);
         ll.bottomMargin = dp(c, 12);
-        m.addView(list, ll);
+        if (d.rows.length > 0) m.addView(list, ll);
+        else m.addView(new View(c), ll);   // (sin lista: el volumen queda abajo, como siempre)
         m.addView(pill(c, "speaker", d.volume, d.volumeMax, d.setVolume), new LinearLayout.LayoutParams(-1, dp(c, 36)));
         LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H));
         ml.leftMargin = dp(c, CC_GAP);
@@ -500,21 +501,6 @@ final class HomeUi {
         FrameLayout f = new FrameLayout(c);
         f.addView(l, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         return f;
-    }
-
-    /** Lo que escribís en la Mac, arriba de tu teclado (una línea en vidrio; se ve el final) */
-    static TextView typingPreview(Context c, String s) {
-        TextView t = text(c, s, 15, false, false);
-        t.setSingleLine(true);
-        t.setEllipsize(android.text.TextUtils.TruncateAt.START);
-        t.setGravity(Gravity.CENTER);
-        GradientDrawable g = WidgetKit.panel(c);
-        g.setCornerRadius(dp(c, 26));
-        t.setBackground(g);
-        t.setPadding(dp(c, 20), 0, dp(c, 20), 0);
-        FrameLayout f = new FrameLayout(c);
-        f.addView(t, new FrameLayout.LayoutParams(-1, -1));
-        return t;
     }
 
     /** El juego abierto: su arte, su nombre, y Volver · Cerrar */

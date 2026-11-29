@@ -208,8 +208,7 @@ final class MouseBridge {
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
-            if type == .keyDown { TypingWatch.shared.key(ev, send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
-            if type == .leftMouseDown { TypingWatch.shared.reset() }   // (otro lugar: lo escrito hasta ahora ya no va)
+            if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
@@ -326,55 +325,16 @@ final class MouseBridge {
         }
     }
 }
-/// Como en visionOS: mientras escribís con el teclado de la Mac, el visor muestra tu teclado real y, arriba, el texto del
-/// campo donde escribís (leído con Accesibilidad; las contraseñas no se leen)
+/// Como en visionOS: mientras escribís con el teclado de la Mac, el visor muestra tu teclado real (solo avisa que
+/// estás escribiendo: no manda qué)
 final class TypingWatch {
     static let shared = TypingWatch()
-    private var pending = false
-    private var typed = ""   // (por si el campo no se puede leer: lo que se tecleó desde el último clic o Enter)
-    func reset() { DispatchQueue.main.async { [self] in typed = "" } }
-    func key(_ ev: CGEvent, _ send: @escaping (String) -> Void) {
-        let code = ev.getIntegerValueField(.keyboardEventKeycode)
-        let cmd = ev.flags.contains(.maskCommand) || ev.flags.contains(.maskControl)
-        let chars = NSEvent(cgEvent: ev)?.characters ?? ""
-        DispatchQueue.main.async { [self] in
-            if code == 36 || code == 76 || code == 53 { typed = "" }            // Enter, Esc
-            else if code == 51 { if !typed.isEmpty { typed.removeLast() } }     // borrar
-            else if !cmd, let c = chars.unicodeScalars.first, c.value >= 32, c.value != 127, !(0xF700...0xF8FF).contains(c.value) {
-                typed = String((typed + chars).suffix(80))
-            }
-            guard !pending else { return }
-            pending = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [self] in   // (después de que la tecla llegó al campo)
-                pending = false
-                // del campo si se puede leer (una contraseña: nada); si no, lo tecleado
-                let field = Self.fieldText()
-                if field == "" { typed = "" }   // (una contraseña o un campo vacío: lo tecleado tampoco se muestra)
-                let text = field ?? typed
-                if let d = try? JSONSerialization.data(withJSONObject: ["type": "typing", "text": text]), let js = String(data: d, encoding: .utf8) { send(js) }
-            }
-        }
-    }
-    /// La línea donde está el cursor, hasta el cursor (los últimos 80 caracteres)
-    private static func fieldText() -> String? {
-        let sys = AXUIElementCreateSystemWide()
-        var f: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return nil }
-        let el = f as! AXUIElement
-        var sub: CFTypeRef?
-        if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success, (sub as? String) == (kAXSecureTextFieldSubrole as String) { return "" }
-        var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let full = v as? String else { return nil }
-        var end = full.utf16.count
-        var r: CFTypeRef?
-        if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success, let r, CFGetTypeID(r) == AXValueGetTypeID() {
-            var range = CFRange()
-            if AXValueGetValue(r as! AXValue, .cfRange, &range) { end = min(full.utf16.count, max(0, range.location + range.length)) }
-        }
-        let ns = full as NSString
-        var upTo = ns.substring(to: end)
-        if let nl = upTo.range(of: "\n", options: .backwards) { upTo = String(upTo[nl.upperBound...]) }
-        return String(upTo.suffix(80))
+    private var last = Date.distantPast
+    func key(_ send: @escaping (String) -> Void) {
+        let now = Date()
+        guard now.timeIntervalSince(last) > 0.3 else { return }
+        last = now
+        send("{\"type\":\"typing\"}")
     }
 }
 

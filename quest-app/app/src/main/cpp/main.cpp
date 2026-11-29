@@ -1952,7 +1952,7 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
-                    else if (t.find("\"type\":\"typing\"") != std::string::npos) { g_typingUntil = nowMs() + 2500; javaPacket(buf.data(), n); }   // VRmin OS: escribís en la Mac: tu teclado real (y lo que escribís)
+                    else if (t.find("\"type\":\"typing\"") != std::string::npos) g_typingUntil = nowMs() + 2500;   // VRmin OS: escribís en la Mac: se ve tu teclado real
                     else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);
                     else if (t.find("\"type\":\"notif\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: una notificación de la Mac   // VRmin OS: la lista de fotos de la Mac
                     else if (t.find("\"clip\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: lo que copiaste en la Mac
@@ -2843,7 +2843,7 @@ struct RealHands {
     } h[2];
     // VRmin OS, como en visionOS: con las manos en posición de escribir, se ve tu teclado real (passthrough en un
     // rectángulo debajo de tus manos, donde está el teclado)
-    bool kbShown = false; double kbUntil = 0; bool kbInit = false;
+    bool kbShown = false; double kbUntil = 0; bool kbInit = false; float kbFade = 0; double kbFadeAt = 0;
     float kbPos[3] = {0, 0, 0}, kbYaw = 0, kbW = 0.4f;
     XrTriangleMeshFB blob = XR_NULL_HANDLE;           // forma redondeada (si no hay modelo del control)
     std::vector<float> blobPN;                        // la misma, para dibujarla con la cámara
@@ -3710,7 +3710,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
                 g_rh.kbW += (w - g_rh.kbW) * k;
                 g_rh.kbInit = true;
-                g_rh.kbUntil = nowMs() + 3000;
+                g_rh.kbUntil = nowMs() + 8000;   // (queda unos segundos después de dejar de escribir)
             }
         }
         // sin las dos manos a la vista (por ejemplo, con los controles prendidos sobre la mesa): donde estaba la última vez,
@@ -3725,13 +3725,19 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbYaw = atan2f(-f[0], -f[1]); g_rh.kbW = 0.42f;
                 g_rh.kbInit = true;
             }
-            g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 2500);
+            g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 7500);
         }
         g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
         // (se ve abriendo la sala alrededor del teclado, con el borde difuminado: ver applyKeyboard)
         // (al esconderse, el lugar se recuerda: la próxima vez aparece ahí al toque)
+        // (aparece y se va despacio, sin saltos: 0,7 s para aparecer y 1,2 s para irse)
         const bool was = g_rh.kbShown;
-        g_rh.kbShown = g_kbWant && app.ptRunning && g_rh.kbInit;
+        const bool want = g_kbWant && app.ptRunning && g_rh.kbInit;
+        const double tn = nowMs();
+        const float dt = g_rh.kbFadeAt > 0 ? (float)std::min(0.1, (tn - g_rh.kbFadeAt) / 1000.0) : 0.f;
+        g_rh.kbFadeAt = tn;
+        g_rh.kbFade = want ? std::min(1.f, g_rh.kbFade + dt / 0.7f) : std::max(0.f, g_rh.kbFade - dt / 1.2f);
+        g_rh.kbShown = g_rh.kbFade > 0.001f && g_rh.kbInit;
         if (was != g_rh.kbShown) sendLog("Teclado real: %s (manos %d %d)", g_rh.kbShown ? "se ve" : "se esconde", (int)L.active, (int)R.active);
     }
 }
@@ -7388,18 +7394,6 @@ static XrQuaternionf facingTilt(const float pos[3], const float target[3]) {
     return {cy * sx, sy * cx, -sy * sx, cy * cx};
 }
 
-/// VRmin OS: lo que escribís, arriba de tu teclado real (del lado de la pantalla), mirándote
-static bool kbPreviewPose(App &app, UiPanel *p) {
-    if (!g_rh.kbInit) return false;
-    const float yw = g_rh.kbYaw, F[3] = {-sinf(yw), 0, -cosf(yw)};
-    float pos[3];
-    for (int a = 0; a < 3; a++) pos[a] = g_rh.kbPos[a] + F[a] * 0.2f + (a == 1 ? 0.11f : 0.f);
-    p->pose.position = {pos[0], pos[1], pos[2]};
-    p->pose.orientation = facingTilt(pos, app.headPos);
-    p->placed = true;
-    return true;
-}
-
 static void placePanel(App &app, UiPanel *p) {
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
@@ -7433,17 +7427,6 @@ static void placePanel(App &app, UiPanel *p) {
             // recién cerrado el Inicio (se abrió desde ahí): en la misma dirección en que estaba el Inicio
             if (nowMs() - g_homeClosedAt < 1500) { f[0] = g_homeDir[0]; f[2] = g_homeDir[2]; l = 1; }
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
-            p->pose.position = {pos[0], pos[1], pos[2]};
-            p->pose.orientation = facingTilt(pos, app.headPos);
-            p->placed = true;
-            return;
-        }
-        if (n == 0x88) {   // lo que escribís: arriba del teclado (si todavía no se sabe dónde está, abajo adelante)
-            if (kbPreviewPose(app, p)) return;
-            float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
-            float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
-            if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
-            float pos[3] = {app.headPos[0] + f[0] / l * 0.6f, app.headPos[1] - 0.32f, app.headPos[2] + f[2] / l * 0.6f};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);
             p->placed = true;
@@ -7876,7 +7859,7 @@ static void markHot(int id) {
 }
 
 /// VRmin OS: el inicio, la flechita y el centro de control no tienen barrita (aparecen adonde mirás)
-static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x88; }
+static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x87; }
 /// VRmin OS: la barrita, el puntito y las esquinas son chicos (como en visionOS) y se ven del mismo tamaño a cualquier
 /// distancia: todo se mide en «k» (1 = a 1,3 m de vos)
 static float chromeK(const UiPanel *p) {
@@ -9724,6 +9707,7 @@ uniform vec4 tanLRDU;
 uniform mat3 rot;
 uniform vec3 eye, kb, kr, kf;   // tu ojo; el centro del teclado y sus ejes (derecha y hacia adelante)
 uniform vec2 hsz;               // medio ancho y medio fondo
+uniform float fade;             // (0 → 1 al aparecer)
 in vec2 uv;
 out vec4 o;
 void main() {
@@ -9735,6 +9719,7 @@ void main() {
         vec2 q = abs(vec2(dot(p, kr), dot(p, kf))) - hsz + 0.12;
         float s = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;   // (negativo adentro, en metros)
         m = 1.0 - smoothstep(-0.06, 0.10, s);                              // (borde muy suave, sobre todo hacia afuera)
+        m *= fade * fade * (3.0 - 2.0 * fade);
         m = clamp(m + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 128.0, 0.0, 1.0);
     }
     o = vec4(1.0 - m);
@@ -9754,6 +9739,7 @@ void main() {
     glUniform3f(glGetUniformLocation(g_kbProg, "kr"), cosf(yw), 0, -sinf(yw));
     glUniform3f(glGetUniformLocation(g_kbProg, "kf"), -sinf(yw), 0, -cosf(yw));
     glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2, 0.14f);
+    glUniform1f(glGetUniformLocation(g_kbProg, "fade"), g_rh.kbFade);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ZERO, GL_SRC_COLOR);
     glBindVertexArray(app.vao);
@@ -10962,10 +10948,6 @@ static void renderFrame(App &app) {
     const bool ptRoom = g_env == 3 && !g_inGameNow && app.ptRunning && g_rh.ok;
     const bool useCam = g_camMode && !ptRoom;
     realHandsUpdate(app, fs.predictedDisplayTime, handsHere && valid && g_realHands, useCam, g_camT);
-    if (g_rh.kbInit) {   // (lo que escribís sigue a tu teclado)
-        std::lock_guard<std::mutex> lk(g_uiLock);
-        for (UiPanel *p : g_ui) if (p->id == WIDGET_BASE_ID + 0x88 && !p->dead) kbPreviewPose(app, p);
-    }
     XrCompositionLayerPassthroughFB ptHands{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // (en un juego, con «Manos reales en el juego» y sin imágenes de la cámara de VRmin: encima del juego)
     // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)

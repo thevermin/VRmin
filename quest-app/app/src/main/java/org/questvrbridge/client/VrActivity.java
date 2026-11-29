@@ -204,7 +204,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         };
         startClipboard();
         Link.notif = this::showNotif;
-        Link.typing = this::onTyping;
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -1123,26 +1122,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         OsLog.i("Notificación de la Mac: " + o.optString("title"));
     }
 
-    // ---------------------------------------------------------------- escribiendo en el teclado de la Mac
-    private static final int TYPING_ID = Widgets.BASE_ID + 0x88;
-    private final Runnable typingGone = () -> closePanel(TYPING_ID);
-    private android.widget.TextView typingText;
-
-    /** Como en visionOS: se ve tu teclado real y, arriba, lo que estás escribiendo (para escribir bien sin mirar la pantalla) */
-    private void onTyping(org.json.JSONObject o) {
-        nativeTyping();
-        if (awayAt > 0) return;
-        String t = o.optString("text");
-        ui.removeCallbacks(typingGone);
-        if (t.isEmpty()) { closePanel(TYPING_ID); return; }   // (una contraseña, o un campo que no se puede leer)
-        ui.postDelayed(typingGone, 3000);
-        if (panels.containsKey(TYPING_ID) && typingText != null) { typingText.setText(t); return; }
-        Panel p = createPanel(TYPING_ID, 420, 52, meters(420, 0.6f), false);
-        if (p == null) return;
-        typingText = HomeUi.typingPreview(p.pres.getContext(), t);
-        show(p, (android.view.View) typingText.getParent());
-    }
-
     /** Cambió algo de la conexión: la app Mac (si está abierta) y la pantalla virtual del centro de control */
     private void refreshMacUi() {
         renderApp(MAC_ID);
@@ -1177,23 +1156,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         int bat = 0;
         try { bat = new org.json.JSONObject(widgetData()).getJSONObject("battery").getInt("headset"); } catch (Exception ignored) { }
         boolean mac = Link.I.isConnected();
-        boolean hands = prefs().getBoolean("realHands", true);
-        boolean perf = isWidgetOn("performance.js");
         HomeUi.Control d = new HomeUi.Control();
         d.date = new java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(now);
         d.time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now);
         d.status = I18n.t("Visor ") + bat + "%\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
+        // (por ahora solo la Mac: los demás botones y la lista de opciones se sacaron hasta reordenar los ajustes)
         d.toggles = new HomeUi.Toggle[]{
                 new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
-                new HomeUi.Toggle("hand", I18n.t("Manos"), hands, () -> { prefs().edit().putBoolean("realHands", !hands).apply(); nativeSetRealHands(!hands); showControl(p); }),
-                new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
-                new HomeUi.Toggle("keyboard", I18n.t("Teclado"), panels.containsKey(KEYBOARD_ID), () -> { closePanel(CONTROL_ID); toggleKeyboardFor(panels.containsKey(lastMacPanel) ? lastMacPanel : lastTouched); }),
         };
-        d.rows = new HomeUi.Row[]{
-                new HomeUi.Row("display", I18n.t("Pantalla de la Mac"), panels.containsKey(TV_ID), () -> { closePanel(CONTROL_ID); if (panels.containsKey(TV_ID)) nativeResetPanel(TV_ID); else showMacScreen(); }),
-                new HomeUi.Row("stats", I18n.t("Rendimiento"), perf, () -> { setWidget("performance.js", !perf); showControl(p); }),
-                new HomeUi.Row("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); bringApp(SETTINGS_ID); }),
-        };
+        d.rows = new HomeUi.Row[0];
         org.json.JSONObject gst = Link.I.state();
         if (gst != null && gst.optBoolean("game")) {   // el juego abierto
             String gn = gst.optString("gameName");
