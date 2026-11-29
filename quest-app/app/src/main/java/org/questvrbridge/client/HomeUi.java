@@ -271,6 +271,25 @@ final class HomeUi {
         return f;
     }
 
+    /** La píldora de abajo: agarrarla y moverla mueve todas las ventanas juntas (la parte nativa la mueve) */
+    static View movePill(Context c) {
+        FrameLayout f = new FrameLayout(c);
+        FrameLayout pill = new FrameLayout(c);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(panelColor());
+        g.setCornerRadius(dp(c, 18));
+        g.setStroke(dp(c, 1), Color.argb(70, 255, 255, 255));
+        pill.setBackground(g);
+        View grip = new View(c);   // (una rayita, como la barrita de una ventana)
+        GradientDrawable gg = new GradientDrawable();
+        gg.setColor(Color.argb(210, 255, 255, 255));
+        gg.setCornerRadius(dp(c, 3));
+        grip.setBackground(gg);
+        pill.addView(grip, new FrameLayout.LayoutParams(dp(c, 56), dp(c, 6), Gravity.CENTER));
+        f.addView(pill, new FrameLayout.LayoutParams(dp(c, 120), dp(c, 36), Gravity.CENTER));
+        return f;
+    }
+
     static final class Toggle {
         final String icon, name; final boolean on; final Runnable action;
         Toggle(String icon, String name, boolean on, Runnable action) { this.icon = icon; this.name = name; this.on = on; this.action = action; }
@@ -452,6 +471,35 @@ final class HomeUi {
         xl.topMargin = dp(c, 12);
         outer.addView(x, xl);
         return outer;
+    }
+
+    /** Una notificación, como en visionOS: una píldora de vidrio con el ícono, el título y el texto */
+    static View notification(Context c, String title, String body, View.OnClickListener tap) {
+        LinearLayout l = new LinearLayout(c);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable g = WidgetKit.panel(c);
+        g.setCornerRadius(dp(c, 30));
+        l.setBackground(g);
+        l.setPadding(dp(c, 14), dp(c, 10), dp(c, 20), dp(c, 10));
+        View ic = round(c, "laptop", 40, Color.argb(60, 255, 255, 255), Color.WHITE, false, null);
+        l.addView(ic, new LinearLayout.LayoutParams(dp(c, 40), dp(c, 40)));
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(c, 12), 0, 0, 0);
+        TextView t = text(c, title, 14, true, false);
+        t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(t);
+        if (!body.isEmpty()) {
+            TextView b = text(c, body, 13, false, true);
+            b.setMaxLines(2); b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(b);
+        }
+        l.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        l.setOnClickListener(tap);
+        FrameLayout f = new FrameLayout(c);
+        f.addView(l, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        return f;
     }
 
     /** El juego abierto: su arte, su nombre, y Volver · Cerrar */

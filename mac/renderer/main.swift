@@ -181,15 +181,18 @@ final class MouseBridge {
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
-            // Moviendo el mouse hacia una ventana del visor: contra el borde izquierdo, derecho o de arriba de la pantalla
-            // de la Mac, y seguir empujando un poco, el mouse pasa al visor (por ese lugar del borde)
+            // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
+            // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
             let p = ev.location
             var along = 0.0
+            var bottom = false
             if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
+            else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = true }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
             if along == 0 { push = 0; return pass }
             push += along
-            if push < 40 { return pass }   // (hay que seguir empujando contra el borde: así no pasa sin querer)
+            // (hay que seguir empujando contra el borde: así no pasa sin querer; abajo, un poco más, por si ahí está el Dock)
+            if push < (bottom ? 70 : 40) { return pass }
             push = 0
             lock.lock(); inVR = true; lock.unlock()
             CGAssociateMouseAndMouseCursorPosition(0)
@@ -445,6 +448,67 @@ final class MacPhotos {
         guard let d = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(d, img, [kCGImageDestinationLossyCompressionQuality as String: quality] as CFDictionary)
         return CGImageDestinationFinalize(d) ? out as Data : nil
+    }
+}
+
+/// VRmin OS: las notificaciones de la Mac en el visor (como en visionOS). macOS no deja leerlas directamente: se leen
+/// los avisos que aparecen en pantalla (con el permiso de Accesibilidad, el mismo del mouse), solo mientras la pantalla
+/// de la Mac está en el visor, y se manda el título y el texto.
+final class NotifWatch {
+    static let shared = NotifWatch()
+    var send: (String) -> Void = { _ in }
+    private var timer: Timer?
+    private var seen = Set<String>()
+
+    func set(_ on: Bool) {
+        DispatchQueue.main.async { [self] in
+            if on, timer == nil, AXIsProcessTrusted() {
+                seen = Set(banners())   // (lo que ya estaba en pantalla no se manda)
+                timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.check() }
+                print("[avisos] Las notificaciones de la Mac pasan al visor")
+            } else if !on, let t = timer { t.invalidate(); timer = nil }
+        }
+    }
+
+    private func check() {
+        let now = banners()
+        for b in now where !seen.contains(b) {
+            let parts = b.components(separatedBy: "\u{1F}").filter { !$0.isEmpty }
+            guard !parts.isEmpty else { continue }
+            let o: [String: Any] = ["type": "notif", "title": parts[0], "body": parts.dropFirst().prefix(2).joined(separator: "\n")]
+            if let d = try? JSONSerialization.data(withJSONObject: o), let js = String(data: d, encoding: .utf8) { send(js) }
+        }
+        seen = Set(now)
+    }
+
+    /// Los avisos que se ven ahora: los textos de cada uno, juntos
+    private func banners() -> [String] {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first else { return [] }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        var wins: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXWindowsAttribute as CFString, &wins) == .success, let ws = wins as? [AXUIElement] else { return [] }
+        var out: [String] = []
+        for w in ws {
+            var texts: [String] = []
+            collect(w, &texts, 0)
+            if !texts.isEmpty { out.append(texts.joined(separator: "\u{1F}")) }
+        }
+        return out
+    }
+
+    private func collect(_ e: AXUIElement, _ texts: inout [String], _ depth: Int) {
+        if depth > 12 || texts.count > 6 { return }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role)
+        if (role as? String) == (kAXStaticTextRole as String) {
+            var v: CFTypeRef?
+            if AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &v) == .success, let t = v as? String,
+               !t.trimmingCharacters(in: .whitespaces).isEmpty { texts.append(t) }
+        }
+        var kids: CFTypeRef?
+        if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success, let ks = kids as? [AXUIElement] {
+            for k in ks { collect(k, &texts, depth + 1) }
+        }
     }
 }
 
@@ -2770,7 +2834,7 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
             cfg.showsCursor = true
-            cfg.queueDepth = 4
+            cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: cfg, delegate: nil)
             do {
                 try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
@@ -2828,6 +2892,9 @@ final class DeskEncoder {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        // VRmin OS: menos demora: el codificador no se guarda cuadros, y prefiere rapidez a exprimir la calidad
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
         // 60 cuadros por segundo; un escritorio cambia poco entre cuadros, así que 20 Mbps alcanzan
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitrate))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: DESK_FPS))
@@ -2971,7 +3038,7 @@ final class WindowStream: NSObject, SCStreamOutput {
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
         cfg.showsCursor = true
-        cfg.queueDepth = 4
+        cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
         if #available(macOS 14.0, *) { cfg.ignoreShadowsSingleWindow = true }
         return cfg
     }
@@ -3728,7 +3795,7 @@ final class Lobby {
             }
         case "deskcfg":
             // Escritorio y ventanas: resolución máxima, cuadros por segundo y calidad
-            let mw = min(max(m.maxw ?? DESK_MAX_W, 960), 3840), f = min(max(m.fps ?? DESK_FPS, 15), 60), mb = min(max(m.mbps ?? DESK_MBPS, 4), 80)
+            let mw = min(max(m.maxw ?? DESK_MAX_W, 960), 3840), f = min(max(m.fps ?? DESK_FPS, 15), 120), mb = min(max(m.mbps ?? DESK_MBPS, 4), 80)
             let restart = mw != DESK_MAX_W || f != DESK_FPS
             DESK_MAX_W = mw; DESK_FPS = f; DESK_MBPS = mb
             deskEncoder.setBitrate(mb * 1_000_000)
@@ -3850,6 +3917,7 @@ final class Lobby {
         depth3D = Depth3D(dataDir: dataDir, send: { [weak self] d in self?.sendNative(d) })
         DeskEncoder.depthHook = { [weak self] pb, sid in self?.depth3D.submit(pb, sid: sid) }
         ClipSync.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
         MacPhotos.shared.depth = { [weak self] img, done in
@@ -4006,6 +4074,7 @@ final class Lobby {
 
     private func toggleDesktop() {
         desktopOn.toggle()
+        NotifWatch.shared.set(desktopOn)   // VRmin OS: mientras la ves en el visor, sus notificaciones van al visor
         if #available(macOS 13.0, *) {
             if desktopOn {
                 let c = DesktopCapture()

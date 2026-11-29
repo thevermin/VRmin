@@ -109,7 +109,7 @@ final class DeskUi implements Link.Listener {
 
     private void sendCfg() {
         android.content.SharedPreferences p = root.getContext().getSharedPreferences("qvb", Context.MODE_PRIVATE);
-        Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + p.getInt("deskMaxW", 2560) + ",\"fps\":" + p.getInt("deskFps", 60)
+        Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + p.getInt("deskMaxW", 2560) + ",\"fps\":" + p.getInt("deskFps", 90)
                 + ",\"mbps\":" + p.getInt("deskMbps", 20) + ",\"audio\":\"" + p.getString("deskAudio", "mac") + "\"}");
     }
 }

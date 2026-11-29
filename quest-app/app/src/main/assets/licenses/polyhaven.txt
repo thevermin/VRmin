@@ -1,5 +1,4 @@
 Panoramic photos (assets/panos) from Poly Haven — https://polyhaven.com
 License: CC0 1.0 (public domain). No attribution required; credited with thanks.
-  lakeside_sunrise, secluded_beach, rogland_clear_night, alps_field, dikhololo_night
-  (dikhololo_night: from the 16K HDR, tonemapped to match Poly Haven's JPG, resized to 12K, left/right edges evened out,
-   ASTC-compressed; the sky mask is ours. Other photos: left/right edges evened out)
+  spiaggia_di_mondello, umhlanga_sunrise, kiara_1_dawn, immenstadter_horn
+  (from the 16K HDRs, tonemapped to match Poly Haven's JPGs, left/right edges evened out, ASTC-compressed)

@@ -1197,6 +1197,23 @@ static void lookUpCheck(const float fwd[3], float dt) {
     if (e->ExceptionCheck()) e->ExceptionClear();
 }
 
+/// VRmin OS: mirar hacia abajo un momento muestra la píldora que mueve todas las ventanas juntas; levantar la vista la saca
+static jmethodID g_jLookDown = nullptr;
+static bool g_moveAllHeld = false;   // (arrastrando la píldora: no se va aunque levantes la vista)
+static void lookDownCheck(const float fwd[3], float dt) {
+    static bool down = false;
+    static float held = 0;
+    if (g_moveAllHeld) { held = 0; return; }
+    const bool now = down ? fwd[1] < -0.30f : fwd[1] < -0.50f;   // (~30° para que aparezca; se va arriba de ~17°)
+    held = now != down ? held + dt : 0;
+    if (held < (now ? 0.35f : 0.9f)) return;
+    down = now; held = 0;
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jLookDown) return;
+    e->CallVoidMethod(g_act, g_jLookDown, (jboolean)down);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
+
 /// Miraste el reloj: abrir o cerrar el menú
 static void javaWatch() {
     JNIEnv *e = jenv();
@@ -1290,6 +1307,7 @@ struct UiPanel {
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
     float cornerPx = 0;                     // el redondeo de su vidrio, en píxeles de su imagen (0 = no se sabe)
+    bool pinned = false;                    // fijada: la píldora de abajo no la mueve (todavía no se puede fijar)
     float liftX = 0, liftV = 0;             // agarrada: se acerca; al soltarla vuelve con un resorte (posición y velocidad)
     float folOff[3] = {0, 0, 0};            // dónde está respecto de tu cabeza (derecha, arriba, adelante)
     float str3d = 0.009f;
@@ -1352,7 +1370,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 9 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 13 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -1923,7 +1941,8 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
-                    else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: la lista de fotos de la Mac
+                    else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);
+                    else if (t.find("\"type\":\"notif\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: una notificación de la Mac   // VRmin OS: la lista de fotos de la Mac
                     else if (t.find("\"clip\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: lo que copiaste en la Mac
                     else if (t.find("\"vmouse\"") != std::string::npos) {
                         // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
@@ -2809,6 +2828,12 @@ struct RealHands {
         bool ctlCamDraw = false, ctlCamBlob = false;
         XrPosef ctlPose{};
     } h[2];
+    // VRmin OS, como en visionOS: con las manos en posición de escribir, se ve tu teclado real (passthrough en un
+    // rectángulo debajo de tus manos, donde está el teclado)
+    XrTriangleMeshFB kbMesh = XR_NULL_HANDLE;
+    XrGeometryInstanceFB kbGeo = XR_NULL_HANDLE;
+    bool kbShown = false; double kbUntil = 0; bool kbInit = false;
+    float kbPos[3] = {0, 0, 0}, kbYaw = 0, kbW = 0.4f;
     XrTriangleMeshFB blob = XR_NULL_HANDLE;           // forma redondeada (si no hay modelo del control)
     std::vector<float> blobPN;                        // la misma, para dibujarla con la cámara
     std::vector<uint32_t> blobIdx;
@@ -2926,6 +2951,15 @@ static void realHandsInit(App &app) {
         XrResult r = g_rh.createGeo(app.session, &gci, &out);
         if (XR_FAILED(r)) { out = XR_NULL_HANDLE; g_rhErr = (int)r; g_rhE[step] = (int)r; }
     };
+    if (g_rh.createMesh && !g_rh.kbMesh) {   // el rectángulo del teclado (1 × 1 m; se escala)
+        static const XrVector3f kv[4] = {{-0.5f, 0, -0.5f}, {0.5f, 0, -0.5f}, {0.5f, 0, 0.5f}, {-0.5f, 0, 0.5f}};
+        static const uint32_t ki[6] = {0, 1, 2, 0, 2, 3};
+        XrTriangleMeshCreateInfoFB mci{XR_TYPE_TRIANGLE_MESH_CREATE_INFO_FB};
+        mci.windingOrder = XR_WINDING_ORDER_UNKNOWN_FB;
+        mci.vertexCount = 4; mci.vertexBuffer = kv; mci.triangleCount = 2; mci.indexBuffer = ki;
+        if (XR_FAILED(g_rh.createMesh(app.session, &mci, &g_rh.kbMesh))) g_rh.kbMesh = XR_NULL_HANDLE;
+    }
+    makeGeo(g_rh.kbMesh, g_rh.kbGeo, 1);
     for (int s = 0; s < 2; s++) makeGeo(g_rh.blob, g_rh.h[s].ctl, 1);
 
     // Seguimiento de manos y la malla de cada mano
@@ -3648,6 +3682,38 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_rh.bibo);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_rh.blobIdx.size() * 4, g_rh.blobIdx.data(), GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    // VRmin OS: tu teclado real, como en visionOS: las dos manos abajo, a la misma altura, juntas y con las palmas hacia
+    // abajo (escribiendo): se ve el teclado debajo de ellas (y un rato más, para poder mirarlo)
+    if (g_rh.kbGeo) {
+        const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
+        bool typing = false;
+        if (meta && L.active && R.active && L.palmOk && R.palmOk && L.edgeOk && R.edgeOk) {
+            const XrVector3f &a = L.palmPose.position, &b = R.palmPose.position;
+            float dx = b.x - a.x, dz = b.z - a.z, sep = sqrtf(dx * dx + dz * dz);
+            float midY = (a.y + b.y) / 2, below = app.headPos[1] - midY;
+            bool palmsDown = fabsf(L.palmN[1]) > 0.55f && fabsf(R.palmN[1]) > 0.55f;
+            typing = palmsDown && sep > 0.08f && sep < 0.55f && fabsf(a.y - b.y) < 0.10f && below > 0.25f && below < 0.95f;
+            if (typing) {
+                // el centro: entre las palmas y las puntas de los índices (ahí están las teclas), 3 cm más abajo
+                float c[3] = {(a.x + b.x) / 2, midY - 0.03f, (a.z + b.z) / 2};
+                if (L.tipOk && R.tipOk) { c[0] = c[0] * 0.5f + (L.tip[0] + R.tip[0]) * 0.25f; c[2] = c[2] * 0.5f + (L.tip[2] + R.tip[2]) * 0.25f; }
+                float yaw = atan2f(-dz, dx), w = sep + 0.24f;
+                float k = g_rh.kbInit ? 0.15f : 1.f;   // (suave: no tiembla)
+                for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (c[q] - g_rh.kbPos[q]) * k;
+                g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
+                g_rh.kbW += (w - g_rh.kbW) * k;
+                g_rh.kbInit = true;
+                g_rh.kbUntil = nowMs() + 1500;
+            }
+        }
+        if (meta && nowMs() < g_rh.kbUntil) {
+            XrPosef p{};
+            p.orientation = {0, sinf(g_rh.kbYaw / 2), 0, cosf(g_rh.kbYaw / 2)};
+            p.position = {g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]};
+            geoPose(g_rh.kbGeo, app.space, t, p, {g_rh.kbW, 1, 0.26f});
+            g_rh.kbShown = true;
+        } else if (g_rh.kbShown) { geoHide(g_rh.kbGeo, app.space, t, g_rh.kbShown); g_rh.kbInit = false; }
     }
 }
 
@@ -7366,13 +7432,14 @@ static void placePanel(App &app, UiPanel *p) {
             p->placed = true;
             return;
         }
-        if (n >= 0x82 && n <= 0x86) {
+        if (n >= 0x82 && n <= 0x87) {
             // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
             float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
             if (l < 1e-3f) { f[0] = 0; f[1] = 0; f[2] = -1; l = 1; }
-            float d = n == 0x82 ? 1.3f : 1.0f;   // (el inicio; la flechita, el centro de control y las ventanitas, a 1 m)
-            float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] + f[1] / l * d - (n == 0x82 ? 0.05f : 0.f), app.headPos[2] + f[2] / l * d};
+            float d = n == 0x82 ? 1.3f : n == 0x85 ? 0.8f : n == 0x87 ? 0.85f : 1.0f;   // (el inicio; la flechita y el centro de control, a 1 m; los avisos, más cerca que todo)
+            // (las notificaciones, arriba de la vista, como en visionOS)
+            float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] + f[1] / l * d - (n == 0x82 ? 0.05f : 0.f) + (n == 0x86 ? 0.24f : 0.f), app.headPos[2] + f[2] / l * d};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);
             p->placed = true;
@@ -7737,10 +7804,14 @@ static bool panelInGame(const UiPanel *p) {
 }
 
 static bool windowLike(const UiPanel *p);
+static std::atomic<bool> g_winsAway{false};   // VRmin OS: abriendo o jugando un juego: las ventanas se van (vuelven al terminar)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeWindowsAway(JNIEnv *, jclass, jboolean on) { g_winsAway = on; }
 static bool hiddenByLoading(const UiPanel *p) {
     const UiPanel *top = p;
     if (p->parent) for (UiPanel *q : g_ui) if (q->id == p->parent) top = q;
     if (top->id == LOADING_ID) return !g_loadingNow;
+    if (g_winsAway && windowLike(top)) return true;
     // VRmin OS, como en visionOS: con el Inicio abierto, las ventanas se ocultan (vuelven al cerrarlo o al abrir una app)
     if (!g_inGameNow && windowLike(top)) for (UiPanel *q : g_ui) if (q->id == WIDGET_BASE_ID + 0x82 && !q->dead && q->closeAt == 0) return true;
     return g_loadingNow && !top->hud;   // (la pantalla de carga es solo eso: ni menús ni ventanas)
@@ -7759,7 +7830,7 @@ static void markHot(int id) {
 }
 
 /// VRmin OS: el inicio, la flechita y el centro de control no tienen barrita (aparecen adonde mirás)
-static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x86; }
+static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x87; }
 /// VRmin OS: la barrita, el puntito y las esquinas son chicos (como en visionOS) y se ven del mismo tamaño a cualquier
 /// distancia: todo se mide en «k» (1 = a 1,3 m de vos)
 static float chromeK(const UiPanel *p) {
@@ -8035,7 +8106,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 float l = sqrtf(dot3(op, op));
                 if (l < 0.2f) continue;
                 const bool cur = p->curved && p->radius > 0.3f;
-                const float R = p->radius, m = 0.05f, bar = noBarOs(p) ? 0.f : 0.04f * chromeK(p);
+                // (margen amplio, unos 15° más allá de las ventanas: cerca de los bordes de una app no hay ninguna fuerza;
+                //  solo frena bastante más afuera, para que el puntero no se pierda)
+                const float R = p->radius, m = std::max(0.30f, 0.27f * l), bar = noBarOs(p) ? 0.f : 0.04f * chromeK(p);
                 const float hx = p->wm / 2 + m, top = p->hm / 2 + m, bot = -(p->hm / 2 + m + bar);
                 float py0 = 1e9f, py1 = -1e9f, pp0 = 1e9f, pp1 = -1e9f;
                 for (int i = 0; i <= 4; i++) for (int j = 0; j <= 2; j++) {
@@ -8156,7 +8229,12 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (hp.grab >= 0) {
             UiPanel *g = nullptr;
             for (UiPanel *p : g_ui) if (p->id == hp.grab && !p->dead) g = p;
-            if (!g || released) { if (g) saveLayout(g); hp.grab = -1; }
+            if (!g || released) {
+                if (g && g->id == WIDGET_BASE_ID + 0x87) { for (UiPanel *q : g_ui) if (windowLike(q) && !q->pinned) saveLayout(q); }   // (todas quedan donde las dejaste)
+                g_moveAllHeld = false;
+                else if (g) saveLayout(g);
+                hp.grab = -1;
+            }
             else {
                 // VRmin OS, como visionOS:
                 //  · acercar o alejar el control (o la mano) de tu cabeza tira o empuja la ventana, amplificado (y el joystick también)
@@ -8171,6 +8249,28 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 float k = std::min(1.f, mdt * 16.f);
                 float pos[3] = {g->pose.position.x + (tgt[0] - g->pose.position.x) * k, g->pose.position.y + (tgt[1] - g->pose.position.y) * k,
                                 g->pose.position.z + (tgt[2] - g->pose.position.z) * k};
+                g_moveAllHeld = g->id == WIDGET_BASE_ID + 0x87;
+                if (g->id == WIDGET_BASE_ID + 0x87) {
+                    // VRmin OS: la píldora de abajo mueve todas las ventanas juntas (menos las fijadas): lo que gira a tu
+                    // alrededor, sube o baja y se aleja o acerca la píldora, lo hacen todas
+                    float o0[3] = {g->pose.position.x - hpos[0], g->pose.position.y - hpos[1], g->pose.position.z - hpos[2]};
+                    float o1[3] = {pos[0] - hpos[0], pos[1] - hpos[1], pos[2] - hpos[2]};
+                    float r0 = sqrtf(o0[0] * o0[0] + o0[2] * o0[2]), r1 = sqrtf(o1[0] * o1[0] + o1[2] * o1[2]);
+                    float dyaw = atan2f(o1[0], -o1[2]) - atan2f(o0[0], -o0[2]);
+                    float dy = o1[1] - o0[1], kr = r0 > 0.2f ? r1 / r0 : 1.f;
+                    for (UiPanel *q : g_ui) {
+                        if (q == g || q->parent || q->hud || q->dead || q->pinned || !windowLike(q)) continue;
+                        float qx = q->pose.position.x - hpos[0], qz = q->pose.position.z - hpos[2];
+                        // girar alrededor de tu cabeza (para el mismo lado que la píldora) y escalar la distancia
+                        float ang = atan2f(qx, -qz) + dyaw, d = sqrtf(qx * qx + qz * qz) * kr;
+                        q->pose.position.x = hpos[0] + sinf(ang) * d;
+                        q->pose.position.z = hpos[2] - cosf(ang) * d;
+                        q->pose.position.y += dy;
+                        // su orientación gira lo mismo (no se la fuerza a mirarte: así quedan como estaban acomodadas)
+                        XrQuaternionf rq = {0, -sinf(dyaw / 2), 0, cosf(dyaw / 2)};
+                        q->pose.orientation = qmulq(rq, q->pose.orientation);
+                    }
+                }
                 g->pose.position = {pos[0], pos[1], pos[2]};
                 g->pose.orientation = facingTilt(pos, hpos);
                 r.len = hp.grabT; r.hit = true;
@@ -8217,8 +8317,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             }
             continue;
         }
-        // Agarrar la barrita para mover
-        if (pressed && hitKind[h] == 2 && hp.down < 0) {
+        // Agarrar la barrita para mover (la píldora de abajo se agarra entera: ella es la manija)
+        if (pressed && (hitKind[h] == 2 || (hitKind[h] == 1 && hitPanel[h] == WIDGET_BASE_ID + 0x87)) && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
             for (UiPanel *p : g_ui) if (p->id == hitPanel[h]) {
                 hp.grab = p->id; hp.grabT = best;
@@ -8844,9 +8944,12 @@ static bool renderPano(App &app, const XrView &view) {
                 uint32_t hd[5] = {0, 0, 0, 0, 0};
                 if (g_panoH >= 20) memcpy(hd, b, 20);
                 const uint32_t n = hd[4];
-                const GLenum fmt = app.srgb ? 0x93D4 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR */ : 0x93B4 /* GL_COMPRESSED_RGBA_ASTC_6x6_KHR */;
+                // (bloques de 6×6 o de 8×8: con 8×8 una foto de 16K ocupa la mitad)
+                const bool b8 = hd[2] == 8 && hd[3] == 8;
+                const GLenum fmt = b8 ? (app.srgb ? 0x93D7 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR */ : 0x93B7 /* GL_COMPRESSED_RGBA_ASTC_8x8_KHR */)
+                                      : (app.srgb ? 0x93D4 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR */ : 0x93B4 /* GL_COMPRESSED_RGBA_ASTC_6x6_KHR */);
                 size_t off = 20 + (size_t)n * 12;
-                bool ok = memcmp(b, "VRPA", 4) == 0 && hd[2] == 6 && hd[3] == 6 && n > 0 && n < 20 && off <= (size_t)g_panoH;
+                bool ok = memcmp(b, "VRPA", 4) == 0 && (b8 || (hd[2] == 6 && hd[3] == 6)) && n > 0 && n < 20 && off <= (size_t)g_panoH;
                 while (glGetError() != GL_NO_ERROR) { }   // (errores viejos de otra cosa)
                 for (uint32_t l = 0; ok && l < n; l++) {
                     uint32_t lv[3]; memcpy(lv, b + 20 + l * 12, 12);
@@ -9383,9 +9486,9 @@ void main() {
     gl_Position = VP * vec4(p, 1.0);
 })";
         const char *fs = R"(#version 300 es
-precision mediump float;
+precision highp float;        // (alta: con media, en una foto de 4096 la posición se redondeaba cada 4 píxeles y se veía borrosa)
 uniform sampler2D col;
-uniform highp float layer;    // (highp: tiene que ser igual que en el otro shader, si no el programa no se arma)
+uniform float layer;          // (alta, igual que en el otro shader: si no, el programa no se arma)
 uniform float asp;            // ancho / alto de la foto
 in vec2 uv;
 in float edge;
@@ -9397,7 +9500,7 @@ void main() {
     vec2 b = vec2(asp, 1.0) * 0.5 - 0.045;
     float r = length(max(abs(q) - b, 0.0)) - 0.045;
     float a = 1.0 - smoothstep(-0.006, 0.0, r);
-    if (layer > 0.5) a *= 1.0 - smoothstep(0.02, 0.06, edge);
+    if (layer > 0.5) a *= 1.0 - smoothstep(0.05, 0.12, edge);   // (solo en saltos grandes: si no, se rompían partes)
     o = vec4(c.rgb * a, a);
 })";
         g_spProg = glCreateProgram();
@@ -10176,9 +10279,10 @@ static void renderFrame(App &app) {
         app.roomMsSum += nowMs() - roomT0; app.roomMsN++;
         static double lastLog = 0;
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
-            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña", "aurora"};
+            static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña", "aurora",
+                                          "playa (Mondello)", "amanecer en el mar", "montañas al alba", "prado alpino"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 9 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 13 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -10265,6 +10369,7 @@ static void renderFrame(App &app) {
         float du = lastU > 0 ? std::min(0.1f, (float)(tu - lastU) / 1000.f) : 0.f;
         lastU = tu;
         if (!g_inGameNow) lookUpCheck(app.headFwd, du);
+        if (!g_inGameNow) lookDownCheck(app.headFwd, du);
     }
     // Ventanas fijadas a la vista: te siguen con un poco de demora (sin moverse con cada pequeño giro)
     {
@@ -10411,7 +10516,23 @@ static void renderFrame(App &app) {
     {
         // El indicador de rendimiento se ve también durante un juego
         std::lock_guard<std::mutex> lk(g_uiLock);
-        for (UiPanel *p : g_ui) {
+        // de la más lejana a la más cercana: así una ventana más cerca siempre tapa a la de atrás (si no, quedaba el
+        // orden en que se abrieron); los avisos (como el código del Host), siempre encima de todo
+        std::vector<UiPanel *> ord(g_ui.begin(), g_ui.end());
+        auto far2 = [&](const UiPanel *p) {
+            if (p->id == WIDGET_BASE_ID + 0x85) return -1.f;
+            float d[3] = {p->pose.position.x - headPose.position.x, p->pose.position.y - headPose.position.y, p->pose.position.z - headPose.position.z};
+            return dot3(d, d);
+        };
+        std::stable_sort(ord.begin(), ord.end(), [&](const UiPanel *a, const UiPanel *b) {
+            // (una barra o toolbar va justo después de su ventana: se ordena con la distancia de su ventana)
+            const UiPanel *pa = a, *pb = b;
+            for (UiPanel *q : g_ui) { if (a->parent && q->id == a->parent) pa = q; if (b->parent && q->id == b->parent) pb = q; }
+            float fa = far2(pa), fb = far2(pb);
+            if (fa != fb) return fa > fb;
+            return (a->parent != 0) < (b->parent != 0);
+        });
+        for (UiPanel *p : ord) {
             if (p->dead || !p->ready || !p->placed || nLayers >= MAXL - 3 || !panelShown(p)) continue;
             if (p->hud) continue;   // el indicador va al final, encima de todo
             if (!showPanels && !(g_inGameNow && panelInGame(p))) continue;   // en un juego: solo su menú y sus ventanas
@@ -10449,7 +10570,7 @@ static void renderFrame(App &app) {
     XrCompositionLayerPassthroughFB ptHands{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // (en un juego, con «Manos reales en el juego» y sin imágenes de la cámara de VRmin: encima del juego)
     if (g_rh.ok && g_realHands && (showUi || (g_inGameNow && g_gameHands)) && app.ptRunning && !useCam && nLayers < MAXL - 1 &&
-        (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown)) {
+        (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown || g_rh.kbShown)) {
         ptHands.layerHandle = g_rh.layer;
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptHands;
@@ -10631,6 +10752,7 @@ void android_main(android_app *a) {
     g_jMacs = env->GetMethodID(ac, "onMacs", "(Ljava/lang/String;)V");
     g_jWatch = env->GetMethodID(ac, "onWatch", "()V");
     g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
+    g_jLookDown = env->GetMethodID(ac, "onLookDown", "(Z)V");   // VRmin OS: miraste hacia abajo (la píldora que mueve todo)
     g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");
     g_jPortalDone = env->GetMethodID(ac, "onPortalDone", "()V");
     g_jEnvBlend = env->GetMethodID(ac, "onEnvBlend", "(F)V");

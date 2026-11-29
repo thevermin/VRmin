@@ -909,5 +909,10 @@ final class I18nEn {
         m.put("Conectá la Mac para ver fotos espaciales.", "Connect your Mac to see spatial photos.");
         m.put("Volver", "Back");
         m.put("Pantalla virtual de la Mac", "Mac Virtual Display");
+        m.put("En el visor", "On the headset");
+        m.put("En la Mac", "On the Mac");
+        m.put("Amanecer en el mar", "Sunrise at sea");
+        m.put("Montañas al alba", "Mountains at dawn");
+        m.put("Prado alpino", "Alpine meadow");
     }
 }

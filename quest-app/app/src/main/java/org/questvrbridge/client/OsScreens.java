@@ -46,6 +46,8 @@ final class OsScreens {
         void setEnvironment(int env);
         void setOpacity(float a);
         void setUltrawide(double aspect);
+        /** Por dónde sale el sonido de la Mac: "quest" (el visor) o "mac" */
+        void setDeskAudio(String where);
     }
 
     // ---------------------------------------------------------------- Juegos
@@ -160,6 +162,11 @@ final class OsScreens {
                     k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
             sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
             body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+            // el sonido de la Mac: en el visor o en la Mac (como en la pantalla virtual de visionOS)
+            body.addView(section(c, I18n.t("Sonido")));
+            boolean inQuest = "quest".equals(c.getSharedPreferences("qvb", Context.MODE_PRIVATE).getString("deskAudio", "mac"));
+            body.addView(chips(c, new String[]{I18n.t("En el visor"), I18n.t("En la Mac")}, inQuest ? 0 : 1,
+                    k -> a.setDeskAudio(k == 0 ? "quest" : "mac")), wrap(c, 0));
             String uwErr = st == null ? "" : st.optString("ultrawideErr");
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
             String mErr = st == null ? "" : st.optString("mouseErr");
@@ -212,7 +219,9 @@ final class OsScreens {
         int wi = 2;
         for (int i = 0; i < ws.length; i++) if (ws[i] == deskMaxW) wi = i;
         body.addView(chips(c, new String[]{I18n.t("Liviana"), I18n.t("Normal"), I18n.t("Nítida")}, wi, k -> a.setDeskQuality(ws[k], deskFps)), wrap(c, 0));
-        body.addView(chips(c, new String[]{"30 fps", "60 fps"}, deskFps <= 30 ? 0 : 1, k -> a.setDeskQuality(deskMaxW, k == 0 ? 30 : 60)), wrap(c, 8));
+        // (90: más fluida y con menos demora, como el visor; usa más Wi-Fi)
+        body.addView(chips(c, new String[]{"30 fps", "60 fps", "90 fps"}, deskFps <= 30 ? 0 : deskFps <= 60 ? 1 : 2,
+                k -> a.setDeskQuality(deskMaxW, k == 0 ? 30 : k == 1 ? 60 : 90)), wrap(c, 8));
         body.addView(section(c, I18n.t("Controles")));
         body.addView(note(c, I18n.t("Botón ≡ izquierdo: el Inicio · mantenerlo: todo delante tuyo · grip izquierdo + joystick: la perilla del lugar")));
         return window(c, I18n.t("Ajustes"), body, true);

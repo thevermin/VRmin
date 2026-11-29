@@ -72,6 +72,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetMenuAtDock(boolean on);
     static native void nativeSetClosable(int id, boolean on);
     static native void nativeSetCorner(int id, float px);
+    static native void nativeWindowsAway(boolean on);
     static native void nativeSetSpatial(int id, java.nio.ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float x0, float y0, float x1, float y1);
     static native void nativeSetLayoutFile(String path);
     static native void nativeSet3DStrength(float s);
@@ -192,6 +193,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             else t.text(o.optString("text"));
         };
         startClipboard();
+        Link.notif = this::showNotif;
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -986,6 +988,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             // Las apps, como en visionOS (las que todavía no andan, apagadas)
             items = new HomeUi.Item[]{
                     app("gamepad", "Juegos", 0xFFFF5C7A, 0xFFE0244F, GAMES_ID),
+                    // (la Mac: abre su tarjeta arriba, en el centro de control, como la pantalla virtual de visionOS)
+                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openControl(true); }).colors(0xFF9AA6BC, 0xFF5A6478),
                     app("globe", "Navegador", 0xFF4FB0FF, 0xFF0A6CFF, BROWSER_ID),
                     app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
@@ -1056,7 +1060,57 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
     }
 
+    /// Miraste hacia abajo: aparece la píldora que mueve todas las ventanas juntas; al levantar la vista, se va
+    private static final int MOVE_ALL_ID = Widgets.BASE_ID + 0x87;
+    void onLookDown(boolean down) {
+        runOnUiThread(() -> {
+            if (!down) { closePanel(MOVE_ALL_ID); return; }
+            if (panels.containsKey(MOVE_ALL_ID) || panels.containsKey(HOME_ID) || panels.containsKey(CONTROL_ID) || loading.active() || awayAt > 0) return;
+            Panel p = createPanel(MOVE_ALL_ID, 140, 56, meters(140, 0.85f), false);
+            if (p != null) show(p, HomeUi.movePill(p.pres.getContext()));
+        });
+    }
+
     private boolean ccMac;   // (el centro de control muestra la pantalla virtual de la Mac)
+
+    // ---------------------------------------------------------------- las ventanas durante un juego
+    private long awayAt;            // (cuándo se fueron; 0 = están)
+    private boolean awaySawGame, awayTv;
+
+    /** Al abrir un juego, todo se va (apps, la pantalla de la Mac y los widgets); vuelve igual al terminar */
+    private void windowsAway() {
+        if (awayAt > 0) return;
+        awayAt = SystemClock.uptimeMillis(); awaySawGame = false;
+        awayTv = panels.containsKey(TV_ID);
+        if (awayTv) closeTv();   // (la pantalla de la Mac no se sigue mandando durante el juego; vuelve en su lugar)
+        closePanel(HOME_ID); closePanel(CONTROL_ID); closePanel(KEYBOARD_ID);
+        nativeWindowsAway(true);
+        OsLog.i("Juego: las ventanas se van (la pantalla de la Mac estaba " + (awayTv ? "abierta" : "cerrada") + ")");
+    }
+
+    private void windowsBack() {
+        awayAt = 0;
+        nativeWindowsAway(false);
+        if (awayTv) showMacScreen();
+        awayTv = false;
+        OsLog.i("Juego terminado: las ventanas vuelven como estaban");
+    }
+
+    // ---------------------------------------------------------------- notificaciones de la Mac
+    private static final int NOTIF_ID = Widgets.BASE_ID + 0x86;
+    private final Runnable notifGone = () -> closePanel(NOTIF_ID);
+
+    /** Arriba de la vista, unos segundos (tocarla la cierra) */
+    private void showNotif(org.json.JSONObject o) {
+        if (awayAt > 0) return;   // (jugando, no molesta)
+        closePanel(NOTIF_ID);
+        Panel p = createPanel(NOTIF_ID, 380, 84, meters(380, 1.0f), false);
+        if (p == null) return;
+        show(p, HomeUi.notification(p.pres.getContext(), o.optString("title"), o.optString("body"), v -> closePanel(NOTIF_ID)));
+        ui.removeCallbacks(notifGone);
+        ui.postDelayed(notifGone, 6000);
+        OsLog.i("Notificación de la Mac: " + o.optString("title"));
+    }
 
     /** Cambió algo de la conexión: la app Mac (si está abierta) y la pantalla virtual del centro de control */
     private void refreshMacUi() {
@@ -1470,13 +1524,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
                 : id == MAC_ID ? OsScreens.mac(c, osActions)
                 : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity,
-                        prefs().getInt("deskMaxW", 2560), prefs().getInt("deskFps", 60), osActions);
+                        prefs().getInt("deskMaxW", 2560), prefs().getInt("deskFps", 90), osActions);
         show(p, v);
     }
 
     /// La Mac mandó su estado: se actualizan las pantallas abiertas (solo si cambió lo que muestran)
     private void refreshApps() {
         org.json.JSONObject st = Link.I.state();
+        if (awayAt > 0) {   // ¿terminó el juego (o no llegó a abrirse)? las ventanas vuelven
+            boolean g = st != null && st.optBoolean("game");
+            if (g) awaySawGame = true;
+            else if (awaySawGame || st == null || (!st.optBoolean("busy") && SystemClock.uptimeMillis() - awayAt > 120000)) windowsBack();
+        }
         String key = (st == null ? "" : st.optJSONArray("games") + "|" + st.optBoolean("busy") + st.optBoolean("game") + st.optString("gameName")
                 + st.optDouble("ultrawide", 0) + st.optString("ultrawideErr") + st.optString("mouseErr"))
                 + "|" + Link.I.isConnected() + Link.I.macs().size() + (Link.I.target() == null ? "" : Link.I.target().name);
@@ -1489,7 +1548,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private final OsScreens.Actions osActions = new OsScreens.Actions() {
-        @Override public void play(String gameId) { lastGameId = gameId; Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
+        @Override public void play(String gameId) {
+            lastGameId = gameId;
+            Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}");
+            showGame(); closePanel(GAMES_ID);
+            windowsAway();
+        }
         @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
         @Override public void quitGame() {
             showAlert(3, I18n.t("¿Cerrar el juego?"), I18n.t("Lo que no guardaste se pierde."), I18n.t("Cancelar"), I18n.t("Cerrar"),
@@ -1525,6 +1589,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     + ",\"audio\":\"" + prefs().getString("deskAudio", "mac") + "\"}");
             renderApp(SETTINGS_ID);
             OsLog.i("Calidad de la pantalla de la Mac: " + maxW + " px, " + fps + " fps");
+        }
+        @Override public void setDeskAudio(String where) {
+            prefs().edit().putString("deskAudio", where).apply();
+            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + prefs().getInt("deskFps", 90)
+                    + ",\"mbps\":" + prefs().getInt("deskMbps", 20) + ",\"audio\":\"" + where + "\"}");
+            refreshMacUi();
+            OsLog.i("Sonido de la Mac: " + where);
         }
         @Override public void openMac() { closePanel(GAMES_ID); openControl(true); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }

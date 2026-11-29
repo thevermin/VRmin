@@ -42,6 +42,8 @@ final class Link {
     /** VRmin OS: las fotos de la Mac (tipo 1 miniatura · 2 foto · 3 profundidad, su id y la imagen) y sus respuestas de texto */
     interface PhotoSink { void image(int kind, String id, byte[] img); void text(JSONObject o); }
     static volatile PhotoSink photos;
+    /** VRmin OS: una notificación de la Mac (title, body) */
+    static volatile java.util.function.Consumer<JSONObject> notif;
     /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
     static volatile java.util.function.Consumer<JSONObject> clip;
     private static final String TAG = "QVB2D";
@@ -474,6 +476,7 @@ final class Link {
             JSONObject o = new JSONObject(t);
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
             if ("photos".equals(o.optString("type"))) { PhotoSink ps = photos; if (ps != null) ui.post(() -> ps.text(o)); return; }
+            if ("notif".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notif; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;
