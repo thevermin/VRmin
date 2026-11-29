@@ -244,7 +244,6 @@ final class MouseBridge {
             if loc.x != park.x || loc.y != park.y {
                 mx = loc.x - park.x; my = loc.y - park.y
                 CGWarpMouseCursorPosition(park)
-                var jx: Int32 = 0, jy: Int32 = 0; CGGetLastMouseDelta(&jx, &jy)
             }
             pendX += mx; pendY += my
             moved += 1
