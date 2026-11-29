@@ -128,7 +128,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetNativeDesk(boolean on);
-    static native void nativeTyping();   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
+    static native void nativeTyping();
+    static native void nativeLoadSplats(String path, int env);   // VRmin OS: una sala 3D (Gaussian splats)
+    static native boolean nativeSplatsReady(int env);   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -181,8 +183,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         // Como en visionOS: arranca en el último lugar que elegiste (la Playa la primera vez), pero en 0%:
         // ves tu cuarto y con la perilla (grip izquierdo + joystick) lo vas trayendo
+        Panos.init(this);
         int env0 = prefs().getInt("lastPlace", 10);
-        if (!Panos.isPano(env0)) env0 = 10;
+        if (!Panos.isPlace(env0)) env0 = 10;
         prefs().edit().putInt("env", env0).putInt("lastPlace", env0).putInt("envBlend", 0).apply();
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
@@ -1272,7 +1275,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Elegir un lugar (tu cuarto o el lago). Al elegir el lago, el ambiente vuelve a verse entero.
     private void pickEnvironment(int e) {
         prefs().edit().putInt("env", e).apply();
-        if (Panos.isPano(e)) prefs().edit().putInt("lastPlace", e).apply();
+        if (Panos.isPlace(e)) prefs().edit().putInt("lastPlace", e).apply();
         if (e != 3) { prefs().edit().putInt("envBlend", 100).apply(); nativeSetEnvBlend(1f); }
         Panos.load(this, e, () -> { if (prefs().getInt("env", 3) == e) setEnvironment(e); });   // (la foto primero; después se cambia de lugar)
         if (panels.containsKey(SETTINGS_ID)) renderApp(SETTINGS_ID);

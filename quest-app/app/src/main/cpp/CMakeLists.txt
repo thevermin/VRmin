@@ -12,6 +12,13 @@ add_library(quickjs STATIC quickjs/quickjs.c quickjs/libregexp.c quickjs/libunic
 target_compile_definitions(quickjs PRIVATE _GNU_SOURCE)
 target_compile_options(quickjs PRIVATE -O2 -w)
 
-add_library(qvbclient SHARED main.cpp widgets.cpp widgets_jni.cpp)
+# Salas de Gaussian splats: la biblioteca de Niantic (MIT) lee .spz y .ply (fijada a una versión exacta)
+include(FetchContent)
+set(SPZ_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(SPZ_BUILD_PYTHON_BINDINGS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(spz GIT_REPOSITORY https://github.com/nianticlabs/spz.git GIT_TAG d5abdee9b37c426a0b66b961c3d43b5857a24f4f)
+FetchContent_MakeAvailable(spz)
+
+add_library(qvbclient SHARED main.cpp widgets.cpp widgets_jni.cpp splats.cpp)
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -u ANativeActivity_onCreate")
-target_link_libraries(qvbclient quickjs native_app_glue OpenXR::openxr_loader android log EGL GLESv3 mediandk camera2ndk aaudio nativewindow z)
+target_link_libraries(qvbclient quickjs native_app_glue OpenXR::openxr_loader android log EGL GLESv3 mediandk camera2ndk aaudio nativewindow z spz::spz)

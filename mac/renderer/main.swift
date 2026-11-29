@@ -165,7 +165,6 @@ final class MouseBridge {
     private var active = false, inVR = false
     private var push = 0.0
     private var park = CGPoint.zero   // (dónde queda quieto el puntero de la Mac mientras el mouse está en el visor)
-    private var lastLoc = CGPoint.zero
     private var moved = 0
     private var bounds = CGRect.zero
     private var tap: CFMachPort?
@@ -210,7 +209,8 @@ final class MouseBridge {
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
-            if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
+            if type == .keyDown { TypingWatch.shared.key(ev, send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
+            if type == .leftMouseDown { TypingWatch.shared.reset() }   // (otro lugar: lo escrito hasta ahora ya no va)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
@@ -227,7 +227,7 @@ final class MouseBridge {
             lock.lock(); inVR = true; lock.unlock()
             CGAssociateMouseAndMouseCursorPosition(0)
             Self.noWarpPause()
-            park = p; lastLoc = p; moved = 0
+            park = p; moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
             print("[mouse] El mouse pasó al visor")
@@ -235,16 +235,17 @@ final class MouseBridge {
         }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            // (si macOS no deja quieto el puntero de la Mac, se mide cuánto se movió y se lo devuelve a su lugar)
+            // el puntero de la Mac queda quieto donde salió (si no, se ve moverse por la pantalla de la Mac y se va a
+            // cualquier lado). Si macOS lo movió, lo que se movió desde ahí es el movimiento (y vuelve a su lugar); si no
+            // lo movió (está contra el borde, o macOS lo dejó quieto), vale el movimiento del mouse.
+            // (antes se sumaba también el salto de reubicarlo: eso hacía la «fuerza» y los saltos del puntero del visor)
             var mx = dx, my = dy
             let loc = ev.location
-            // (lo que se movió desde el último evento, no desde donde quedó estacionado: si no, cada evento sin movimiento
-            //  sumaba la distancia entera y el puntero del visor saltaba)
-            if mx == 0 && my == 0 { mx = loc.x - lastLoc.x; my = loc.y - lastLoc.y }
-            lastLoc = loc
-            // (solo si se fue lejos: cada vez que se lo reubica, macOS frena el mouse un instante, y eso se sentía como una
-            //  «fuerza» en todas las ventanas del visor)
-            if abs(loc.x - park.x) > 150 || abs(loc.y - park.y) > 150 { CGWarpMouseCursorPosition(park); lastLoc = park }
+            if loc.x != park.x || loc.y != park.y {
+                mx = loc.x - park.x; my = loc.y - park.y
+                CGWarpMouseCursorPosition(park)
+                var jx: Int32 = 0, jy: Int32 = 0; CGGetLastMouseDelta(&jx, &jy)
+            }
             pendX += mx; pendY += my
             moved += 1
             if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
@@ -304,7 +305,7 @@ final class MouseBridge {
             pendX = 0; pendY = 0
             CGAssociateMouseAndMouseCursorPosition(0)
             Self.noWarpPause()
-            park = CGEvent(source: nil)?.location ?? park; lastLoc = park   // (queda quieto donde estaba)
+            park = CGEvent(source: nil)?.location ?? park   // (queda quieto donde estaba)
             print("[mouse] El mouse pasó al visor (miraste otra ventana)")
         }
     }
@@ -326,25 +327,40 @@ final class MouseBridge {
 final class TypingWatch {
     static let shared = TypingWatch()
     private var pending = false
-    func key(_ send: @escaping (String) -> Void) {
-        guard !pending else { return }
-        pending = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [self] in   // (después de que la tecla llegó al campo)
-            pending = false
-            let text = Self.fieldText()
-            if let d = try? JSONSerialization.data(withJSONObject: ["type": "typing", "text": text]), let js = String(data: d, encoding: .utf8) { send(js) }
+    private var typed = ""   // (por si el campo no se puede leer: lo que se tecleó desde el último clic o Enter)
+    func reset() { DispatchQueue.main.async { [self] in typed = "" } }
+    func key(_ ev: CGEvent, _ send: @escaping (String) -> Void) {
+        let code = ev.getIntegerValueField(.keyboardEventKeycode)
+        let cmd = ev.flags.contains(.maskCommand) || ev.flags.contains(.maskControl)
+        let chars = NSEvent(cgEvent: ev)?.characters ?? ""
+        DispatchQueue.main.async { [self] in
+            if code == 36 || code == 76 || code == 53 { typed = "" }            // Enter, Esc
+            else if code == 51 { if !typed.isEmpty { typed.removeLast() } }     // borrar
+            else if !cmd, let c = chars.unicodeScalars.first, c.value >= 32, c.value != 127, !(0xF700...0xF8FF).contains(c.value) {
+                typed = String((typed + chars).suffix(80))
+            }
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [self] in   // (después de que la tecla llegó al campo)
+                pending = false
+                // del campo si se puede leer (una contraseña: nada); si no, lo tecleado
+                let field = Self.fieldText()
+                if field == "" { typed = "" }   // (una contraseña o un campo vacío: lo tecleado tampoco se muestra)
+                let text = field ?? typed
+                if let d = try? JSONSerialization.data(withJSONObject: ["type": "typing", "text": text]), let js = String(data: d, encoding: .utf8) { send(js) }
+            }
         }
     }
     /// La línea donde está el cursor, hasta el cursor (los últimos 80 caracteres)
-    private static func fieldText() -> String {
+    private static func fieldText() -> String? {
         let sys = AXUIElementCreateSystemWide()
         var f: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return "" }
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return nil }
         let el = f as! AXUIElement
         var sub: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success, (sub as? String) == (kAXSecureTextFieldSubrole as String) { return "" }
         var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let full = v as? String else { return "" }
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let full = v as? String else { return nil }
         var end = full.utf16.count
         var r: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success, let r, CFGetTypeID(r) == AXValueGetTypeID() {

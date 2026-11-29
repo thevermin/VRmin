@@ -1376,7 +1376,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 13 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 39 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -2438,13 +2438,7 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
-    if (roundShape > 3.5) {
-        // VRmin OS: el borde de tu teclado real: oscuro y difuminado hacia afuera, con esquinas redondas (como visionOS)
-        vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
-        vec2 q = abs(p) - vec2(aspect, 1.0) + 0.45;
-        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.45;   // (0 en el borde redondeado, negativo adentro)
-        a *= mix(0.1, 1.0, smoothstep(-soft, 0.0, d));
-    } else if (roundShape > 2.5) {
+    if (roundShape > 2.5) {
         // VRmin OS: una píldora de bordes limpios (como la barrita, el puntito y las esquinas de visionOS)
         vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
         float d = length(vec2(max(abs(p.x) - (aspect - 1.0), 0.0), p.y)) - 1.0;
@@ -2847,8 +2841,6 @@ struct RealHands {
     } h[2];
     // VRmin OS, como en visionOS: con las manos en posición de escribir, se ve tu teclado real (passthrough en un
     // rectángulo debajo de tus manos, donde está el teclado)
-    XrTriangleMeshFB kbMesh = XR_NULL_HANDLE;
-    XrGeometryInstanceFB kbGeo = XR_NULL_HANDLE;
     bool kbShown = false; double kbUntil = 0; bool kbInit = false;
     float kbPos[3] = {0, 0, 0}, kbYaw = 0, kbW = 0.4f;
     XrTriangleMeshFB blob = XR_NULL_HANDLE;           // forma redondeada (si no hay modelo del control)
@@ -2972,15 +2964,6 @@ static void realHandsInit(App &app) {
         XrResult r = g_rh.createGeo(app.session, &gci, &out);
         if (XR_FAILED(r)) { out = XR_NULL_HANDLE; g_rhErr = (int)r; g_rhE[step] = (int)r; }
     };
-    if (g_rh.createMesh && !g_rh.kbMesh) {   // el rectángulo del teclado (1 × 1 m; se escala)
-        static const XrVector3f kv[4] = {{-0.5f, 0, -0.5f}, {0.5f, 0, -0.5f}, {0.5f, 0, 0.5f}, {-0.5f, 0, 0.5f}};
-        static const uint32_t ki[6] = {0, 1, 2, 0, 2, 3};
-        XrTriangleMeshCreateInfoFB mci{XR_TYPE_TRIANGLE_MESH_CREATE_INFO_FB};
-        mci.windingOrder = XR_WINDING_ORDER_UNKNOWN_FB;
-        mci.vertexCount = 4; mci.vertexBuffer = kv; mci.triangleCount = 2; mci.indexBuffer = ki;
-        if (XR_FAILED(g_rh.createMesh(app.session, &mci, &g_rh.kbMesh))) g_rh.kbMesh = XR_NULL_HANDLE;
-    }
-    makeGeo(g_rh.kbMesh, g_rh.kbGeo, 1);
     for (int s = 0; s < 2; s++) makeGeo(g_rh.blob, g_rh.h[s].ctl, 1);
 
     // Seguimiento de manos y la malla de cada mano
@@ -3704,20 +3687,18 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_rh.blobIdx.size() * 4, g_rh.blobIdx.data(), GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     }
-    // VRmin OS: tu teclado real, como en visionOS: las dos manos abajo, a la misma altura, juntas y con las palmas hacia
-    // abajo (escribiendo): se ve el teclado debajo de ellas (y un rato más, para poder mirarlo)
-    if (g_rh.kbGeo) {
+    // VRmin OS: tu teclado real, como en visionOS: mientras escribís en el teclado de la Mac (ella avisa con cada tecla),
+    // se ve debajo de tus manos (y un rato más, para poder mirarlo). Apoyar las manos en una mesa no lo prende.
+    {
         const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
         bool typing = false;
         // (lo más seguro: la Mac avisa cuando apretás una tecla; las manos dicen dónde está el teclado)
         const bool macTyping = nowMs() < g_typingUntil.load();
-        if ((show || macTyping) && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
+        if (macTyping && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
             const XrVector3f &a = L.palmPose.position, &b = R.palmPose.position;
             float dx = b.x - a.x, dz = b.z - a.z, sep = sqrtf(dx * dx + dz * dz);
             float midY = (a.y + b.y) / 2, below = app.headPos[1] - midY;
-            bool palmsDown = fabsf(L.palmN[1]) > 0.55f && fabsf(R.palmN[1]) > 0.55f;
-            bool shape = sep > 0.06f && sep < 0.6f && fabsf(a.y - b.y) < 0.12f && below > 0.2f && below < 1.0f;
-            typing = shape && (macTyping || (palmsDown && L.edgeOk && R.edgeOk));
+            typing = sep > 0.06f && sep < 0.6f && fabsf(a.y - b.y) < 0.12f && below > 0.2f && below < 1.0f;
             if (typing) {
                 // el centro: entre las palmas y las puntas de los índices (ahí están las teclas), 3 cm más abajo
                 float c[3] = {(a.x + b.x) / 2, midY - 0.03f, (a.z + b.z) / 2};
@@ -3734,13 +3715,9 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (escribiendo sin que se vean las manos un momento: sigue donde estaba)
         if (macTyping && g_rh.kbInit && !typing) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1000);
         g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
-        if (g_kbWant && app.ptRunning) {
-            XrPosef p{};
-            p.orientation = {0, sinf(g_rh.kbYaw / 2), 0, cosf(g_rh.kbYaw / 2)};
-            p.position = {g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]};
-            geoPose(g_rh.kbGeo, app.space, t, p, {g_rh.kbW, 1, 0.26f});
-            g_rh.kbShown = true;
-        } else if (g_rh.kbShown) { geoHide(g_rh.kbGeo, app.space, t, g_rh.kbShown); g_rh.kbInit = false; }
+        // (se ve abriendo la sala alrededor del teclado, con el borde difuminado: ver applyKeyboard)
+        if (g_kbWant && app.ptRunning && g_rh.kbInit) g_rh.kbShown = true;
+        else if (g_rh.kbShown) { g_rh.kbShown = false; g_rh.kbInit = false; }
     }
 }
 
@@ -6245,7 +6222,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     mul4(P, V, VP);
     const float eye[3] = {view.pose.position.x, view.pose.position.y, view.pose.position.z};
     // Manos reales con la imagen de la cámara (borde difuminado)
-    drawCamHands(app, e, VP, eye);
+    if (!g_rh.kbShown) drawCamHands(app, e, VP, eye);   // (escribiendo, tus manos ya se ven con el teclado real)
     const float right[3] = {V[0], V[4], V[8]}, up[3] = {V[1], V[5], V[9]};
 
     glUseProgram(app.lineProg);
@@ -6253,20 +6230,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     glBindVertexArray(app.lineVao);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    // Tu teclado real: el recorte del passthrough con el borde suave (si no, es un rectángulo de corte duro)
-    if (g_rh.kbShown) {
-        const float yw = g_rh.kbYaw, hw = g_rh.kbW / 2, hd = 0.13f;
-        const float R[3] = {cosf(yw), 0, -sinf(yw)}, F[3] = {-sinf(yw), 0, -cosf(yw)};
-        const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-        float q[20];
-        for (int j = 0; j < 4; j++) {
-            for (int a = 0; a < 3; a++) q[j * 5 + a] = g_rh.kbPos[a] + R[a] * cr[j][0] * hw + F[a] * cr[j][1] * hd + (a == 1 ? 0.002f : 0.f);
-            q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
-        }
-        glUniform1f(app.uRound, 4); glUniform1f(app.uAspect, hw / hd); glUniform1f(app.uSoft, 0.55f);
-        glUniform4f(app.uCol, 0.02f, 0.02f, 0.02f, 0.92f);
-        drawQuad(app, q);
-    }
     // Teletransporte: una curva de puntos y un círculo donde vas a aparecer
     if (teleport && !app.tpArc.empty()) {
         const float right[3] = {V[0], V[4], V[8]}, upv[3] = {V[1], V[5], V[9]};
@@ -7012,9 +6975,11 @@ static void processLed(App &app, const uint8_t *data, int lw, int lh) {
 
 struct TvInfo { XrPosef pose; float wm, hm; };
 
+static bool renderSplats(App &app, const XrView &view);
 static void renderLake(App &app, const XrView &view);
 static bool renderPano(App &app, const XrView &view);
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
+    if (g_env >= 20) { if (!renderSplats(app, view)) renderLake(app, view); return; }   // (la escena 3D, o el lago mientras carga)
     if (g_env >= 5) { if (!renderPano(app, view)) renderLake(app, view); return; }   // (la foto, o el lago dibujado mientras carga)
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
@@ -9103,6 +9068,42 @@ static void panoUploadStep(App &app) {
     }
 }
 
+// VRmin OS: salas de Gaussian splats (splats.cpp). Números de sala 20 en adelante: la incluida y las tuyas.
+void splatsLoad(const char *path, int env);
+int splatsStep();
+int splatsLoading();
+float splatsGround();
+void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear);
+static int g_splatEnv = -1;   // (la sala de splats que ya está en el procesador gráfico)
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSplatsReady(JNIEnv *, jclass, jint e) { return g_splatEnv == e; }
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeLoadSplats(JNIEnv *env, jclass, jstring path, jint e) {
+    const char *p = env->GetStringUTFChars(path, nullptr);
+    splatsLoad(p, (int)e);
+    env->ReleaseStringUTFChars(path, p);
+}
+
+/// Una sala de splats: escena 3D de verdad (te podés mover y mirar alrededor de las cosas). Empieza donde empezó la
+/// escena, mirando hacia donde mirabas, con su piso sobre tu piso.
+static bool renderSplats(App &app, const XrView &view) {
+    if (g_splatEnv != g_env) return false;
+    float P[16], V[16];
+    projMatrix(view.fov, P);
+    viewMatrix(view.pose, V);
+    const float c = -app.fwd[2], s = -app.fwd[0];   // (gira la escena: su «adelante» hacia el tuyo)
+    const float g = splatsGround();
+    float M[16] = {c, 0, -s, 0,  0, 1, 0, 0,  s, 0, c, 0,  app.anc[0], -g, app.anc[2], 1};
+    const float v[3] = {view.pose.position.x - M[12], view.pose.position.y - M[13], view.pose.position.z - M[14]};
+    const float head[3] = {c * v[0] - s * v[2], v[1], s * v[0] + c * v[2]};
+    glClearColor(0.035f, 0.04f, 0.05f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    GLint vpv[4]; glGetIntegerv(GL_VIEWPORT, vpv);
+    splatsDraw(V, P, M, (float)vpv[2], (float)vpv[3], head, app.srgb);
+    return true;
+}
+
 static bool renderPano(App &app, const XrView &view) {
     if (!app.panoTex || app.panoEnv != g_env) return false;
     {   // la profundidad y las nubes de este lugar (o nada)
@@ -9507,6 +9508,60 @@ static void applyDial(App &app, const XrView &view, float r) {
     glUniformMatrix3fv(app.mRot, 1, GL_FALSE, m);
     glUniform3fv(app.mFwd, 1, app.dialFwd);
     glUniform1f(app.mAng, r * ((float)M_PI + 0.8f));
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+}
+
+/// VRmin OS, como visionOS: la sala se abre alrededor de tu teclado real con un borde muy difuminado (se ve el
+/// passthrough que está debajo). Rectángulo redondeado sobre el plano del teclado.
+static GLuint g_kbProg = 0;
+static void applyKeyboard(App &app, const XrView &view) {
+    if (!g_kbProg) {
+        const char *vs = R"(#version 300 es
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    uv = (p + 1.0) * 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+        const char *fs = R"(#version 300 es
+precision highp float;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 eye, kb, kr, kf;   // tu ojo; el centro del teclado y sus ejes (derecha y hacia adelante)
+uniform vec2 hsz;               // medio ancho y medio fondo
+in vec2 uv;
+out vec4 o;
+void main() {
+    vec3 d = rot * normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    float m = 0.0;
+    if (d.y < -0.02) {
+        vec3 p = eye + d * ((kb.y - eye.y) / d.y) - kb;
+        vec2 q = abs(vec2(dot(p, kr), dot(p, kf))) - hsz + 0.05;
+        float s = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.05;   // (negativo adentro, en metros)
+        m = 1.0 - smoothstep(-0.04, 0.07, s);                              // (borde muy suave, sobre todo hacia afuera)
+        m = clamp(m + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 128.0, 0.0, 1.0);
+    }
+    o = vec4(1.0 - m);
+})";
+        g_kbProg = glCreateProgram();
+        glAttachShader(g_kbProg, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(g_kbProg, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(g_kbProg);
+    }
+    const float yw = g_rh.kbYaw;
+    glUseProgram(g_kbProg);
+    glUniform4f(glGetUniformLocation(g_kbProg, "tanLRDU"), tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(glGetUniformLocation(g_kbProg, "rot"), 1, GL_FALSE, m);
+    glUniform3f(glGetUniformLocation(g_kbProg, "eye"), view.pose.position.x, view.pose.position.y, view.pose.position.z);
+    glUniform3f(glGetUniformLocation(g_kbProg, "kb"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
+    glUniform3f(glGetUniformLocation(g_kbProg, "kr"), cosf(yw), 0, -sinf(yw));
+    glUniform3f(glGetUniformLocation(g_kbProg, "kf"), -sinf(yw), 0, -cosf(yw));
+    glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2, 0.14f);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ZERO, GL_SRC_COLOR);
     glBindVertexArray(app.vao);
@@ -10241,6 +10296,7 @@ static void renderFrame(App &app) {
     if (fgOn || fgFill) fgUpdate(app, fgFill);
     g_frameGenOn = fgOn || fgFill;
     panoUploadStep(app);   // VRmin OS: la foto de un lugar, de a partes
+    g_splatEnv = splatsStep();   // VRmin OS: una sala de splats, de a partes
     // Pantalla de carga y cambio de sala (con la misma transición que al entrar: la sala que se va se cierra y la nueva se abre)
     g_loadingNow = g_loading && !showVideo && !g_vigia;
     {
@@ -10384,6 +10440,7 @@ static void renderFrame(App &app) {
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
+            if (g_rh.kbShown && app.hasPassthrough) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));
@@ -10441,7 +10498,7 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f)) && !showVideo) {
+    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown)) && !showVideo) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         if (app.hasPassthrough && app.ptLayer) {
             ptl.layerHandle = app.ptLayer;
@@ -10722,8 +10779,9 @@ static void renderFrame(App &app) {
     // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)
     if (g_rh.ok && app.ptRunning && nLayers < MAXL - 1 &&
         ((g_realHands && (showUi || (g_inGameNow && g_gameHands)) && !useCam &&
-          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown))
-         || (showUi && g_rh.kbShown))) {
+          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown) &&
+          !g_rh.kbShown)
+         )) {
         ptHands.layerHandle = g_rh.layer;
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptHands;

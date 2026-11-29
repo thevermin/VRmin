@@ -914,5 +914,6 @@ final class I18nEn {
         m.put("Amanecer en el mar", "Sunrise at sea");
         m.put("Montañas al alba", "Mountains at dawn");
         m.put("Prado alpino", "Alpine meadow");
+        m.put("Fuente", "Fountain");
     }
 }
