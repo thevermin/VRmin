@@ -827,7 +827,7 @@ final class MenuUi implements Link.Listener {
     }
 
     private void header(String title, String sub) {
-        TextView h = Ui.label(ctx, title, 34, Ui.TEXT, true);
+        TextView h = Ui.label(ctx, title, embedded ? 24 : 34, Ui.TEXT, true);   // (en la app Ajustes nueva, más chico)
         h.setLetterSpacing(-0.01f);
         content.addView(h);
         if (sub != null) {
@@ -1707,15 +1707,15 @@ final class MenuUi implements Link.Listener {
                 pageHeader(I18n.t("Manos"), I18n.t("Cómo se ven tus manos y tus controles en la sala."));
                 toggle(content, null, I18n.t("Seguimiento de manos"), I18n.t("Apagado, VRmin usa solo los controles: no sigue tus manos, ni sus gestos, ni el menú en la mano."),
                         prefs().getBoolean("handTracking", true), on -> { prefs().edit().putBoolean("handTracking", on).apply(); host.setHandTracking(on); });
-                toggle(content, null, I18n.t("Ver tus manos reales"), I18n.t("Con los controles se ven los controles; sin controles, tus manos (nunca las dos cosas a la vez)"),
-                        prefs().getBoolean("realHands", true), on -> { prefs().edit().putBoolean("realHands", on).apply(); host.setRealHands(on); });
+                if (!embedded) toggle(content, null, I18n.t("Ver tus manos reales"), I18n.t("Con los controles se ven los controles; sin controles, tus manos (nunca las dos cosas a la vez)"),
+                        prefs().getBoolean("realHands", true), on -> { prefs().edit().putBoolean("realHands", on).apply(); host.setRealHands(on); });   // (en Ajustes nuevos está arriba)
                 noteMore(content, I18n.t("Puede bajar un poco el rendimiento."), I18n.t("Ver tus manos reales"),
                         I18n.t("Ver tus manos reales puede bajar un poco el rendimiento. Si notás tirones, apagalo.") + "\n\n"
                                 + I18n.t("Para que el borde de tus manos se vea suave, VRmin usa las cámaras del visor (te pide permiso una vez). Sin ese permiso se ven con el borde marcado."));
                 block(content).addView(slider(I18n.t("Color de las manos"), "handSat", 50, p -> host.setHandColor(p / 50f * 0.8f)));
                 block(content).addView(slider(I18n.t("Suavidad del borde"), "edgeSoft", 60, p -> host.setEdgeSoft(p / 100f)));
-                toggle(content, null, I18n.t("Abrir el menú mirando la mano"), I18n.t("Mirá el borde de la mano, del lado del meñique, durante un momento"),
-                        prefs().getBoolean("palmMenu", true), on -> { prefs().edit().putBoolean("palmMenu", on).apply(); host.setWatch(on); });
+                if (!embedded) toggle(content, null, I18n.t("Abrir el menú mirando la mano"), I18n.t("Mirá el borde de la mano, del lado del meñique, durante un momento"),
+                        prefs().getBoolean("palmMenu", true), on -> { prefs().edit().putBoolean("palmMenu", on).apply(); host.setWatch(on); });   // (VRmin OS no lo usa)
                 break;
 
             case "laser":

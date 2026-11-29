@@ -93,6 +93,9 @@ static std::atomic<int> g_sock{-1};
 static std::mutex g_sendLock;
 static std::atomic<bool> g_running{true};
 static std::atomic<int> g_targetFps{90};
+static std::atomic<bool> g_saver{true};   // VRmin OS: ahorro de batería (fuera de los juegos, el visor a 72 Hz)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetSaver(JNIEnv *, jclass, jboolean on) { g_saver = on; }
 static std::atomic<bool> g_needKey{true};
 static std::atomic<uint32_t> g_framesIn{0}, g_framesDecoded{0}, g_framesDropped{0}, g_audioChunks{0};
 static std::string g_serverName;
@@ -1346,6 +1349,10 @@ static std::atomic<bool> g_menuAtDock{false};       // VRmin OS: el menú se abr
 static float g_watchNow[3] = {0, 1.2f, -0.4f};      // dónde está el reloj ahora
 static bool g_watchNowOk = false;
 static std::atomic<int> g_laserColor{0};       // 0 ámbar (el clásico), 1 blanco, 2 celeste, 3 verde, 4 rojo, 5 violeta, 6 rosa, 7 amarillo
+// VRmin OS: el color de todo (el del láser, que se elige en Ajustes › Apariencia)
+static const float ACCENT_RGB[8][3] = {{0.90f, 0.66f, 0.29f}, {0.94f, 0.94f, 0.95f}, {0.35f, 0.75f, 1.0f}, {0.35f, 0.95f, 0.55f},
+                                       {1.0f, 0.33f, 0.30f}, {0.72f, 0.45f, 1.0f}, {1.0f, 0.45f, 0.75f}, {0.95f, 0.92f, 0.35f}};
+static const float *accentRGB() { return ACCENT_RGB[std::min(7, std::max(0, g_laserColor.load()))]; }
 static std::atomic<float> g_laserGain{1.f};    // intensidad del láser (0,15 a 1,7; 1 = normal)
 // Ajustes de imagen (filtros): brillo, contraste, saturación, nitidez, calidez
 static std::mutex g_imgLock;
@@ -3935,6 +3942,8 @@ uniform float sat;         // saturación (el usuario la ajusta)
 uniform float soft;        // suavidad del borde (0 a 1)
 uniform float flatSurf;    // 1: superficie plana (portal): sin borde por ángulo, solo el difuminado propio
 uniform float onlyOver;    // 1: sala passthrough: solo se dibuja delante de una pantalla (afuera ya se ve tu mano real)
+uniform vec3 dialFwd;      // (con la perilla a medias: donde se ve la sala, la mano sí; donde se ve tu cuarto, solo sobre una pantalla)
+uniform float dialAng;
 uniform float kbOn;        // VRmin OS: tu teclado real se ve: encima de él, la mano real (no la dibujada)
 uniform vec3 kbC, kbR, kbF;
 uniform vec2 kbH;
@@ -3959,7 +3968,9 @@ void main() {
                             * smoothstep(lim2.x, lim2.x * 0.92, uv2.x) * smoothstep(lim2.y, lim2.y * 0.86, uv2.y) : 0.0;
     float inImg = max(w1, w2);
     if (inImg <= 0.001) discard;
-    if (onlyOver > 0.5) {
+    vec3 dirN = normalize(wp - eye);
+    float placeHere = 1.0 - smoothstep(dialAng - 0.75, dialAng, acos(clamp(dot(dirN, dialFwd), -1.0, 1.0)));
+    if (onlyOver > 0.5 && placeHere < 0.5) {
         // ¿hay una pantalla detrás de este punto (entre el punto y lo que está atrás)? si no, no se dibuja
         vec3 dir = wp - eye;
         bool over = false;
@@ -4205,8 +4216,13 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
             }
         }
         // (durante un juego el juego tapa el passthrough: ahí las manos van en todos lados, no solo sobre las pantallas)
-        const bool only = g_env == 3 && app.hasPassthrough && !g_inGameNow;
+        // tu cuarto real a la vista (passthrough, o un lugar con la perilla por debajo del 100%): ahí tus manos reales ya
+        // se ven, así que la mano dibujada solo va delante de una pantalla; donde se ve el lugar, sí se dibuja
+        const float bl = g_envBlend.load();
+        const bool only = (g_env == 3 || bl < 0.999f) && app.hasPassthrough && !g_inGameNow;
         glUniform1f(cOnlyOver, only ? 1.f : 0.f);
+        glUniform3fv(glGetUniformLocation(g_camProg, "dialFwd"), 1, app.dialFwd);
+        glUniform1f(glGetUniformLocation(g_camProg, "dialAng"), g_env == 3 ? -10.f : bl * ((float)M_PI + 0.8f));
 
         glUniform1i(cNRect, nR);
         if (nR > 0) { glUniform3fv(cRc, nR, RC); glUniform3fv(cRa, nR, RA); glUniform3fv(cRb, nR, RB); }
@@ -4321,6 +4337,7 @@ static XrVector2f getVec2(App &app, XrAction a, int h) {
 static void applyRefreshRate(App &app) {
     int want = g_targetFps.load();
     if (g_frameGenMode == 1 && g_inGameNow) want = 120;   // completar cuadros: el visor a lo máximo que pueda
+    if (g_saver.load() && !g_inGameNow) want = 72;        // (trabajando: 72 Hz alcanza y gasta bastante menos batería)
     if (!app.hasRefresh || !app.xrRequestDisplayRefreshRateFB || want == app.appliedFps) return;
     uint32_t n = 0;
     app.xrEnumerateDisplayRefreshRatesFB(app.session, 0, &n, nullptr);
@@ -6289,7 +6306,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
                                         : c[a] + (right[a] * cr[j][0] + upv[a] * cr[j][1]) * k;
                 q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
             }
-            if (app.tpOk) glUniform4f(app.uCol, 0.90f, 0.66f, 0.29f, last ? 0.85f : 0.7f);   // ámbar (el color de la app)
+            if (app.tpOk) glUniform4f(app.uCol, accentRGB()[0], accentRGB()[1], accentRGB()[2], last ? 0.85f : 0.7f);   // el color de la app
             else glUniform4f(app.uCol, 1.0f, 0.35f, 0.3f, last ? 0.6f : 0.5f);
             drawQuad(app, q);
         }
@@ -6300,7 +6317,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         const float k = 0.004f;
         const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
         glUniform1f(app.uRound, 1);
-        glUniform4f(app.uCol, 0.90f, 0.66f, 0.29f, 0.85f);
+        glUniform4f(app.uCol, accentRGB()[0], accentRGB()[1], accentRGB()[2], 0.85f);
         for (size_t i = 0; i + 2 < g_portal.trail.size(); i += 6) {
             const float *c = &g_portal.trail[i];
             float q[20];
@@ -6322,7 +6339,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
         }
         glUniform1f(app.uRound, 1);
-        glUniform4f(app.uCol, 0.90f, 0.66f, 0.29f, 0.5f + 0.4f * g_watchProg.load());
+        glUniform4f(app.uCol, accentRGB()[0], accentRGB()[1], accentRGB()[2], 0.5f + 0.4f * g_watchProg.load());
         drawQuad(app, q);
     }
     // Barritas debajo de cada ventana (para moverlas, como en visionOS)
@@ -6388,10 +6405,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         glUniform1f(app.uRound, 0);
         // Color: clásico (blanco y ámbar al apuntar a algo) o uno fijo, más fuerte al apuntar a algo
         // El color elegido (ámbar = el clásico); sin apuntar a una pantalla o ventana, la mitad de opaco
-        static const float LASER[8][3] = {{0.90f, 0.66f, 0.29f}, {0.94f, 0.94f, 0.95f}, {0.35f, 0.75f, 1.0f}, {0.35f, 0.95f, 0.55f},
-                                          {1.0f, 0.33f, 0.30f}, {0.72f, 0.45f, 1.0f}, {1.0f, 0.45f, 0.75f}, {0.95f, 0.92f, 0.35f}};
-        int lc = g_laserColor.load();
-        const float *col = LASER[lc];
+        const float *col = accentRGB();
         float alpha = (r.hit ? 0.9f : 0.45f) * gain;
         glUniform4f(app.uCol, col[0], col[1], col[2], std::min(1.f, alpha));
         drawQuad(app, v);
@@ -9206,7 +9220,7 @@ void main() { o = vec4(col, 1.0); })";
     glUniform1i(glGetUniformLocation(G, "pano"), 0);
     glBindVertexArray(g_grassVao);
     glDisable(GL_CULL_FACE);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 5, 45000);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 5, 28000);
     glBindVertexArray(0);
 }
 
@@ -9341,7 +9355,7 @@ void main() {
         vec3 e = eye - org;
         float b = dot(e, dw), ee = dot(e, e);
         s = dw;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 3; i++) {   // (3 vueltas alcanzan para moverte unos centímetros, y cuesta menos)
             float dd = distAt(s);
             tHit = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
             s = normalize(e + dw * tHit);

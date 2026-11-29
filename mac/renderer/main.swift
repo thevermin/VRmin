@@ -87,6 +87,7 @@ final class BuiltinDim {
     /// a ser pantallas aparte en su lugar de antes (y macOS les devuelve sus ventanas).
     private var externalOff = false
     private var mirrored: [CGDirectDisplayID: CGPoint] = [:]   // (cada monitor que se puso en espejo, y dónde estaba)
+    private var blackTimer: DispatchSourceTimer?   // (lo mantiene en negro)
     private func externals(_ on: Bool) {
         if on {
             guard !externalOff else { return }
@@ -104,23 +105,28 @@ final class BuiltinDim {
                 else { CGCancelDisplayConfiguration(cfg); print("[pantalla] macOS no aceptó poner los monitores externos en espejo") }
             }
             externalOff = true
-            // (en negro, y otra vez durante unos segundos: al armar el espejo macOS les vuelve a poner sus colores un
-            //  rato después, y el monitor seguía mostrando lo mismo que el visor)
-            for (i, t) in [0.3, 1.2, 2.5, 4.0, 6.0, 9.0].enumerated() {
-                DispatchQueue.global().asyncAfter(deadline: .now() + t) { [self] in
-                    lock.lock(); defer { lock.unlock() }
-                    guard externalOff else { return }
-                    var okN = 0
-                    let zero = [CGGammaValue](repeating: 0, count: 2)
-                    for d in ext {
-                        var r = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1)
-                        if r != .success { r = CGSetDisplayTransferByTable(d, 2, zero, zero, zero) }
-                        if r == .success { okN += 1 } else if i == 0 { print("[pantalla] macOS no dejó apagar un monitor externo (\(r.rawValue))") }
-                    }
-                    if i == 0 { print("[pantalla] \(okN) de \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor") }
+            // (en negro, y se vuelve a poner en negro cada 1,5 s mientras dure: macOS les devuelve sus colores un rato
+            //  después de armar el espejo, y a veces otra vez más tarde; el monitor volvía a mostrar lo mismo que el visor)
+            blackTimer?.cancel()
+            let tm = DispatchSource.makeTimerSource(queue: .global())
+            var first = true
+            tm.schedule(deadline: .now() + 0.3, repeating: 1.5)
+            tm.setEventHandler { [self] in
+                lock.lock(); defer { lock.unlock() }
+                guard externalOff else { return }
+                var okN = 0
+                let zero = [CGGammaValue](repeating: 0, count: 2)
+                for d in ext {
+                    var r = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1)
+                    if r != .success { r = CGSetDisplayTransferByTable(d, 2, zero, zero, zero) }
+                    if r == .success { okN += 1 } else if first { print("[pantalla] macOS no dejó apagar un monitor externo (\(r.rawValue))") }
                 }
+                if first { print("[pantalla] \(okN) de \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor"); first = false }
             }
+            tm.resume()
+            blackTimer = tm
         } else if externalOff {
+            blackTimer?.cancel(); blackTimer = nil
             if !mirrored.isEmpty {
                 var cfg: CGDisplayConfigRef?
                 if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {

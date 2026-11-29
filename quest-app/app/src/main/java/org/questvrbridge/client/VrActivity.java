@@ -130,7 +130,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
-    static native void nativeTyping();   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
+    static native void nativeTyping();
+    static native void nativeSetSaver(boolean on);   // VRmin OS: ahorro de batería (fuera de los juegos, 72 Hz)   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -187,6 +188,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (!Panos.isPlace(env0)) env0 = 10;
         prefs().edit().putInt("env", env0).putInt("lastPlace", env0).putInt("envBlend", 0).apply();
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
+        WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
+        nativeSetSaver(prefs().getBoolean("saver", true));
+        prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
@@ -761,6 +765,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         TextView body = Ui.label(c, I18n.t("Fuera de las ventanas, pellizcá con la mano del láser (o apretá el gatillo) y, sin soltar, recorré el contorno de lo que querés ver con la punta del índice o del control. Al soltar, el portal queda listo."), 16, Ui.TEXT2, false);
         body.setPadding(0, Ui.dp(c, 8), 0, 0);
         box.addView(body);
+        box.setClickable(true);
+        box.setOnClickListener(v -> closePortalHint());   // (tocarlo también lo cierra)
         show(p, box);
     }
     private void closePortalHint() {
@@ -803,7 +809,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     /** El portal quedó listo (llega en el hilo de dibujo). */
-    void onPortalDone() { runOnUiThread(MenuUi::portalDone); }
+    void onPortalDone() { runOnUiThread(() -> { MenuUi.portalDone(); closePortalHint(); }); }   // (listo: el cartel se va)
     @Override public void setLaserNoTouch(boolean on) { nativeSetLaserNoTouch(on); }
     @Override public void setHandGestures(boolean on) { nativeSetHandGestures(on); }
     @Override public void setHeight(float m) { nativeSetHeight(m); nativeSetVigiaHeight(MenuUi.vigiaHeight(prefs())); }
@@ -1424,10 +1430,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setRealHands(boolean on) { osActions.setRealHands(on); }
         @Override public void setDeskQuality(int maxW, int fps) { osActions.setDeskQuality(maxW, fps); }
         @Override public boolean portalOn() { return portalNow; }
-        @Override public void setPortal(boolean on) { portalNow = on; VrActivity.this.setPortal(on); if (on) showPortalHint(); }
+        @Override public void setPortal(boolean on) { portalNow = on; VrActivity.this.setPortal(on); if (on) showPortalHint(); else closePortalHint(); }
         @Override public boolean widgetOn(String file) { return isWidgetOn(file); }
         @Override public void setWidget(String file, boolean on) { VrActivity.this.setWidget(file, on); }
         @Override public void openMacApp() { bringApp(MAC_ID); }
+        @Override public void setSaver(boolean on) { prefs().edit().putBoolean("saver", on).apply(); nativeSetSaver(on); }
+        @Override public void setAccent(int i) {
+            WidgetKit.setAccent(i);
+            prefs().edit().putInt("accent", i).putInt("laserCol", i).apply();
+            nativeSetLaser(i, Math.max(0.15f, prefs().getInt("laserK", 60) / 60f));
+            refresh();
+            for (int id : new int[]{GAMES_ID, MAC_ID}) if (panels.containsKey(id)) renderApp(id);   // (las demás se ven con el color nuevo al volver a dibujarse)
+        }
         @Override public void report() { if (Link.I.state() != null) Link.I.send("{\"type\":\"report\"}"); }
         @Override public void quitApp() { VrActivity.this.quitApp(); }
         @Override public void refresh() { if (settingsApp != null) { settingsApp.dispose(); settingsApp = null; } renderApp(SETTINGS_ID); }

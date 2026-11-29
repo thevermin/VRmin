@@ -25,11 +25,12 @@ final class Ui {
     static final int BG = Color.rgb(20, 20, 22);
     static final int SEL = Color.argb(34, 255, 255, 255);    // elegido sin énfasis
     static final int FILL = Color.argb(16, 255, 255, 255);   // filas y tarjetas
-    static final int ACCENT = Color.rgb(242, 182, 90);       // ámbar (el de VRmin OS)
-    static final int ACCENT_TEXT = Color.rgb(242, 194, 122); // ámbar claro (texto sobre gris)
-    static final int ACCENT_DARK = Color.rgb(26, 19, 8);     // texto sobre ámbar
-    static final int ACCENT_SEL = Color.argb(41, 230, 168, 74);   // fondo de lo elegido (pestaña)
-    static final int ACCENT_SEG = Color.argb(56, 230, 168, 74);   // opción elegida
+    // (el color de todo: lo cambia WidgetKit.setAccent)
+    static int ACCENT = Color.rgb(242, 182, 90);       // ámbar (el de VRmin OS)
+    static int ACCENT_TEXT = Color.rgb(242, 194, 122); // ámbar claro (texto sobre gris)
+    static int ACCENT_DARK = Color.rgb(26, 19, 8);     // texto sobre ámbar
+    static int ACCENT_SEL = Color.argb(41, 230, 168, 74);   // fondo de lo elegido (pestaña)
+    static int ACCENT_SEG = Color.argb(56, 230, 168, 74);   // opción elegida
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     static int dp(Context c, float v) { return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f); }

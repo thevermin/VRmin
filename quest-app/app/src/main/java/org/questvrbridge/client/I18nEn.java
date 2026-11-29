@@ -914,6 +914,11 @@ final class I18nEn {
         m.put("Amanecer en el mar", "Sunrise at sea");
         m.put("Montañas al alba", "Mountains at dawn");
         m.put("Prado alpino", "Alpine meadow");
+        m.put("Ahorro de batería", "Battery saver");
+        m.put("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota.", "Outside games the headset runs at 72 Hz: it lasts much longer and you barely notice.");
+        m.put("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas.", "Over windows and in places. In your room you already see them.");
+        m.put("El de los botones, lo elegido, el láser y el puntero.", "Buttons, selections, the laser and the pointer.");
+        m.put("Blanco", "White");
         m.put("Buscar", "Search");
         m.put("No encontré nada parecido.", "Nothing similar found.");
         m.put("Apariencia", "Appearance");

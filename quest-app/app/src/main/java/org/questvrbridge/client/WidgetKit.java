@@ -27,8 +27,27 @@ final class WidgetKit {
     static boolean light = false;
     static float opacity = 0.66f;
 
-    static final int ACCENT = Color.rgb(242, 182, 90);
-    static final int ON_ACCENT = Color.rgb(31, 22, 8);
+    // VRmin OS: el color de todo (lo eligen en Ajustes › Apariencia; ámbar de fábrica). Los mismos 8 que el láser.
+    static final int[] ACCENTS = {Color.rgb(242, 182, 90), Color.rgb(238, 238, 242), Color.rgb(94, 186, 255), Color.rgb(96, 222, 140),
+            Color.rgb(255, 98, 92), Color.rgb(184, 120, 255), Color.rgb(255, 120, 186), Color.rgb(242, 232, 92)};
+    static final String[] ACCENT_NAMES = {"Ámbar", "Blanco", "Celeste", "Verde", "Rojo", "Violeta", "Rosa", "Amarillo"};
+    static int ACCENT = ACCENTS[0];
+    static int ON_ACCENT = Color.rgb(31, 22, 8);
+    static int accentIndex = 0;
+
+    /** Cambia el color de todo (también el de las pantallas de VRmin de antes). Texto oscuro o claro encima, según el color. */
+    static void setAccent(int i) {
+        accentIndex = Math.max(0, Math.min(ACCENTS.length - 1, i));
+        int c = ACCENTS[accentIndex];
+        ACCENT = c;
+        double lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c);
+        ON_ACCENT = lum > 150 ? Color.rgb(24, 20, 14) : Color.WHITE;
+        Ui.ACCENT = c;
+        Ui.ACCENT_TEXT = Color.rgb(Math.min(255, Color.red(c) + 14), Math.min(255, Color.green(c) + 14), Math.min(255, Color.blue(c) + 14));
+        Ui.ACCENT_DARK = ON_ACCENT;
+        Ui.ACCENT_SEL = Color.argb(41, Color.red(c), Color.green(c), Color.blue(c));
+        Ui.ACCENT_SEG = Color.argb(56, Color.red(c), Color.green(c), Color.blue(c));
+    }
     static final Typeface MONO = Typeface.create("monospace", Typeface.NORMAL);
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);

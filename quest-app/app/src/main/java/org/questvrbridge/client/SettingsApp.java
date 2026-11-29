@@ -40,6 +40,8 @@ final class SettingsApp {
         void setWidget(String file, boolean on);
         void openMacApp();
         void report();
+        void setAccent(int i);
+        void setSaver(boolean on);
         void quitApp();
         void refresh();
     }
@@ -56,6 +58,7 @@ final class SettingsApp {
             new Entry(0, "Idioma", "language ingles español english", null),
             new Entry(0, "Abrir el teclado solo", "teclado escribir campo keyboard", null),
             new Entry(0, "Solo por cable USB-C", "cable usb wifi conexion red", null),
+            new Entry(0, "Ahorro de batería", "bateria energia carga duracion consumo hz", null),
             new Entry(1, "Calidad de la pantalla de la Mac", "calidad nitidez resolucion fps fluidez escritorio", null),
             new Entry(1, "Conexión con la Mac", "conectar emparejar codigo red mac", null),
             new Entry(1, "Escritorio y ventanas", "ancho pixeles mbps sonido codec monitores", "desk"),
@@ -64,13 +67,12 @@ final class SettingsApp {
             new Entry(2, "Calidad de los juegos", "juegos calidad hz fps mbps foveated sgsr escala campo de vision index vive", "games"),
             new Entry(3, "Lugar", "sala fondo ambiente paisaje entorno playa prado montañas mar", null),
             new Entry(3, "Portal al cuarto real", "portal cuarto real ver afuera passthrough mundo", null),
-            new Entry(4, "Tus manos", "manos reales virtuales seguimiento tracking", null),
+            new Entry(4, "Ver tus manos reales", "manos reales seguimiento tracking camara", null),
             new Entry(4, "Manos: color y borde", "manos color borde suavidad seguimiento", "hands"),
             new Entry(4, "Gestos", "gestos pellizco sin controles jugar con las manos", "gestures"),
-            new Entry(4, "Láser", "laser puntero rayo color intensidad", "laser"),
-            new Entry(4, "Menú mirando la mano", "menu reloj palma mano muñeca", null),
             new Entry(5, "Tu altura", "altura sentado de pie parado piso", "height"),
             new Entry(5, "Girar y desplazarte", "girar giro rotar caminar teletransporte mareo viñeta", "move"),
+            new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero", null),
             new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
             new Entry(6, "Indicador de rendimiento", "rendimiento fps mbps demora indicador estadisticas", null),
             new Entry(7, "Ayuda", "ayuda tutoriales como se usa", null),
@@ -266,6 +268,8 @@ final class SettingsApp {
         b.addView(OsScreens.chips(c, new String[]{"English", "Español"}, I18n.english() ? 0 : 1, k -> { I18n.setLang(k == 0 ? "en" : "es"); h.refresh(); }), OsScreens.wrap(c, 0));
         toggle(b, I18n.t("Abrir el teclado solo"), I18n.t("Cuando tocás un lugar para escribir en la Mac."), h.prefs().getBoolean("kbAuto", true),
                 on -> h.prefs().edit().putBoolean("kbAuto", on).apply());
+        toggle(b, I18n.t("Ahorro de batería"), I18n.t("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota."), h.prefs().getBoolean("saver", true),
+                on -> h.setSaver(on));
         toggle(b, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi)."), h.prefs().getBoolean("cableOnly", false),
                 on -> { h.prefs().edit().putBoolean("cableOnly", on).apply(); h.menuHost().setCableOnly(on); });
     }
@@ -304,12 +308,9 @@ final class SettingsApp {
     }
 
     private void hands(LinearLayout b) {
-        b.addView(OsScreens.section(c, I18n.t("Tus manos")));
-        boolean real = h.prefs().getBoolean("realHands", true);
-        b.addView(OsScreens.chips(c, new String[]{I18n.t("Tus manos reales"), I18n.t("Manos virtuales")}, real ? 0 : 1, k -> { h.setRealHands(k == 0); drawRight(); }), OsScreens.wrap(c, 0));
-        toggle(b, I18n.t("Menú mirando la mano"), I18n.t("Mirá el borde de la mano, del lado del meñique, un momento."), h.prefs().getBoolean("palmMenu", true),
-                on -> { h.prefs().edit().putBoolean("palmMenu", on).apply(); h.menuHost().setWatch(on); });
-        advanced(b, new String[]{"Manos: color y borde", "Gestos", "Láser"}, new String[]{"hands", "gestures", "laser"});
+        toggle(b, I18n.t("Ver tus manos reales"), I18n.t("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas."), h.prefs().getBoolean("realHands", true),
+                on -> h.setRealHands(on));
+        advanced(b, new String[]{"Manos: color y borde", "Gestos"}, new String[]{"hands", "gestures"});
     }
 
     private void movement(LinearLayout b) {
@@ -318,11 +319,28 @@ final class SettingsApp {
     }
 
     private void looks(LinearLayout b) {
+        b.addView(OsScreens.section(c, I18n.t("Color")));
+        LinearLayout sw = new LinearLayout(c);
+        sw.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < WidgetKit.ACCENTS.length; i++) {
+            final int k = i;
+            View dot = new View(c);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(WidgetKit.ACCENTS[i]);
+            if (i == WidgetKit.accentIndex) g.setStroke(dp(3), WidgetKit.text());
+            dot.setBackground(g);
+            dot.setContentDescription(I18n.t(WidgetKit.ACCENT_NAMES[i]));
+            dot.setClickable(true);
+            dot.setOnClickListener(v -> h.setAccent(k));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            if (i > 0) lp.leftMargin = dp(10);
+            sw.addView(dot, lp);
+        }
+        b.addView(sw, OsScreens.wrap(c, 2));
+        b.addView(OsScreens.note(c, I18n.t("El de los botones, lo elegido, el láser y el puntero.")));
         b.addView(OsScreens.section(c, I18n.t("Transparencia de las ventanas")));
-        float[] ops = {0.5f, 0.66f, 0.8f, 0.95f};
-        int oi = 1;
-        for (int i = 0; i < ops.length; i++) if (Math.abs(ops[i] - WidgetKit.opacity) < 0.03f) oi = i;
-        b.addView(OsScreens.chips(c, new String[]{I18n.t("Mucha"), I18n.t("Normal"), I18n.t("Poca"), I18n.t("Nada")}, oi, k -> { h.setOpacity(ops[k]); drawRight(); }), OsScreens.wrap(c, 0));
+        b.addView(slider(Math.round((1f - (WidgetKit.opacity - 0.35f) / 0.63f) * 100), p -> h.setOpacity(0.98f - p / 100f * 0.63f)));
         toggle(b, I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora, como un widget."), h.widgetOn("performance.js"),
                 on -> h.setWidget("performance.js", on));
     }
@@ -360,13 +378,51 @@ final class SettingsApp {
         col.addView(OsScreens.text(c, name, 16, true));
         if (sub != null) { TextView s = OsScreens.text(c, sub, 13, false); s.setTextColor(WidgetKit.sub()); col.addView(s); }
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        final boolean[] state = {on};
-        TextView sw = OsScreens.button(c, on ? I18n.t("Sí") : I18n.t("No"), on, null);
-        sw.setOnClickListener(v -> { state[0] = !state[0]; set.accept(state[0]); drawRight(); });
-        r.addView(sw);
+        r.addView(new Switch(c, on, v -> { set.accept(v); drawRight(); }), new LinearLayout.LayoutParams(dp(52), dp(30)));
+        r.setClickable(true);
+        r.setOnClickListener(v -> { set.accept(!on); drawRight(); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(10);
         b.addView(r, lp);
+    }
+
+    /** Interruptor como el de visionOS: una píldora que se llena del color de la app, con la bolita a un lado. */
+    private static final class Switch extends View {
+        private final boolean on;
+        private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        Switch(Context c, boolean on, java.util.function.Consumer<Boolean> set) {
+            super(c);
+            this.on = on;
+            setClickable(true);
+            setOnClickListener(v -> set.accept(!this.on));
+            setContentDescription(on ? I18n.t("Sí") : I18n.t("No"));
+        }
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float w = getWidth(), hh = getHeight(), r = hh / 2;
+            pt.setColor(on ? WidgetKit.ACCENT : Color.argb(70, 255, 255, 255));
+            cv.drawRoundRect(0, 0, w, hh, r, r, pt);
+            pt.setColor(Color.WHITE);
+            float k = r - hh * 0.1f;
+            cv.drawCircle(on ? w - r : r, r, k, pt);
+        }
+    }
+
+    /** Un deslizador (0 a 100): avisa al soltarlo. */
+    private View slider(int value, java.util.function.IntConsumer set) {
+        android.widget.SeekBar s = new android.widget.SeekBar(c);
+        s.setMax(100);
+        s.setProgress(Math.max(0, Math.min(100, value)));
+        android.content.res.ColorStateList ac = android.content.res.ColorStateList.valueOf(WidgetKit.ACCENT);
+        s.setProgressTintList(ac);
+        s.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        s.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
+        s.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b, int p, boolean user) { }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) { set.accept(b.getProgress()); }   // (al soltar)
+        });
+        s.setPadding(dp(14), dp(10), dp(14), dp(10));
+        return s;
     }
 
     // ---------------------------------------------------------------- buscador
