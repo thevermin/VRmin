@@ -755,6 +755,10 @@ static std::mutex g_deskLock;
 static int g_deskW = 0, g_deskH = 0;                       // tamaño del decodificador actual
 static std::atomic<int> g_deskWantW{0}, g_deskWantH{0};    // tamaño que manda la Mac
 static std::atomic<bool> g_deskNeedKey{true};
+static std::atomic<bool> g_nativeDesk{false};   // la pantalla de la Mac de VRmin OS se decodifica acá
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetNativeDesk(JNIEnv *, jclass, jboolean on) { g_nativeDesk = on; if (on) g_deskNeedKey = true; }
 static std::atomic<uint32_t> g_deskIn{0}, g_deskDecoded{0};
 
 static void requestDeskKey() {
@@ -778,7 +782,8 @@ static void receiveDesk(const uint8_t *p, size_t n) {
     {
         std::lock_guard<std::mutex> lk(g_deskLock);
         if (!g_deskCodec || w != g_deskW || h != g_deskH) return;
-        if (g_deskNeedKey && !key) return;
+        if (g_deskNeedKey && !key) askKey = true;   // (al volver a abrir la pantalla: pedir un cuadro completo)
+        else {
         ssize_t idx = AMediaCodec_dequeueInputBuffer(g_deskCodec, 4000);
         if (idx < 0) { askKey = true; }
         else {
@@ -792,6 +797,7 @@ static void receiveDesk(const uint8_t *p, size_t n) {
                 AMediaCodec_queueInputBuffer(g_deskCodec, (size_t)idx, 0, len, ++ts, 0);
                 if (key) g_deskNeedKey = false;
             }
+        }
         }
     }
     if (askKey) requestDeskKey();
@@ -1907,7 +1913,11 @@ static void networkLoop() {
                 case 1: decodeFrame(buf.data(), n); break;
                 case 2: playAudio(buf.data(), n); break;
                 case 6: receiveList(buf.data(), n); break;
-                case 7: case 8: javaPacket(buf.data(), n); break;   // escritorio y ventanas: los muestra la interfaz Java
+                case 7:   // el escritorio: si está la pantalla de VRmin OS lo decodifica acá (sin pasar por la vista de Android, menos demora)
+                    if (g_nativeDesk) { receiveDesk(buf.data(), n); javaPacket(buf.data(), std::min<size_t>(n, 7)); }   // (a Java solo el tamaño)
+                    else javaPacket(buf.data(), n);
+                    break;
+                case 8: javaPacket(buf.data(), n); break;   // ventanas: las muestra la interfaz Java
                 case 9: receiveDepth(buf.data(), n); break;          // profundidad para el 3D
                 case 10: javaPacket(buf.data(), n); break;           // VRmin OS: fotos de la Mac (las muestra la app Fotos)
                 case 3: {
@@ -2162,7 +2172,8 @@ struct App {
     double pressAt[2] = {0, 0};   // cuándo apretó cada mano sobre un panel (el punto del láser «late»)
     double gameTransAt = 0;       // cuándo se entró o se salió de un juego (la imagen se abre desde el centro)
     Swapchain listSc, deskSc, overlay[2];
-    bool listReady = false, deskReady = false;
+    bool listReady = false, deskReady = false, deskNew = false;
+    float deskSx = 1, deskSy = 1;
     GLuint deskTex = 0;
     std::deque<Held> deskHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
@@ -2841,6 +2852,7 @@ struct RealHands {
     int simul = 0;                                    // manos y controles a la vez: 0 no pedido, 1 sí, <0 error
 };
 static RealHands g_rh;
+static bool g_kbWant = false;   // VRmin OS: estás escribiendo: hace falta el passthrough para ver tu teclado
 /// El control virtual de una mano: sus gestos + lo que las macros de la otra mano aprietan en este control
 static RealHands::Hand::VCtl vctl(int h) {
     RealHands::Hand::VCtl v = g_rh.h[h].active ? g_rh.h[h].v : RealHands::Hand::VCtl{};
@@ -3688,7 +3700,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
     if (g_rh.kbGeo) {
         const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
         bool typing = false;
-        if (meta && L.active && R.active && L.palmOk && R.palmOk && L.edgeOk && R.edgeOk) {
+        if (show && L.active && R.active && L.palmOk && R.palmOk && L.edgeOk && R.edgeOk) {   // (con cualquier forma de ver las manos)
             const XrVector3f &a = L.palmPose.position, &b = R.palmPose.position;
             float dx = b.x - a.x, dz = b.z - a.z, sep = sqrtf(dx * dx + dz * dz);
             float midY = (a.y + b.y) / 2, below = app.headPos[1] - midY;
@@ -3707,7 +3719,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbUntil = nowMs() + 1500;
             }
         }
-        if (meta && nowMs() < g_rh.kbUntil) {
+        g_kbWant = show && nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
+        if (g_kbWant && app.ptRunning) {
             XrPosef p{};
             p.orientation = {0, sinf(g_rh.kbYaw / 2), 0, cosf(g_rh.kbYaw / 2)};
             p.position = {g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]};
@@ -4800,7 +4813,6 @@ static void updateDesk(App &app) {
             }
         }
         app.deskReady = false;
-        createSwapchain(app, app.deskSc, ww, wh, mipLevels(ww, wh));
         sendLog("Escritorio de la Mac en la app: %dx%d", ww, wh);
         requestDeskKey();
     }
@@ -4816,7 +4828,7 @@ static void updateDesk(App &app) {
             g_deskDecoded++;
         }
     }
-    if (!g_deskReader || app.deskSc.handle == XR_NULL_HANDLE) return;
+    if (!g_deskReader) return;
     AImage *img = nullptr;
     if (AImageReader_acquireLatestImage(g_deskReader, &img) != AMEDIA_OK || !img) return;
     AHardwareBuffer *hb = nullptr;
@@ -4841,36 +4853,10 @@ static void updateDesk(App &app) {
     float sx = desc.width ? (float)std::max(1, crop.right) / (float)desc.width : 1.f;
     float sy = desc.height ? (float)std::max(1, crop.bottom) / (float)desc.height : 1.f;
 
-    Swapchain &s = app.deskSc;
-    uint32_t si = 0;
-    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (XR_FAILED(xrAcquireSwapchainImage(s.handle, &ai, &si))) return;
-    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wi.timeout = XR_INFINITE_DURATION;
-    xrWaitSwapchainImage(s.handle, &wi);
-    glBindFramebuffer(GL_FRAMEBUFFER, s.fbos[si]);
-    glViewport(0, 0, s.w, s.h);
-    glUseProgram(app.prog);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.deskTex);
-    glUniform1i(app.uTex, 0);
-    glUniform1f(app.uOff, 0.0f);
-    glUniform1f(app.uSx, std::min(1.f, sx));
-    glUniform1f(app.uSy, std::min(1.f, sy));
-    glUniform1f(app.uSrgb, app.srgb ? 1.0f : 0.0f);
-    glUniform1f(app.uKeepA, 0.0f);
-    glUniform1f(app.uFilt, 0.0f);
-    glBindVertexArray(app.vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (s.mips > 1) {
-        glBindTexture(GL_TEXTURE_2D, s.images[si].image);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, 0);
-    }
-    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    xrReleaseSwapchainImage(s.handle, &ri);
+    // (la pantalla de la Mac en VRmin OS la dibuja encima de su panel: ver updateUiPanels)
+    app.deskSx = std::min(1.f, sx); app.deskSy = std::min(1.f, sy);
     app.deskReady = true;
+    app.deskNew = true;
 }
 
 struct Ray { float o[3], d[3], len; bool hit; bool hidden = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
@@ -7720,6 +7706,9 @@ static void updateUiPanels(App &app) {
         // Si cambiaron los ajustes de imagen, se vuelve a copiar la última imagen aunque no haya una nueva
         bool filtered = !p->parent && !p->hud;
         bool redo = filtered && p->imgVer != g_imgVer.load() && !p->held.empty();
+        // la pantalla de la Mac decodificada acá: cada cuadro nuevo se vuelve a armar el panel (aunque Java no cambió)
+        const bool nDesk = p->tv && g_nativeDesk && g_deskVisible && app.deskReady;
+        if (nDesk && app.deskNew && !p->held.empty()) redo = true;
         AImage *img = nullptr;
         if (AImageReader_acquireLatestImage(p->reader, &img) != AMEDIA_OK || !img) {
             if (!redo) continue;
@@ -7778,6 +7767,29 @@ static void updateUiPanels(App &app) {
         }
         glBindVertexArray(app.vao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (nDesk) {
+            // encima, en su lugar: el escritorio directo del decodificador (con el mismo redondeo y los ajustes de imagen)
+            float rect[4];
+            { std::lock_guard<std::mutex> lk(g_depthLock); for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k]; }
+            const int x0 = (int)lroundf(rect[0] * p->w), x1 = (int)lroundf(rect[2] * p->w);
+            const int y0 = (int)lroundf((1.f - rect[3]) * p->h), y1 = (int)lroundf((1.f - rect[1]) * p->h);   // (glViewport cuenta desde abajo)
+            if (x1 - x0 > 16 && y1 - y0 > 16) {
+                const int rw = x1 - x0, rh = y1 - y0;
+                glViewport(x0, y0, rw, rh);
+                glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.deskTex);
+                glUniform1f(app.uSx, app.deskSx);
+                glUniform1f(app.uSy, app.deskSy);
+                glUniform1f(app.uKeepA, 0.0f);
+                const float full[4] = {0, 0, 1, 1};
+                setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
+                const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform4f(app.uCRect, 0, 0, 1, 1);
+                glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glViewport(0, 0, p->w, p->h);
+            }
+        }
         glUniform2f(app.uCorner, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (p->mips > 1) {
@@ -7793,6 +7805,7 @@ static void updateUiPanels(App &app) {
         p->lastImg = (int)si;
         p->fresh = true;
     }
+    app.deskNew = false;
 }
 
 /// Las barras de botones aparecen solo mientras apuntás a su ventana (o a ellas), como en visionOS
@@ -8256,13 +8269,18 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     float o0[3] = {g->pose.position.x - hpos[0], g->pose.position.y - hpos[1], g->pose.position.z - hpos[2]};
                     float o1[3] = {pos[0] - hpos[0], pos[1] - hpos[1], pos[2] - hpos[2]};
                     float r0 = sqrtf(o0[0] * o0[0] + o0[2] * o0[2]), r1 = sqrtf(o1[0] * o1[0] + o1[2] * o1[2]);
-                    float dyaw = atan2f(o1[0], -o1[2]) - atan2f(o0[0], -o0[2]);
-                    float dy = o1[1] - o0[1], kr = r0 > 0.2f ? r1 / r0 : 1.f;
+                    const float py0 = atan2f(o0[0], -o0[2]), py1 = atan2f(o1[0], -o1[2]);
+                    float dyaw = remainderf(py1 - py0, 6.2831853f);
+                    float dy = o1[1] - o0[1], dr = r1 - r0;
                     for (UiPanel *q : g_ui) {
                         if (q == g || q->parent || q->hud || q->dead || q->pinned || !windowLike(q)) continue;
                         float qx = q->pose.position.x - hpos[0], qz = q->pose.position.z - hpos[2];
-                        // girar alrededor de tu cabeza (para el mismo lado que la píldora) y escalar la distancia
-                        float ang = atan2f(qx, -qz) + dyaw, d = sqrtf(qx * qx + qz * qz) * kr;
+                        // girar alrededor de tu cabeza (para el mismo lado que la píldora); al alejar o acercar, todas se
+                        // corren lo mismo y quedan a la misma distancia entre sí (en metros): ni se separan ni se enciman
+                        float d0 = sqrtf(qx * qx + qz * qz), d = std::max(0.4f, d0 + dr);
+                        float rel = remainderf(atan2f(qx, -qz) - py0, 6.2831853f) * (d0 / d);
+                        float ang = py1 + rel;
+                        dyaw = ang - atan2f(qx, -qz);   // (lo que giró esta ventana: su orientación gira lo mismo)
                         q->pose.position.x = hpos[0] + sinf(ang) * d;
                         q->pose.position.z = hpos[2] - cosf(ang) * d;
                         q->pose.position.y += dy;
@@ -8929,60 +8947,102 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, ji
     g_fxPix = px; g_fxW = w; g_fxH = h; g_fxEnvNew = e;
 }
 
-static bool renderPano(App &app, const XrView &view) {
-    {   // ¿llegó una foto nueva? se sube (una vez) y se suelta la memoria de Java
-        std::lock_guard<std::mutex> lk(g_panoLock);
-        // (en un cambio de lugar, la foto nueva se sube recién cuando ya se está viendo ese lugar: la vieja se ve hasta cerrarse)
-        if (g_panoPix && (g_env == g_panoEnvNew || app.panoEnv != g_env)) {
-            if (!app.panoTex) glGenTextures(1, &app.panoTex);
-            glBindTexture(GL_TEXTURE_2D, app.panoTex);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            // en sRGB (la foto ya viene así): se filtra bien y no se ve lavada; y con filtrado anisotrópico, el piso y el
-            // horizonte quedan nítidos aunque los mires de costado
-            if (g_panoW < 0) {   // ASTC: cada nivel, como viene (ya tiene todos)
-                const uint8_t *b = (const uint8_t *)g_panoPix;
-                uint32_t hd[5] = {0, 0, 0, 0, 0};
-                if (g_panoH >= 20) memcpy(hd, b, 20);
-                const uint32_t n = hd[4];
-                // (bloques de 6×6 o de 8×8: con 8×8 una foto de 16K ocupa la mitad)
-                const bool b8 = hd[2] == 8 && hd[3] == 8;
-                const GLenum fmt = b8 ? (app.srgb ? 0x93D7 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR */ : 0x93B7 /* GL_COMPRESSED_RGBA_ASTC_8x8_KHR */)
-                                      : (app.srgb ? 0x93D4 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR */ : 0x93B4 /* GL_COMPRESSED_RGBA_ASTC_6x6_KHR */);
-                size_t off = 20 + (size_t)n * 12;
-                bool ok = memcmp(b, "VRPA", 4) == 0 && (b8 || (hd[2] == 6 && hd[3] == 6)) && n > 0 && n < 20 && off <= (size_t)g_panoH;
-                while (glGetError() != GL_NO_ERROR) { }   // (errores viejos de otra cosa)
-                for (uint32_t l = 0; ok && l < n; l++) {
-                    uint32_t lv[3]; memcpy(lv, b + 20 + l * 12, 12);
-                    if (off + lv[2] > (size_t)g_panoH) { ok = false; break; }
-                    glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)l, fmt, (GLsizei)lv[0], (GLsizei)lv[1], 0, (GLsizei)lv[2], b + off);
-                    off += lv[2];
-                }
-                GLenum err = glGetError();
-                if (!ok || err != GL_NO_ERROR) sendLog("Lugar: la foto ASTC no se pudo subir (ok %d, error GL 0x%x)", ok ? 1 : 0, err);
-                else { uint32_t lv0[3]; memcpy(lv0, b + 20, 12); g_panoW = (int)lv0[0]; g_panoH = (int)lv0[1]; }
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(n > 0 ? n - 1 : 0));
-            } else {
-                glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
-                glGenerateMipmap(GL_TEXTURE_2D);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
-            }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            {
-                static int aniso = -1;
-                if (aniso < 0) { const char *ex = (const char *)glGetString(GL_EXTENSIONS); aniso = ex && strstr(ex, "GL_EXT_texture_filter_anisotropic") ? 1 : 0; }
-                if (aniso) glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8.f);
-            }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            app.panoEnv = g_panoEnvNew; app.panoYaw = g_panoYawNew;
-            g_panoPix = nullptr;
-            JNIEnv *e = jenv();
-            if (e && g_panoBuf) { e->DeleteGlobalRef(g_panoBuf); g_panoBuf = nullptr; }
-            sendLog("Lugar: foto %dx%d lista (lugar %d)", g_panoW, g_panoH, app.panoEnv);
-        }
+/// VRmin OS: sube la foto nueva de un lugar de a partes (unos MB por cuadro), en otra textura: la de antes se sigue
+/// viendo hasta que la nueva está completa. Subirla de golpe (42 MB) frenaba el visor y podía dejar todo en negro.
+static GLuint g_stTex = 0;             // la textura nueva (mientras se sube)
+static int g_stLevel = 0, g_stRow = 0, g_stN = 0, g_stEnv = -1;
+static size_t g_stOff = 0;
+static GLenum g_stFmt = 0;
+static bool g_stDone = false;
+static float g_stYaw = 0;
+static void panoTexParams() {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    {
+        static int aniso = -1;
+        if (aniso < 0) { const char *ex = (const char *)glGetString(GL_EXTENSIONS); aniso = ex && strstr(ex, "GL_EXT_texture_filter_anisotropic") ? 1 : 0; }
+        if (aniso) glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8.f);
     }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+static void panoUploadStep(App &app) {
+    std::lock_guard<std::mutex> lk(g_panoLock);
+    auto release = [&]() {
+        g_panoPix = nullptr;
+        JNIEnv *e = jenv();
+        if (e && g_panoBuf) { e->DeleteGlobalRef(g_panoBuf); g_panoBuf = nullptr; }
+    };
+    if (g_panoPix && g_panoW > 0) {
+        // JPG (RGBA): de una vez, cuando ya se está viendo ese lugar (o el que se ve no tiene foto)
+        if (!(g_env == g_panoEnvNew || app.panoEnv != g_env)) return;
+        if (!app.panoTex) glGenTextures(1, &app.panoTex);
+        glBindTexture(GL_TEXTURE_2D, app.panoTex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        // en sRGB (la foto ya viene así): se filtra bien y no se ve lavada
+        glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+        panoTexParams();
+        glBindTexture(GL_TEXTURE_2D, 0);
+        app.panoEnv = g_panoEnvNew; app.panoYaw = g_panoYawNew;
+        sendLog("Lugar: foto %dx%d lista (lugar %d)", g_panoW, g_panoH, app.panoEnv);
+        release();
+        return;
+    }
+    if (g_panoPix && g_panoW < 0) {   // ASTC: ya comprimida, con todos sus niveles
+        const uint8_t *b = (const uint8_t *)g_panoPix;
+        uint32_t hd[5] = {0, 0, 0, 0, 0};
+        if (g_panoH >= 20) memcpy(hd, b, 20);
+        const uint32_t n = hd[4], B = hd[2];
+        if (!g_stTex || g_stEnv != g_panoEnvNew) {   // empieza: una textura nueva, con lugar para todos los niveles
+            const bool ok = memcmp(b, "VRPA", 4) == 0 && (B == 6 || B == 8) && hd[3] == B && n > 0 && n < 20 && 20 + (size_t)n * 12 <= (size_t)g_panoH;
+            if (!ok) { sendLog("Lugar: la foto comprimida no es válida"); release(); return; }
+            if (g_stTex) glDeleteTextures(1, &g_stTex);
+            uint32_t lv0[3]; memcpy(lv0, b + 20, 12);
+            g_stFmt = B == 8 ? (app.srgb ? 0x93D7 /* SRGB8_ALPHA8_ASTC_8x8 */ : 0x93B7 /* RGBA_ASTC_8x8 */)
+                             : (app.srgb ? 0x93D4 /* SRGB8_ALPHA8_ASTC_6x6 */ : 0x93B4 /* RGBA_ASTC_6x6 */);
+            glGenTextures(1, &g_stTex);
+            glBindTexture(GL_TEXTURE_2D, g_stTex);
+            while (glGetError() != GL_NO_ERROR) { }
+            glTexStorage2D(GL_TEXTURE_2D, (GLsizei)n, g_stFmt, (GLsizei)lv0[0], (GLsizei)lv0[1]);
+            GLenum err = glGetError();
+            if (err != GL_NO_ERROR) { sendLog("Lugar: no hay lugar para la foto %ux%u (error GL 0x%x)", lv0[0], lv0[1], err); glDeleteTextures(1, &g_stTex); g_stTex = 0; release(); return; }
+            g_stLevel = 0; g_stRow = 0; g_stN = (int)n; g_stOff = 20 + (size_t)n * 12; g_stEnv = g_panoEnvNew; g_stYaw = g_panoYawNew; g_stDone = false;
+        }
+        // unos 6 MB por cuadro, en franjas de filas de bloques
+        size_t budget = 6u << 20;
+        glBindTexture(GL_TEXTURE_2D, g_stTex);
+        while (!g_stDone && budget > 0) {
+            uint32_t lv[3]; memcpy(lv, b + 20 + g_stLevel * 12, 12);
+            const uint32_t bw = (lv[0] + B - 1) / B, bh = (lv[1] + B - 1) / B, rowBytes = bw * 16;
+            uint32_t rows = std::max<uint32_t>(1, std::min<uint32_t>(bh - g_stRow, (uint32_t)(budget / rowBytes)));
+            const size_t at = g_stOff + (size_t)g_stRow * rowBytes;
+            if (at + (size_t)rows * rowBytes > (size_t)g_panoH) { sendLog("Lugar: la foto comprimida está cortada"); g_stDone = true; break; }
+            const uint32_t y = g_stRow * B, hgt = std::min(lv[1] - y, rows * B);
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, g_stLevel, 0, (GLint)y, (GLsizei)lv[0], (GLsizei)hgt, g_stFmt, (GLsizei)(rows * rowBytes), b + at);
+            budget = budget > rows * rowBytes ? budget - rows * rowBytes : 0;
+            g_stRow += (int)rows;
+            if ((uint32_t)g_stRow >= bh) { g_stOff += lv[2]; g_stRow = 0; if (++g_stLevel >= g_stN) g_stDone = true; }
+        }
+        if (g_stDone) {
+            panoTexParams();
+            GLenum err = glGetError();
+            if (err != GL_NO_ERROR) sendLog("Lugar: error GL 0x%x al subir la foto", err);
+            release();
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    // completa: reemplaza a la de antes cuando ya se está viendo ese lugar (o el que se ve no tiene foto)
+    if (g_stTex && g_stDone && (g_env == g_stEnv || app.panoEnv != g_env)) {
+        if (app.panoTex) glDeleteTextures(1, &app.panoTex);
+        app.panoTex = g_stTex; app.panoEnv = g_stEnv; app.panoYaw = g_stYaw;
+        g_stTex = 0; g_stEnv = -1; g_stDone = false;
+        sendLog("Lugar: foto lista (lugar %d)", app.panoEnv);
+    }
+}
+
+static bool renderPano(App &app, const XrView &view) {
     if (!app.panoTex || app.panoEnv != g_env) return false;
     {   // la máscara de efectos de este lugar (o ninguna)
         std::lock_guard<std::mutex> lk(g_fxLock);
@@ -10096,6 +10156,7 @@ static void renderFrame(App &app) {
     const bool fgFill = showVideo && fgMode == 1 && fgInit(app);                          // propio: completar hasta los Hz del visor
     if (fgOn || fgFill) fgUpdate(app, fgFill);
     g_frameGenOn = fgOn || fgFill;
+    panoUploadStep(app);   // VRmin OS: la foto de un lugar, de a partes
     // Pantalla de carga y cambio de sala (con la misma transición que al entrar: la sala que se va se cierra y la nueva se abre)
     g_loadingNow = g_loading && !showVideo && !g_vigia;
     {
@@ -10137,7 +10198,7 @@ static void renderFrame(App &app) {
         // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
         const bool gameHandsPt = g_inGameNow && g_gameHands && !g_camMode;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) || (g_env == 3 && !showVideo)
-                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f);
+                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant);
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
@@ -10348,6 +10409,7 @@ static void renderFrame(App &app) {
             placePanel(app, p);
         }
     }
+    if (g_nativeDesk) updateDesk(app);
     updateUiPanels(app);
     // Durante un juego la sala se esconde. En la transición, la TV y las ventanas aparecen (y se van) de a poco,
     // con el mismo borde que abre la sala; solo se pueden usar cuando la transición terminó.
@@ -10569,8 +10631,11 @@ static void renderFrame(App &app) {
     realHandsUpdate(app, fs.predictedDisplayTime, handsHere && valid && g_realHands, useCam, g_camT);
     XrCompositionLayerPassthroughFB ptHands{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // (en un juego, con «Manos reales en el juego» y sin imágenes de la cámara de VRmin: encima del juego)
-    if (g_rh.ok && g_realHands && (showUi || (g_inGameNow && g_gameHands)) && app.ptRunning && !useCam && nLayers < MAXL - 1 &&
-        (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown || g_rh.kbShown)) {
+    // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)
+    if (g_rh.ok && app.ptRunning && nLayers < MAXL - 1 &&
+        ((g_realHands && (showUi || (g_inGameNow && g_gameHands)) && !useCam &&
+          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown))
+         || (showUi && g_rh.kbShown))) {
         ptHands.layerHandle = g_rh.layer;
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptHands;

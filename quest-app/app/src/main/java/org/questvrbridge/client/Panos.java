@@ -42,14 +42,16 @@ final class Panos {
         new Thread(() -> {
             // más de 8K (12K): ya comprimida para el procesador gráfico (ASTC), se pasa tal cual
             ByteBuffer astc = null;
-            try (InputStream ai = app.getAssets().open("panos/" + FILES[i] + ".astcpack")) {
-                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream(48 << 20);
-                byte[] chunk = new byte[1 << 20];
-                for (int n; (n = ai.read(chunk)) > 0; ) bo.write(chunk, 0, n);
-                byte[] all = bo.toByteArray();
-                astc = ByteBuffer.allocateDirect(all.length);
-                astc.put(all); astc.rewind();
+            // (directo a la memoria que lee la parte nativa, sin copias de por medio: son 42 MB)
+            try (android.content.res.AssetFileDescriptor fd = app.getAssets().openFd("panos/" + FILES[i] + ".astcpack");
+                 java.io.FileInputStream fi = fd.createInputStream()) {
+                astc = ByteBuffer.allocateDirect((int) fd.getLength());
+                java.nio.channels.FileChannel ch = fi.getChannel();
+                long at = fd.getStartOffset();   // (el archivo es el APK entero: la foto empieza ahí)
+                while (astc.hasRemaining()) { int n = ch.read(astc, at + astc.position()); if (n <= 0) break; }
+                astc.rewind();
             } catch (java.io.IOException ignored) { }   // (no tiene: va la foto JPG)
+            catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
             if (astc != null) {
                 sendFx(app, env, i);
                 VrActivity.nativeSetPanoAstc(env, astc, YAW[i]);

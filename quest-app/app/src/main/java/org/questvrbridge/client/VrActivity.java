@@ -127,6 +127,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
+    static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 

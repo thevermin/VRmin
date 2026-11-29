@@ -196,6 +196,7 @@ final class MouseBridge {
             push = 0
             lock.lock(); inVR = true; lock.unlock()
             CGAssociateMouseAndMouseCursorPosition(0)
+            Self.noWarpPause()
             park = p; moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
@@ -208,7 +209,9 @@ final class MouseBridge {
             var mx = dx, my = dy
             let loc = ev.location
             if mx == 0 && my == 0 { mx = loc.x - park.x; my = loc.y - park.y }
-            if abs(loc.x - park.x) > 0.5 || abs(loc.y - park.y) > 0.5 { CGWarpMouseCursorPosition(park) }
+            // (solo si se fue lejos: cada vez que se lo reubica, macOS frena el mouse un instante, y eso se sentía como una
+            //  «fuerza» en todas las ventanas del visor)
+            if abs(loc.x - park.x) > 150 || abs(loc.y - park.y) > 150 { CGWarpMouseCursorPosition(park) }
             pendX += mx; pendY += my
             moved += 1
             if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
@@ -254,6 +257,12 @@ final class MouseBridge {
         pendX = 0; pendY = 0
     }
 
+    /// Que reubicar el puntero no frene el mouse (macOS lo frena 0,25 s por defecto después de cada reubicación)
+    static func noWarpPause() {
+        CGEventSource(stateID: .combinedSessionState)?.localEventsSuppressionInterval = 0
+        CGEventSource(stateID: .hidSystemState)?.localEventsSuppressionInterval = 0
+    }
+
     /// El visor pide el mouse (miraste otra ventana del visor): la Mac lo suelta y sus movimientos van al visor
     func enter() {
         DispatchQueue.main.async { [self] in
@@ -261,6 +270,7 @@ final class MouseBridge {
             guard ok else { if !active { send("{\"type\":\"vmouse\",\"off\":true}") }; return }
             pendX = 0; pendY = 0
             CGAssociateMouseAndMouseCursorPosition(0)
+            Self.noWarpPause()
             print("[mouse] El mouse pasó al visor (miraste otra ventana)")
         }
     }

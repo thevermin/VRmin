@@ -19,8 +19,11 @@ final class StreamDecoder {
     private volatile boolean needKey = true;
     private long pts = 0, lastAsk = 0;
 
-    void attach(Surface s, Host h) { synchronized (lock) { close(); surface = s; host = h; } }
-    void detach() { synchronized (lock) { close(); surface = null; host = null; } }
+    private boolean sizeOnly;   // lo decodifica el código nativo: acá solo el tamaño
+
+    void attach(Surface s, Host h) { attach(s, h, false); }
+    void attach(Surface s, Host h, boolean sizeOnly) { synchronized (lock) { close(); surface = s; host = h; this.sizeOnly = sizeOnly; } }
+    void detach() { synchronized (lock) { close(); surface = null; host = null; sizeOnly = false; } }
     void reset() { synchronized (lock) { close(); } }
 
     private void close() {
@@ -41,6 +44,10 @@ final class StreamDecoder {
         if (w < 64 || h < 64) return;
         synchronized (lock) {
             if (surface == null) return;
+            if (sizeOnly) {
+                if (w != cw || h != ch) { cw = w; ch = h; if (host != null) host.onSize(w, h); }
+                return;
+            }
             if (codec == null || w != cw || h != ch) {
                 close();
                 try {

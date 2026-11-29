@@ -40,8 +40,8 @@ final class DeskUi implements Link.Listener {
             @Override public void onSize(int w, int h) { root.post(() -> { frame.setAspect(w / (float) h); host.onAspect(w / (float) h); }); }
         };
         View video = VideoSurface.create(c, true, new VideoSurface.Callback() {
-            @Override public void created(android.view.Surface s) { Link.I.desk.attach(s, dhost); }
-            @Override public void destroyed() { Link.I.desk.detach(); }
+            @Override public void created(android.view.Surface s) { Link.I.desk.attach(s, dhost, true); VrActivity.nativeSetNativeDesk(true); }
+            @Override public void destroyed() { VrActivity.nativeSetNativeDesk(false); Link.I.desk.detach(); }
         });
         frame.addView(video, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         Pointer.attach(video, Pointer.OPEN, (u, v, down, scroll) -> Link.I.send(Pointer.json("mouse", -1, u, v, down, scroll)));
