@@ -914,6 +914,32 @@ final class I18nEn {
         m.put("Amanecer en el mar", "Sunrise at sea");
         m.put("Montañas al alba", "Mountains at dawn");
         m.put("Prado alpino", "Alpine meadow");
-        m.put("Fuente", "Fountain");
+        m.put("Buscar", "Search");
+        m.put("No encontré nada parecido.", "Nothing similar found.");
+        m.put("Apariencia", "Appearance");
+        m.put("Acerca de", "About");
+        m.put("Ahorro", "Saver");
+        m.put("Equilibrada", "Balanced");
+        m.put("Máxima", "Maximum");
+        m.put("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida y fluida.", "Saver: less Wi-Fi and heat. Maximum: sharpest and smoothest.");
+        m.put("Calidad de la pantalla de la Mac", "Mac screen quality");
+        m.put("Conexión con la Mac", "Mac connection");
+        m.put("Conectar con la Mac", "Connect to the Mac");
+        m.put("Imagen y filtros", "Image and filters");
+        m.put("Pantalla en 3D", "3D screen");
+        m.put("Tus manos", "Your hands");
+        m.put("Manos: color y borde", "Hands: color and edge");
+        m.put("Menú mirando la mano", "Menu by looking at your hand");
+        m.put("Girar y desplazarte", "Turning and moving");
+        m.put("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.", "Game quality is set for all games or per game. It is saved on the Mac.");
+        m.put("Grip izquierdo + joystick: cuánto del lugar se ve sobre tu cuarto.", "Left grip + joystick: how much of the place covers your room.");
+        m.put("Dibujá un círculo alrededor de algo (por ejemplo, tu taza) y esa zona se ve hasta que lo apagues.", "Draw a circle around something (like your mug) and that area stays visible until you turn it off.");
+        m.put("Mirá el borde de la mano, del lado del meñique, un momento.", "Look at the pinky side of your hand for a moment.");
+        m.put("Tu altura y cómo girar y desplazarte en los juegos y en la sala.", "Your height and how to turn and move in games and in the room.");
+        m.put("Cuadros por segundo, Mbps y demora, como un widget.", "Frames per second, Mbps and latency, as a widget.");
+        m.put("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).", "Builds a report with the logs on the Mac's Desktop (no passwords or personal data).");
+        m.put("Cuando tocás un lugar para escribir en la Mac.", "When you tap a text field on the Mac.");
+        m.put("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi).", "Games and screens always go through the cable (no Wi-Fi).");
+        m.put(" · en la Mac: VRmin OS Host", " · on the Mac: VRmin OS Host");
     }
 }

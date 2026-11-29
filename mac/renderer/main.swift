@@ -104,12 +104,21 @@ final class BuiltinDim {
                 else { CGCancelDisplayConfiguration(cfg); print("[pantalla] macOS no aceptó poner los monitores externos en espejo") }
             }
             externalOff = true
-            // (en negro un momento después: al cambiar la configuración macOS vuelve a poner sus colores)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) { [self] in
-                lock.lock(); defer { lock.unlock() }
-                guard externalOff else { return }
-                for d in ext { _ = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1) }
-                print("[pantalla] \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor")
+            // (en negro, y otra vez durante unos segundos: al armar el espejo macOS les vuelve a poner sus colores un
+            //  rato después, y el monitor seguía mostrando lo mismo que el visor)
+            for (i, t) in [0.3, 1.2, 2.5, 4.0, 6.0, 9.0].enumerated() {
+                DispatchQueue.global().asyncAfter(deadline: .now() + t) { [self] in
+                    lock.lock(); defer { lock.unlock() }
+                    guard externalOff else { return }
+                    var okN = 0
+                    let zero = [CGGammaValue](repeating: 0, count: 2)
+                    for d in ext {
+                        var r = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1)
+                        if r != .success { r = CGSetDisplayTransferByTable(d, 2, zero, zero, zero) }
+                        if r == .success { okN += 1 } else if i == 0 { print("[pantalla] macOS no dejó apagar un monitor externo (\(r.rawValue))") }
+                    }
+                    if i == 0 { print("[pantalla] \(okN) de \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor") }
+                }
             }
         } else if externalOff {
             if !mirrored.isEmpty {

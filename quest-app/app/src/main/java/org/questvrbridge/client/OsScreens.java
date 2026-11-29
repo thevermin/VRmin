@@ -197,38 +197,8 @@ final class OsScreens {
         return body;
     }
 
-    // ---------------------------------------------------------------- Ajustes (lo justo; el resto, en «Más ajustes»)
-    static View settings(Context c, boolean hands, int env, float opacity, int deskMaxW, int deskFps, Actions a) {
-        LinearLayout body = new LinearLayout(c);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(section(c, I18n.t("Lugar")));
-        int[] envs = Panos.all();
-        String[] names = new String[envs.length];
-        int at = 0;
-        for (int i = 0; i < envs.length; i++) { names[i] = Panos.name(envs[i]); if (envs[i] == env) at = i; }
-        body.addView(chips(c, names, at, k -> a.setEnvironment(envs[k])), wrap(c, 0));
-        body.addView(section(c, I18n.t("Transparencia de las ventanas")));
-        float[] ops = {0.5f, 0.66f, 0.8f, 0.95f};
-        int oi = 1;
-        for (int i = 0; i < ops.length; i++) if (Math.abs(ops[i] - opacity) < 0.03f) oi = i;
-        body.addView(chips(c, new String[]{I18n.t("Mucha"), I18n.t("Normal"), I18n.t("Poca"), I18n.t("Nada")}, oi, k -> a.setOpacity(ops[k])), wrap(c, 0));
-        body.addView(section(c, I18n.t("Manos")));
-        body.addView(chips(c, new String[]{I18n.t("Tus manos reales"), I18n.t("Manos virtuales")}, hands ? 0 : 1, k -> a.setRealHands(k == 0)), wrap(c, 0));
-        body.addView(section(c, I18n.t("Pantalla de la Mac")));
-        int[] ws = {1280, 1920, 2560};
-        int wi = 2;
-        for (int i = 0; i < ws.length; i++) if (ws[i] == deskMaxW) wi = i;
-        body.addView(chips(c, new String[]{I18n.t("Liviana"), I18n.t("Normal"), I18n.t("Nítida")}, wi, k -> a.setDeskQuality(ws[k], deskFps)), wrap(c, 0));
-        // (90: más fluida y con menos demora, como el visor; usa más Wi-Fi)
-        body.addView(chips(c, new String[]{"30 fps", "60 fps", "90 fps"}, deskFps <= 30 ? 0 : deskFps <= 60 ? 1 : 2,
-                k -> a.setDeskQuality(deskMaxW, k == 0 ? 30 : k == 1 ? 60 : 90)), wrap(c, 8));
-        body.addView(section(c, I18n.t("Controles")));
-        body.addView(note(c, I18n.t("Botón ≡ izquierdo: el Inicio · mantenerlo: todo delante tuyo · grip izquierdo + joystick: la perilla del lugar")));
-        return window(c, I18n.t("Ajustes"), body, true);
-    }
-
     /** Título chico de una parte de la pantalla. */
-    private static TextView section(Context c, String s) {
+    static TextView section(Context c, String s) {
         TextView t = text(c, s, 14, true);
         t.setTextColor(WidgetKit.sub());
         t.setPadding(dp(c, 6), dp(c, 18), 0, dp(c, 8));
@@ -273,7 +243,7 @@ final class OsScreens {
         return slab;
     }
 
-    private static LinearLayout row(Context c) {
+    static LinearLayout row(Context c) {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -285,7 +255,7 @@ final class OsScreens {
         return r;
     }
 
-    private static TextView text(Context c, String s, float sp, boolean medium) {
+    static TextView text(Context c, String s, float sp, boolean medium) {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextColor(WidgetKit.text());
@@ -294,13 +264,13 @@ final class OsScreens {
         return t;
     }
 
-    private static TextView note(Context c, String s) {
+    static TextView note(Context c, String s) {
         TextView t = text(c, s, 16, false);
         t.setTextColor(WidgetKit.sub());
         return t;
     }
 
-    private static TextView button(Context c, String s, boolean primary, View.OnClickListener click) {
+    static TextView button(Context c, String s, boolean primary, View.OnClickListener click) {
         TextView b = text(c, s, 15, true);
         b.setTextColor(primary ? WidgetKit.ON_ACCENT : WidgetKit.text());
         b.setGravity(Gravity.CENTER);
@@ -315,7 +285,7 @@ final class OsScreens {
         return b;
     }
 
-    private static LinearLayout.LayoutParams wrap(Context c, int topDp) {
+    static LinearLayout.LayoutParams wrap(Context c, int topDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.topMargin = dp(c, topDp);
         return lp;

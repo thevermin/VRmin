@@ -1377,7 +1377,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 39 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 13 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -3935,6 +3935,9 @@ uniform float sat;         // saturación (el usuario la ajusta)
 uniform float soft;        // suavidad del borde (0 a 1)
 uniform float flatSurf;    // 1: superficie plana (portal): sin borde por ángulo, solo el difuminado propio
 uniform float onlyOver;    // 1: sala passthrough: solo se dibuja delante de una pantalla (afuera ya se ve tu mano real)
+uniform float kbOn;        // VRmin OS: tu teclado real se ve: encima de él, la mano real (no la dibujada)
+uniform vec3 kbC, kbR, kbF;
+uniform vec2 kbH;
 uniform int nRect;
 uniform vec3 rc[12];       // pantallas: centro, medio ancho (eje x) y media altura (eje y)
 uniform vec3 ra[12];
@@ -3980,6 +3983,16 @@ void main() {
     float a = flatSurf > 0.5 ? alphaV * inImg
                              : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
+    if (kbOn > 0.0) {
+        // la misma forma que la abertura del teclado (donde tu vista llega al plano del teclado): ahí se ve tu mano real
+        vec3 dv = wp - eye;
+        if (dv.y < -0.001) {
+            vec3 p = eye + dv * ((kbC.y - eye.y) / dv.y) - kbC;
+            vec2 q = abs(vec2(dot(p, kbR), dot(p, kbF))) - kbH + 0.12;
+            float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;
+            a *= 1.0 - (1.0 - smoothstep(-0.06, 0.10, sd)) * kbOn;
+        }
+    }
     if (depthOnly > 1.5) { color = vec4(0.0, 0.0, 0.0, a); return; }
     // color: mezcla de las dos cámaras según cuánto ve cada una ese punto
     // color: una sola cámara (la de este ojo); la otra solo donde la primera no ve (así no se ve doble)
@@ -4164,6 +4177,14 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cSat, g_handSat.load());
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
+    {   // tu teclado real (si se ve): ahí la mano dibujada se aparta
+        const float yw = g_rh.kbYaw, f = g_rh.kbShown ? g_rh.kbFade * g_rh.kbFade * (3.f - 2.f * g_rh.kbFade) : 0.f;
+        glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), f);
+        glUniform3f(glGetUniformLocation(g_camProg, "kbC"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
+        glUniform3f(glGetUniformLocation(g_camProg, "kbR"), cosf(yw), 0, -sinf(yw));
+        glUniform3f(glGetUniformLocation(g_camProg, "kbF"), -sinf(yw), 0, -cosf(yw));
+        glUniform2f(glGetUniformLocation(g_camProg, "kbH"), g_rh.kbW / 2, 0.14f);
+    }
     // Sala passthrough: tus manos y controles reales ya se ven; la imagen de la cámara solo hace falta delante de las pantallas
     {
         static float RC[36], RA[36], RB[36];
@@ -6243,7 +6264,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     mul4(P, V, VP);
     const float eye[3] = {view.pose.position.x, view.pose.position.y, view.pose.position.z};
     // Manos reales con la imagen de la cámara (borde difuminado)
-    if (!g_rh.kbShown) drawCamHands(app, e, VP, eye);   // (escribiendo, tus manos ya se ven con el teclado real)
+    drawCamHands(app, e, VP, eye);
     const float right[3] = {V[0], V[4], V[8]}, up[3] = {V[1], V[5], V[9]};
 
     glUseProgram(app.lineProg);
@@ -6996,11 +7017,9 @@ static void processLed(App &app, const uint8_t *data, int lw, int lh) {
 
 struct TvInfo { XrPosef pose; float wm, hm; };
 
-static bool renderSplats(App &app, const XrView &view);
 static void renderLake(App &app, const XrView &view);
 static bool renderPano(App &app, const XrView &view);
 static void renderRoom(App &app, const XrView &view, const TvInfo *tv) {
-    if (g_env >= 20) { if (!renderSplats(app, view)) renderLake(app, view); return; }   // (la escena 3D, o el lago mientras carga)
     if (g_env >= 5) { if (!renderPano(app, view)) renderLake(app, view); return; }   // (la foto, o el lago dibujado mientras carga)
     float P[16], V[16], VP[16];
     projMatrix(view.fov, P);
@@ -8131,7 +8150,11 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 float x = g_deskRect[0] + g_mouseU * (g_deskRect[2] - g_deskRect[0]), y = g_deskRect[1] + g_mouseV * (g_deskRect[3] - g_deskRect[1]);
                 float lx = (x - 0.5f) * p->wm, ly = (0.5f - y) * p->hm;
-                for (int k = 0; k < 3; k++) dir[k] = (&p->pose.position.x)[k] + ax[k] * lx + ay[k] * ly - hpos[k];
+                if (p->curved && p->radius > 0.3f) {   // (pantalla curva, como la ultra ancha: el punto sobre la curva)
+                    const float R = p->radius;
+                    for (int k = 0; k < 3; k++)
+                        dir[k] = (&p->pose.position.x)[k] + n[k] * R + ax[k] * R * sinf(lx / R) - n[k] * R * cosf(lx / R) + ay[k] * ly - hpos[k];
+                } else for (int k = 0; k < 3; k++) dir[k] = (&p->pose.position.x)[k] + ax[k] * lx + ay[k] * ly - hpos[k];
             }
             float l = sqrtf(dot3(dir, dir));
             if (l > 1e-3f) { mYaw = atan2f(dir[0], -dir[2]); mPitch = asinf(std::max(-1.f, std::min(1.f, dir[1] / l))); }
@@ -8991,12 +9014,17 @@ static std::mutex g_fxLock;
 static jobject g_fxBuf = nullptr, g_depBuf = nullptr, g_grBuf = nullptr, g_detBuf = nullptr;
 static void *g_fxPix = nullptr, *g_depPix = nullptr, *g_grPix = nullptr, *g_detPix = nullptr;
 static int g_fxW = 0, g_fxH = 0, g_fxEnvNew = -1, g_fxEnv = -1, g_grW = 0, g_grH = 0, g_detW = 0, g_detH = 0;
-static GLuint g_fxTex = 0, g_depTex = 0, g_grTex = 0, g_detTex = 0;
+static GLuint g_fxTex = 0, g_depTex = 0, g_grTex = 0, g_detTex = 0, g_mskTex = 0;
+static jobject g_mskBuf = nullptr;
+static void *g_mskPix = nullptr;
+static int g_mskW = 0, g_mskH = 0;
+static bool g_hasMask = false;   // (este lugar sabe dónde hay plantas y agua)
 static bool g_hasGround = false;   // (este lugar tiene su piso en 3D: detalle y pasto)
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject sky, jobject dep, jint w, jint h,
-                                                         jobject gr, jint gw, jint gh, jobject det, jint dw, jint dh) {
+                                                         jobject gr, jint gw, jint gh, jobject det, jint dw, jint dh,
+                                                         jobject msk, jint mw, jint mh) {
     std::lock_guard<std::mutex> lk(g_fxLock);
     if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
     if (g_depBuf) { env->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
@@ -9006,6 +9034,11 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, ji
     if (!pg || !pt || gw <= 0 || dw <= 0) pg = pt = nullptr;
     g_grBuf = pg ? env->NewGlobalRef(gr) : nullptr; g_detBuf = pt ? env->NewGlobalRef(det) : nullptr;
     g_grPix = pg; g_detPix = pt; g_grW = gw; g_grH = gh; g_detW = dw; g_detH = dh;
+    if (g_mskBuf) { env->DeleteGlobalRef(g_mskBuf); g_mskBuf = nullptr; }
+    void *pm = msk ? env->GetDirectBufferAddress(msk) : nullptr;
+    if (mw <= 0 || mh <= 0) pm = nullptr;
+    g_mskBuf = pm ? env->NewGlobalRef(msk) : nullptr;
+    g_mskPix = pm; g_mskW = mw; g_mskH = mh;
     void *px = sky ? env->GetDirectBufferAddress(sky) : nullptr, *pd = dep ? env->GetDirectBufferAddress(dep) : nullptr;
     if (!px || !pd) px = pd = nullptr;
     g_fxBuf = px ? env->NewGlobalRef(sky) : nullptr;
@@ -9142,7 +9175,7 @@ void main() {
     float yb = 6.2831853 * h1(id * 3.3 + 0.5);
     vec3 across = vec3(cos(yb), 0.0, sin(yb));
     vec3 lean = vec3(sin(yb + 1.57), 0.0, cos(yb + 1.57)) * (0.25 * c);   // (cada hoja algo inclinada)
-    float wind = 0.22 + 0.28 * sin(time * 1.3 + base.x * 0.7 + base.z * 0.45) + 0.12 * sin(time * 3.1 + base.x * 2.3 + base.z * 1.9 + d * 6.0);
+    float wind = 0.1 + 0.12 * sin(time * 1.1 + base.x * 0.7 + base.z * 0.45) + 0.05 * sin(time * 2.7 + base.x * 2.3 + base.z * 1.9 + d * 6.0);   // (leve)
     vec3 p = base + across * side * W * (1.0 - seg) + vec3(0.0, H * seg, 0.0) + (lean + vec3(0.7, 0.0, 0.5) * wind) * H * seg * seg;
     gl_Position = VPm * vec4(p, 1.0);
     col = pc * (0.5 + 0.65 * seg) * (0.85 + 0.3 * d);   // (más oscuro abajo, entre las hojas)
@@ -9175,43 +9208,6 @@ void main() { o = vec4(col, 1.0); })";
     glDisable(GL_CULL_FACE);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 5, 45000);
     glBindVertexArray(0);
-}
-
-// VRmin OS: salas de Gaussian splats (splats.cpp). Números de sala 20 en adelante: la incluida y las tuyas.
-void splatsLoad(const char *path, int env);
-int splatsStep();
-int splatsLoading();
-float splatsGround();
-void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear,
-                const float bg[3]);
-static int g_splatEnv = -1;   // (la sala de splats que ya está en el procesador gráfico)
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSplatsReady(JNIEnv *, jclass, jint e) { return g_splatEnv == e; }
-extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeLoadSplats(JNIEnv *env, jclass, jstring path, jint e) {
-    const char *p = env->GetStringUTFChars(path, nullptr);
-    splatsLoad(p, (int)e);
-    env->ReleaseStringUTFChars(path, p);
-}
-
-/// Una sala de splats: escena 3D de verdad (te podés mover y mirar alrededor de las cosas). Empieza donde empezó la
-/// escena, mirando hacia donde mirabas, con su piso sobre tu piso.
-static bool renderSplats(App &app, const XrView &view) {
-    if (g_splatEnv != g_env) return false;
-    float P[16], V[16];
-    projMatrix(view.fov, P);
-    viewMatrix(view.pose, V);
-    const float c = -app.fwd[2], s = -app.fwd[0];   // (gira la escena: su «adelante» hacia el tuyo)
-    const float g = splatsGround();
-    float M[16] = {c, 0, -s, 0,  0, 1, 0, 0,  s, 0, c, 0,  app.anc[0], -g, app.anc[2], 1};
-    const float v[3] = {view.pose.position.x - M[12], view.pose.position.y - M[13], view.pose.position.z - M[14]};
-    const float head[3] = {c * v[0] - s * v[2], v[1], s * v[0] + c * v[2]};
-    glClear(GL_DEPTH_BUFFER_BIT);
-    GLint vpv[4]; glGetIntegerv(GL_VIEWPORT, vpv);
-    const float bg[3] = {0.035f, 0.04f, 0.05f};
-    splatsDraw(V, P, M, (float)vpv[2], (float)vpv[3], head, app.srgb, bg);
-    return true;
 }
 
 static bool renderPano(App &app, const XrView &view) {
@@ -9265,12 +9261,27 @@ static bool renderPano(App &app, const XrView &view) {
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
                 }
                 glBindTexture(GL_TEXTURE_2D, 0);
-                g_fxPix = nullptr; g_depPix = nullptr; g_grPix = nullptr; g_detPix = nullptr;
+                // plantas (rojo) y agua (verde)
+                g_hasMask = g_mskPix != nullptr;
+                if (g_hasMask) {
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    if (!g_mskTex) glGenTextures(1, &g_mskTex);
+                    glBindTexture(GL_TEXTURE_2D, g_mskTex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, g_mskW, g_mskH, 0, GL_RG, GL_UNSIGNED_BYTE, g_mskPix);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    glBindTexture(GL_TEXTURE_2D, 0);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                }
+                g_fxPix = nullptr; g_depPix = nullptr; g_grPix = nullptr; g_detPix = nullptr; g_mskPix = nullptr;
                 JNIEnv *e = jenv();
                 if (e && g_fxBuf) { e->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
                 if (e && g_depBuf) { e->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
                 if (e && g_grBuf) { e->DeleteGlobalRef(g_grBuf); g_grBuf = nullptr; }
                 if (e && g_detBuf) { e->DeleteGlobalRef(g_detBuf); g_detBuf = nullptr; }
+                if (e && g_mskBuf) { e->DeleteGlobalRef(g_mskBuf); g_mskBuf = nullptr; }
                 g_fxEnv = g_env;
             } else g_fxEnv = -1;   // (este lugar no tiene efectos)
         }
@@ -9301,6 +9312,8 @@ uniform float dsc;       // (la foto se sacó a 1,7 m del piso: se escala a la a
 uniform sampler2D gnd;   // VRmin OS: la altura del piso cerca tuyo (17 × 17 m alrededor de la cámara de la foto)
 uniform sampler2D det;   // VRmin OS: textura de detalle del pasto (se repite cada 2 m)
 uniform float hasGnd;
+uniform sampler2D msk;   // VRmin OS: rojo = plantas y árboles (se mueven apenas), verde = agua (sus reflejos se mueven)
+uniform float hasMsk;
 uniform mat4 VPm;        // (para escribir la profundidad: el pasto 3D queda detrás de lo que está más cerca)
 uniform float time;
 uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
@@ -9348,7 +9361,23 @@ void main() {
     // justo debajo tuyo (el polo de la foto) toda foto 360 se estira: ahí se ve suavizado
     float nad = smoothstep(-0.93, -0.99, s.y);
     dx *= 1.0 + nad * 40.0; dy *= 1.0 + nad * 40.0;
-    vec3 c = textureGrad(pano, vec2(fract(u), v), dx, dy).rgb;
+    vec2 suv = vec2(fract(u), v);
+    if (hasMsk > 0.5) {
+        vec2 mk = texture(msk, suv).rg;
+        // plantas y árboles: un vaivén muy leve (más arriba, más; cada zona a su ritmo, como el viento entre las hojas)
+        if (mk.r > 0.02) {
+            float ph = n2(suv * vec2(90.0, 45.0)) * 6.2831853;
+            float sw = sin(time * 1.1 + ph) * 0.6 + sin(time * 2.3 + ph * 1.7) * 0.4;
+            suv += vec2(0.00011, 0.00003) * sw * mk.r;
+        }
+        // agua: los reflejos tiemblan un poco (ondas que avanzan), sin cambiar el color
+        if (mk.g > 0.02) {
+            vec2 q = suv * vec2(2400.0, 1600.0);
+            float w = n2(q * 0.35 + vec2(time * 0.9, time * 0.4)) + n2(q * 0.6 - vec2(time * 0.6, -time * 0.8)) - 1.0;
+            suv += vec2(0.00004, 0.00016) * w * mk.g;
+        }
+    }
+    vec3 c = textureGrad(pano, suv, dx, dy).rgb;
     if (fx > 0.5) {
         // las nubes se mueven despacio (un mapa de flujo, como los cielos de visionOS): dos copias corridas que se
         // turnan, así nunca se van lejos y no se nota cuándo vuelven a empezar
@@ -9415,6 +9444,10 @@ void main() {
     glUniform1f(glGetUniformLocation(P, "hasGnd"), gnd ? 1.f : 0.f);
     glUniform1i(glGetUniformLocation(P, "gnd"), 3);
     glUniform1i(glGetUniformLocation(P, "det"), 4);
+    const bool msk = fx && g_hasMask && g_mskTex;
+    glUniform1f(glGetUniformLocation(P, "hasMsk"), msk ? 1.f : 0.f);
+    glUniform1i(glGetUniformLocation(P, "msk"), 5);
+    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, msk ? g_mskTex : 0);
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, gnd ? g_grTex : 0);
     glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, gnd ? g_detTex : 0);
     // (la foto escribe su profundidad: así el pasto 3D queda detrás de los postes y la loma)
@@ -9440,7 +9473,8 @@ void main() {
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return true;
 }
 
@@ -10474,7 +10508,6 @@ static void renderFrame(App &app) {
     if (fgOn || fgFill) fgUpdate(app, fgFill);
     g_frameGenOn = fgOn || fgFill;
     panoUploadStep(app);   // VRmin OS: la foto de un lugar, de a partes
-    g_splatEnv = splatsStep();   // VRmin OS: una sala de splats, de a partes
     // Pantalla de carga y cambio de sala (con la misma transición que al entrar: la sala que se va se cierra y la nueva se abre)
     g_loadingNow = g_loading && !showVideo && !g_vigia;
     {
@@ -10953,8 +10986,7 @@ static void renderFrame(App &app) {
     // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)
     if (g_rh.ok && app.ptRunning && nLayers < MAXL - 1 &&
         ((g_realHands && (showUi || (g_inGameNow && g_gameHands)) && !useCam &&
-          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown) &&
-          !g_rh.kbShown)
+          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown))
          )) {
         ptHands.layerHandle = g_rh.layer;
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;

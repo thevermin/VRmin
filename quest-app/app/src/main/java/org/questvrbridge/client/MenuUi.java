@@ -293,6 +293,19 @@ final class MenuUi implements Link.Listener {
         setPanel(t != TAB_DESK);
     }
 
+    /// VRmin OS: solo el contenido de una página de Ajustes (sin la barra lateral ni «‹ Ajustes»), para mostrarla
+    /// adentro de la app Ajustes nueva (sus opciones «Avanzado»). Llamar a start() mientras se ve, y a stop() al cerrarla.
+    private boolean embedded = false;
+    View embedSettings(String page) {
+        embedded = true;
+        View sv = (View) content.getParent();
+        ((ViewGroup) sv.getParent()).removeView(sv);
+        tab = TAB_SET;
+        setPage = page;
+        redraw();
+        return sv;
+    }
+
     /// Abre el menú en una página de Ajustes (el botón de ajustes de la barra de cada pantalla)
     void openSettings(String page) {
         if (tab != TAB_SET) setTab(TAB_SET);
@@ -1307,6 +1320,7 @@ final class MenuUi implements Link.Listener {
 
     /// Arriba de cada página: «‹ Ajustes» para volver, y el título
     private void pageHeader(String title, String sub) {
+        if (embedded) { header(title, sub); return; }   // (en la app Ajustes nueva: su propia navegación)
         TextView back = Ui.label(ctx, I18n.t("Ajustes"), 16, Ui.ACCENT_TEXT, true);
         Ui.leadingIcon(back, "back", 18, Ui.ACCENT_TEXT);
         back.setCompoundDrawablePadding(dp(ctx, 4));

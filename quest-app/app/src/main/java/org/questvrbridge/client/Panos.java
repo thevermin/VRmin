@@ -23,88 +23,17 @@ final class Panos {
 
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
-    static String name(int env) {
-        if (isSplat(env)) { java.io.File f = splatFile(env); return env == SPLAT_BUILTIN ? I18n.t("Fuente") : f == null ? "?" : niceName(f.getName()); }
-        int i = idx(env); return i < 0 ? I18n.t("Tu cuarto") : I18n.t(NAMES[i]);
-    }
-    /** Un lugar que se puede elegir (foto o escena 3D que todavía está). */
-    static boolean isPlace(int env) { return isPano(env) || (isSplat(env) && splatFile(env) != null); }
+    static String name(int env) { int i = idx(env); return i < 0 ? I18n.t("Tu cuarto") : I18n.t(NAMES[i]); }
+    /** Un lugar que se puede elegir (una foto). */
+    static boolean isPlace(int env) { return isPano(env); }
 
-    // ---------------------------------------------------------------- salas 3D (Gaussian splats)
-    // La incluida (20) y las tuyas: los .spz, .ply o .splat que pongas en Android/data/com.vrmin.os/files/Salas (21…39)
-    static final int SPLAT_BUILTIN = 20;
-    private static Context ctx;
-    static void init(Context c) { ctx = c.getApplicationContext(); }
-    static boolean isSplat(int env) { return env >= 20 && env <= 39; }
-    static java.io.File splatDir() {
-        java.io.File d = ctx == null ? null : ctx.getExternalFilesDir("Salas");
-        if (d != null) d.mkdirs();
-        return d;
-    }
-    private static java.io.File[] userSplats() {
-        java.io.File d = splatDir();
-        java.io.File[] fs = d == null ? null : d.listFiles(f -> { String n = f.getName().toLowerCase(java.util.Locale.ROOT);
-            return f.isFile() && (n.endsWith(".spz") || n.endsWith(".ply") || n.endsWith(".splat")); });
-        if (fs == null) return new java.io.File[0];
-        java.util.Arrays.sort(fs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-        return fs.length > 19 ? java.util.Arrays.copyOf(fs, 19) : fs;
-    }
-    private static java.io.File splatFile(int env) {
-        if (env == SPLAT_BUILTIN) return ctx == null ? null : new java.io.File(ctx.getFilesDir(), "salas/fuente.spz");
-        java.io.File[] fs = userSplats();
-        int k = env - 21;
-        return k >= 0 && k < fs.length ? fs[k] : null;
-    }
-    private static String niceName(String n) {
-        int dot = n.lastIndexOf('.');
-        n = (dot > 0 ? n.substring(0, dot) : n).replace('_', ' ').replace('-', ' ').trim();
-        return n.isEmpty() ? "?" : Character.toUpperCase(n.charAt(0)) + n.substring(1);
-    }
-
-    /** Todos los lugares, en orden: tu cuarto, las fotos y las escenas 3D. */
-    static int[] all() {
-        int nu = userSplats().length;
-        int[] a = new int[ENVS.length + 2 + nu];
-        a[0] = ROOM; System.arraycopy(ENVS, 0, a, 1, ENVS.length);
-        a[ENVS.length + 1] = SPLAT_BUILTIN;
-        for (int k = 0; k < nu; k++) a[ENVS.length + 2 + k] = 21 + k;
-        return a;
-    }
-
-    /** Una escena 3D: se carga en la parte nativa (en su hilo) y done se llama cuando ya se puede ver (o si no se pudo). */
-    private static void loadSplat(Context c, int env, Runnable done) {
-        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-        new Thread(() -> {
-            java.io.File f = splatFile(env);
-            if (env == SPLAT_BUILTIN && f != null) {
-                // (la incluida viene adentro de la app: se copia una vez a una carpeta para leerla de ahí)
-                try (InputStream in = c.getAssets().open("salas/fuente.spz")) {
-                    long size = c.getAssets().openFd("salas/fuente.spz").getLength();
-                    if (!f.isFile() || f.length() != size) {
-                        f.getParentFile().mkdirs();
-                        try (java.io.OutputStream out = new java.io.FileOutputStream(f)) {
-                            byte[] b = new byte[1 << 16]; int n;
-                            while ((n = in.read(b)) > 0) out.write(b, 0, n);
-                        }
-                    }
-                } catch (Exception e) { OsLog.i("Sala 3D: no se pudo preparar la incluida: " + e); f = null; }
-            }
-            if (f == null || !f.isFile()) { ui.post(() -> { if (done != null) done.run(); }); return; }
-            OsLog.i("Sala 3D: cargando " + f.getName() + " (" + (f.length() >> 20) + " MB)");
-            VrActivity.nativeLoadSplats(f.getAbsolutePath(), env);
-            for (int t = 0; t < 900 && !VrActivity.nativeSplatsReady(env); t++) {   // (hasta 3 minutos)
-                try { Thread.sleep(200); } catch (InterruptedException ignored) { }
-            }
-            OsLog.i("Sala 3D: " + f.getName() + (VrActivity.nativeSplatsReady(env) ? " lista" : " no se pudo cargar"));
-            ui.post(() -> { if (done != null) done.run(); });
-        }, "sala-3d").start();
-    }
+    /** Todos los lugares, en orden: tu cuarto y las fotos. */
+    static int[] all() { int[] a = new int[ENVS.length + 1]; a[0] = ROOM; System.arraycopy(ENVS, 0, a, 1, ENVS.length); return a; }
 
     private static int loaded = -1, loading = -1;
 
     /** Carga la foto de ese lugar (en otro hilo) y la pasa a la parte nativa; después llama a done (en el hilo principal). */
     static void load(Context c, int env, Runnable done) {
-        if (isSplat(env)) { loadSplat(c.getApplicationContext(), env, done); return; }
         int i = idx(env);
         if (i < 0 || env == loaded) { if (done != null) done.run(); return; }
         if (env == loading) return;
@@ -189,7 +118,28 @@ final class Panos {
         int[] gs = new int[2], ds = new int[2];
         ByteBuffer ground = sky == null ? null : gray(app, "panos/" + FILES[i] + "_ground.png", gs);
         ByteBuffer detail = ground == null ? null : gray(app, "panos/grass_detail.png", ds);
-        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1]);
+        // dónde hay plantas y árboles (se mueven apenas) y agua (sus reflejos se mueven)
+        int[] ms = new int[2];
+        ByteBuffer mask = sky == null ? null : rg(app, "panos/" + FILES[i] + "_fx2.png", ms);
+        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1], mask, ms[0], ms[1]);
+    }
+
+    /** Rojo y verde de una imagen (dos bytes por punto), o null si no está. */
+    private static ByteBuffer rg(Context app, String path, int[] size) {
+        try (InputStream in = app.getAssets().open(path)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPremultiplied = false;
+            Bitmap m = BitmapFactory.decodeStream(in, null, o);
+            if (m == null) return null;
+            int w = m.getWidth(), h = m.getHeight();
+            int[] px = new int[w];
+            ByteBuffer b = ByteBuffer.allocateDirect(w * h * 2);
+            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) { b.put((byte) ((p >> 16) & 0xff)); b.put((byte) ((p >> 8) & 0xff)); } }
+            b.rewind();
+            m.recycle();
+            size[0] = w; size[1] = h;
+            return b;
+        } catch (Exception e) { return null; }
     }
 
     /** Una imagen en grises (un byte por punto), o null si no está. */

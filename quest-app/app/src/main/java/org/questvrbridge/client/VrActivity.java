@@ -119,7 +119,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetPanoFx(int env, java.nio.ByteBuffer sky, java.nio.ByteBuffer depth, int w, int h,
-                                       java.nio.ByteBuffer ground, int gw, int gh, java.nio.ByteBuffer detail, int dw, int dh);
+                                       java.nio.ByteBuffer ground, int gw, int gh, java.nio.ByteBuffer detail, int dw, int dh,
+                                       java.nio.ByteBuffer mask, int mw, int mh);
     static native void nativeSetPanoAstc(int env, java.nio.ByteBuffer pack, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
@@ -128,10 +129,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
-    static native void nativeSetNativeDesk(boolean on);
-    static native void nativeTyping();
-    static native void nativeLoadSplats(String path, int env);   // VRmin OS: una sala 3D (Gaussian splats)
-    static native boolean nativeSplatsReady(int env);   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
+    static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
+    static native void nativeTyping();   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -184,7 +183,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
         // Como en visionOS: arranca en el último lugar que elegiste (la Playa la primera vez), pero en 0%:
         // ves tu cuarto y con la perilla (grip izquierdo + joystick) lo vas trayendo
-        Panos.init(this);
         int env0 = prefs().getInt("lastPlace", 10);
         if (!Panos.isPlace(env0)) env0 = 10;
         prefs().edit().putInt("env", env0).putInt("lastPlace", env0).putInt("envBlend", 0).apply();
@@ -1415,6 +1413,25 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     // ------------------------------------------------------------------ las pantallas de VRmin OS (Juegos, Mac, Ajustes)
     private String appKey = "";
+    private SettingsApp settingsApp;
+    private Context settingsCtx;
+    private boolean portalNow = false;
+    private final SettingsApp.Host settingsHost = new SettingsApp.Host() {
+        @Override public android.content.SharedPreferences prefs() { return VrActivity.this.prefs(); }
+        @Override public MenuUi.Host menuHost() { return VrActivity.this; }
+        @Override public void setEnvironment(int env) { osActions.setEnvironment(env); }
+        @Override public void setOpacity(float a) { osActions.setOpacity(a); }
+        @Override public void setRealHands(boolean on) { osActions.setRealHands(on); }
+        @Override public void setDeskQuality(int maxW, int fps) { osActions.setDeskQuality(maxW, fps); }
+        @Override public boolean portalOn() { return portalNow; }
+        @Override public void setPortal(boolean on) { portalNow = on; VrActivity.this.setPortal(on); if (on) showPortalHint(); }
+        @Override public boolean widgetOn(String file) { return isWidgetOn(file); }
+        @Override public void setWidget(String file, boolean on) { VrActivity.this.setWidget(file, on); }
+        @Override public void openMacApp() { bringApp(MAC_ID); }
+        @Override public void report() { if (Link.I.state() != null) Link.I.send("{\"type\":\"report\"}"); }
+        @Override public void quitApp() { VrActivity.this.quitApp(); }
+        @Override public void refresh() { if (settingsApp != null) { settingsApp.dispose(); settingsApp = null; } renderApp(SETTINGS_ID); }
+    };
 
     /// Una ventana de tamaño libre: su contenido ocupa el rectángulo del medio que se ve (y se acomoda cuando lo cambiás)
     private void showCropped(Panel p, View content) {
@@ -1465,8 +1482,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
-        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : 520;   // (Mac: lo justo)
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : id == SETTINGS_ID ? 940 : 560;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
         float dist = id == GAMES_ID || id == BROWSER_ID || id == PHOTOS_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : id == PLAYER_ID ? 1.1f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
@@ -1524,10 +1541,16 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     () -> { if (br != null) br.mediaControl("next"); }));
             return;
         }
-        View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions)
-                : id == MAC_ID ? OsScreens.mac(c, osActions)
-                : OsScreens.settings(c, prefs().getBoolean("realHands", true), prefs().getInt("env", 3), WidgetKit.opacity,
-                        prefs().getInt("deskMaxW", 2560), prefs().getInt("deskFps", 90), osActions);
+        if (id == SETTINGS_ID) {   // la app Ajustes: se arma una vez (guarda la sección y la búsqueda); después se actualiza
+            if (settingsApp == null || settingsCtx != c) {
+                if (settingsApp != null) settingsApp.dispose();
+                settingsApp = new SettingsApp(c, settingsHost);
+                settingsCtx = c;
+                show(p, settingsApp.view());
+            } else settingsApp.refresh();
+            return;
+        }
+        View v = id == GAMES_ID ? OsScreens.games(c, Link.I.state(), osActions) : OsScreens.mac(c, osActions);
         show(p, v);
     }
 
@@ -1615,6 +1638,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
         if (id == BROWSER_ID) mediaChanged();
         if (id == PHOTOS_ID && photos != null) { photos.destroy(); photos = null; }
+        if (id == SETTINGS_ID && settingsApp != null) { settingsApp.dispose(); settingsApp = null; }
         if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);
         if (p == null) return;
@@ -2203,6 +2227,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private void closeWindow(int id) {
+        if (id == SETTINGS_ID && settingsApp != null) { settingsApp.dispose(); settingsApp = null; }
         Panel p = panels.remove(id);
         if (p == null) return;
         removeToolbars(id);   // sus barras de botones
