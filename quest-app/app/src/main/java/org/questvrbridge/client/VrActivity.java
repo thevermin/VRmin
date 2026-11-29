@@ -990,6 +990,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
                     app("photo", "Fotos", 0xFFFFB347, 0xFFFF5E9C, PHOTOS_ID),
+            };
+            HomeUi.Item[] later = {
                     app("music", "Música", 0xFFFF6A86, 0xFFFA233B, 0),
                     app("film", "Videos", 0xFF45454C, 0xFF151518, 0),
                     app("folder", "Archivos", 0xFF5CB0FF, 0xFF1E6FE0, 0),
@@ -1001,8 +1003,30 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     app("flower", "Respirar", 0xFF74EADB, 0xFF24B3A8, 0),
                     app("bulb", "Consejos", 0xFFFFDE73, 0xFFF5B700, 0),
             };
+            // los juegos, como apps más (como en visionOS): después de las apps que andan, antes de las que vienen
+            java.util.List<HomeUi.Item> l = new java.util.ArrayList<>(java.util.Arrays.asList(items));
+            org.json.JSONObject st = Link.I.state();
+            org.json.JSONArray gs = st == null ? null : st.optJSONArray("games");
+            for (int i = 0; gs != null && i < gs.length(); i++) {
+                org.json.JSONObject g = gs.optJSONObject(i);
+                if (g == null) continue;
+                final String gid = g.optString("id");
+                l.add(new HomeUi.Item("gamepad", g.optString("name"), false, () -> { closePanel(HOME_ID); osActions.play(gid); })
+                        .colors(0xFF3A3A44, 0xFF15151A).image(OsScreens.gameArt(gid, this::homeArtArrived)));
+            }
+            l.addAll(java.util.Arrays.asList(later));
+            items = l.toArray(new HomeUi.Item[0]);
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, items));
+    }
+
+    /** Llegó el arte de un juego: el Inicio se rearma una vez (aunque lleguen varios juntos) */
+    private boolean homeArtPending;
+    private String lastGameId;   // (el último juego que abriste: su arte en el centro de control)
+    private void homeArtArrived() {
+        if (homeArtPending) return;
+        homeArtPending = true;
+        ui.postDelayed(() -> { homeArtPending = false; Panel hp = panels.get(HOME_ID); if (hp != null && homeTab == 0) showHome(hp); }, 300);
     }
 
     /// Un ícono de app del Inicio (id 0: todavía no existe, se ve apagada)
@@ -1085,6 +1109,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 new HomeUi.Row("stats", I18n.t("Rendimiento"), perf, () -> { setWidget("performance.js", !perf); showControl(p); }),
                 new HomeUi.Row("sliders", I18n.t("Ajustes"), false, () -> { closePanel(CONTROL_ID); bringApp(SETTINGS_ID); }),
         };
+        org.json.JSONObject gst = Link.I.state();
+        if (gst != null && gst.optBoolean("game")) {   // el juego abierto
+            String gn = gst.optString("gameName");
+            d.game = gn.isEmpty() ? I18n.t("Juego") : gn;
+            String gid = lastGameId;
+            if (gid != null) d.gameArt = OsScreens.gameArt(gid, () -> { Panel cp = panels.get(CONTROL_ID); if (cp != null) showControl(cp); });
+            d.gameBack = () -> { closePanel(CONTROL_ID); osActions.backToGame(); };
+            d.gameQuit = () -> { closePanel(CONTROL_ID); osActions.quitGame(); };
+        }
         if (browser != null && browser.media() != null) {   // lo que suena en el navegador
             final BrowserApp br = browser;
             d.np = br.media();
@@ -1454,7 +1487,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private final OsScreens.Actions osActions = new OsScreens.Actions() {
-        @Override public void play(String gameId) { Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
+        @Override public void play(String gameId) { lastGameId = gameId; Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}"); showGame(); closePanel(GAMES_ID); }
         @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
         @Override public void quitGame() {
             showAlert(3, I18n.t("¿Cerrar el juego?"), I18n.t("Lo que no guardaste se pierde."), I18n.t("Cancelar"), I18n.t("Cerrar"),

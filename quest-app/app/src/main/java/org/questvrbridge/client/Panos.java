@@ -40,15 +40,25 @@ final class Panos {
         final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
         new Thread(() -> {
             try (InputStream in = app.getAssets().open("panos/" + FILES[i] + ".jpg")) {
+                // la foto es de 8K (8192 × 4096): se lee de a franjas directo a la memoria de la textura, así no hay
+                // dos copias enteras a la vez (serían 270 MB)
+                android.graphics.BitmapRegionDecoder dec = android.graphics.BitmapRegionDecoder.newInstance(in);
+                if (dec == null) throw new Exception("no se pudo leer la foto");
+                int w = dec.getWidth(), h = dec.getHeight();
+                ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4);   // (RGBA, como la espera la textura)
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                o.inPremultiplied = false;
-                Bitmap b = BitmapFactory.decodeStream(in, null, o);
-                if (b == null) throw new Exception("no se pudo leer la foto");
-                ByteBuffer buf = ByteBuffer.allocateDirect(b.getWidth() * b.getHeight() * 4);
-                b.copyPixelsToBuffer(buf);   // (RGBA, como la espera la textura)
-                int w = b.getWidth(), h = b.getHeight();
-                b.recycle();
+                final int STRIP = 256;
+                for (int y = 0; y < h; y += STRIP) {
+                    Bitmap b = dec.decodeRegion(new android.graphics.Rect(0, y, w, Math.min(h, y + STRIP)), o);
+                    if (b == null) throw new Exception("no se pudo leer la foto (fila " + y + ")");
+                    b.copyPixelsToBuffer(buf);
+                    o.inBitmap = b.getHeight() == STRIP ? b : null;   // (la misma memoria para la franja siguiente)
+                    if (o.inBitmap == null) b.recycle();
+                }
+                if (o.inBitmap != null) o.inBitmap.recycle();
+                dec.recycle();
+                buf.rewind();
                 // los efectos (si tiene): una máscara del cielo, donde van la aurora y las estrellas que titilan
                 ByteBuffer fx = null; int fw = 0, fh = 0;
                 try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_cielo.png")) {
@@ -88,7 +98,7 @@ final class Panos {
         if (t != null) return t;
         try (InputStream in = c.getAssets().open("panos/" + FILES[i] + ".jpg")) {
             BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 8;   // (6144 → 768 de ancho)
+            o.inSampleSize = 8;   // (8192 → 1024 de ancho)
             Bitmap b = BitmapFactory.decodeStream(in, null, o);
             if (b == null) return null;
             // la parte de adelante (la que se ve al entrar), cuadrada

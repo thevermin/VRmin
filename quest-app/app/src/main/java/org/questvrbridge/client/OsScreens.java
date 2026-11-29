@@ -336,6 +336,37 @@ final class OsScreens {
         });
     }
 
+    // el arte vertical de cada juego (para su ícono redondo en el Inicio); si no tiene, el de arriba
+    private static final Map<String, Bitmap> art = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> artAsked = ConcurrentHashMap.newKeySet();
+
+    /** El arte de un juego para su ícono, si ya está; si no, lo baja y avisa con got (en el hilo principal) */
+    static Bitmap gameArt(String appId, Runnable got) {
+        Bitmap b = art.get(appId);
+        if (b != null || !artAsked.add(appId)) return b;
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        loader.execute(() -> {
+            for (String f : new String[]{"library_600x900.jpg", "header.jpg"}) {
+                try {
+                    HttpURLConnection h = (HttpURLConnection) new URL("https://cdn.cloudflare.steamstatic.com/steam/apps/" + appId + "/" + f).openConnection();
+                    h.setConnectTimeout(4000);
+                    h.setReadTimeout(6000);
+                    if (h.getResponseCode() != 200) continue;
+                    try (InputStream in = h.getInputStream()) {
+                        Bitmap bm = BitmapFactory.decodeStream(in);
+                        if (bm == null) continue;
+                        int s2 = Math.min(bm.getWidth(), bm.getHeight());   // (cuadrada, del medio: va en un círculo)
+                        Bitmap sq = Bitmap.createBitmap(bm, (bm.getWidth() - s2) / 2, (bm.getHeight() - s2) / 2, s2, s2);
+                        art.put(appId, Bitmap.createScaledBitmap(sq, 256, 256, true));
+                        ui.post(got);
+                        return;
+                    }
+                } catch (Exception ignored) { }
+            }
+        });
+        return null;
+    }
+
     static int dp(Context c, float v) { return WidgetKit.dp(c, v); }
 
     private OsScreens() { }

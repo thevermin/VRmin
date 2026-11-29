@@ -288,6 +288,7 @@ final class HomeUi {
         Toggle[] toggles; Row[] rows;
         int volume, volumeMax; java.util.function.IntConsumer setVolume;
         BrowserApp.Media np; Runnable npToggle, npNext, npPrev, npDetach;   // (lo que suena; null = nada)
+        String game; android.graphics.Bitmap gameArt; Runnable gameBack, gameQuit;   // (el juego abierto; null = ninguno)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
         Runnable close;
     }
@@ -314,7 +315,10 @@ final class HomeUi {
         TextView st = text(c, d.status, 13, false, true);
         st.setGravity(Gravity.CENTER);
         t.addView(st);
-        if (d.np != null) {   // «Ahora suena», abajo de la hora (se puede sacar a una ventanita aparte)
+        if (d.game != null) {   // el juego abierto: volver o cerrarlo (como una app abierta)
+            t.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
+            t.addView(gameCard(c, d), new LinearLayout.LayoutParams(-1, -2));
+        } else if (d.np != null) {   // «Ahora suena», abajo de la hora (se puede sacar a una ventanita aparte)
             t.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
             t.addView(nowPlaying(c, d.np, d.npPrev, d.npToggle, d.npNext, d.npDetach), new LinearLayout.LayoutParams(-1, -2));
         }
@@ -417,6 +421,50 @@ final class HomeUi {
         xl.topMargin = dp(c, 12);
         outer.addView(x, xl);
         return outer;
+    }
+
+    /** El juego abierto: su arte, su nombre, y Volver · Cerrar */
+    private static View gameCard(Context c, Control d) {
+        LinearLayout l = new LinearLayout(c);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER_HORIZONTAL);
+        View art = new View(c);
+        if (d.gameArt != null) {
+            art.setBackground(new android.graphics.drawable.BitmapDrawable(c.getResources(), d.gameArt));
+            art.setClipToOutline(true);
+            art.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View v, android.graphics.Outline o) { o.setOval(0, 0, v.getWidth(), v.getHeight()); }
+            });
+        } else art.setBackground(Icons.of(c, "gamepad", 40, Color.argb(200, 255, 255, 255)));
+        l.addView(art, new LinearLayout.LayoutParams(dp(c, 56), dp(c, 56)));
+        TextView n = text(c, d.game, 14, true, false);
+        n.setSingleLine(true); n.setEllipsize(android.text.TextUtils.TruncateAt.END); n.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(-1, -2);
+        nl.topMargin = dp(c, 8);
+        l.addView(n, nl);
+        LinearLayout bt = new LinearLayout(c);
+        bt.setOrientation(LinearLayout.HORIZONTAL);
+        bt.setGravity(Gravity.CENTER);
+        String[] names = {I18n.t("Volver"), I18n.t("Cerrar")};
+        Runnable[] acts = {d.gameBack, d.gameQuit};
+        for (int i = 0; i < 2; i++) {
+            final Runnable r = acts[i];
+            TextView b = text(c, names[i], 13, true, false);
+            b.setGravity(Gravity.CENTER);
+            b.setTextColor(i == 0 ? WidgetKit.ON_ACCENT : Color.WHITE);
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(i == 0 ? WidgetKit.ACCENT : Color.argb(46, 255, 255, 255));
+            g.setCornerRadius(dp(c, 16));
+            b.setBackground(g);
+            b.setOnClickListener(v -> { if (r != null) r.run(); });
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, dp(c, 32), 1f);
+            if (i > 0) bl.leftMargin = dp(c, 8);
+            bt.addView(b, bl);
+        }
+        LinearLayout.LayoutParams btl = new LinearLayout.LayoutParams(-1, -2);
+        btl.topMargin = dp(c, 10);
+        l.addView(bt, btl);
+        return l;
     }
 
     /** «Ahora suena»: la tapa, el título, quién, y anterior · reproducir/pausar · siguiente. detach: el botón para sacarlo aparte (o null) */

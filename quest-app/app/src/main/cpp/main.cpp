@@ -8826,9 +8826,16 @@ static bool renderPano(App &app, const XrView &view) {
             if (!app.panoTex) glGenTextures(1, &app.panoTex);
             glBindTexture(GL_TEXTURE_2D, app.panoTex);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
+            // en sRGB (la foto ya viene así): se filtra bien y no se ve lavada; y con filtrado anisotrópico, el piso y el
+            // horizonte quedan nítidos aunque los mires de costado
+            glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
             glGenerateMipmap(GL_TEXTURE_2D);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            {
+                static int aniso = -1;
+                if (aniso < 0) { const char *ex = (const char *)glGetString(GL_EXTENSIONS); aniso = ex && strstr(ex, "GL_EXT_texture_filter_anisotropic") ? 1 : 0; }
+                if (aniso) glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8.f);
+            }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8884,6 +8891,7 @@ uniform float yaw0;
 uniform sampler2D fxm;   // VRmin OS: dónde es cielo (la aurora y las estrellas que titilan)
 uniform float fx;
 uniform float time;
+uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
 in vec2 uv;
 out vec4 o;
 float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
@@ -8929,14 +8937,14 @@ void main() {
     if (fx > 0.5) {
         float m = texture(fxm, vec2(fract(u), v)).r;
         if (m > 0.01) {
-            vec3 lin = pow(c, vec3(2.2));
+            vec3 lin = srgbTex > 0.5 ? c : pow(c, vec3(2.2));
             // las estrellas titilan (cada una a su ritmo) y encima, la aurora
-            float l = dot(c, vec3(0.3, 0.59, 0.11));
+            float l = dot(srgbTex > 0.5 ? pow(c, vec3(1.0 / 2.2)) : c, vec3(0.3, 0.59, 0.11));
             float h = h2(floor(vec2(fract(u), v) * vec2(3072.0, 1536.0)));
             float tw = 1.0 + 0.35 * sin(time * (1.3 + h * 2.5) + h * 30.0);
             lin *= mix(1.0, tw, smoothstep(0.30, 0.65, l) * m);
             lin += aurora(s) * m * 0.9;
-            c = pow(lin, vec3(1.0 / 2.2));
+            c = srgbTex > 0.5 ? lin : pow(lin, vec3(1.0 / 2.2));
         }
     }
     o = vec4(c, 1.0);
@@ -8967,6 +8975,7 @@ void main() {
     glUniform3f(glGetUniformLocation(P, "rgt"), -app.fwd[2], 0, app.fwd[0]);
     glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);
     glUniform1f(glGetUniformLocation(P, "fx"), fx ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(P, "srgbTex"), app.srgb ? 1.f : 0.f);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
     glUniform1i(glGetUniformLocation(P, "fxm"), 1);
     glActiveTexture(GL_TEXTURE1);
@@ -9343,7 +9352,7 @@ void main() {
         const char *fs = R"(#version 300 es
 precision mediump float;
 uniform sampler2D col;
-uniform float layer;
+uniform highp float layer;    // (highp: tiene que ser igual que en el otro shader, si no el programa no se arma)
 uniform float asp;            // ancho / alto de la foto
 in vec2 uv;
 in float edge;
@@ -9363,6 +9372,8 @@ void main() {
         glAttachShader(g_spProg, v); glAttachShader(g_spProg, f);
         glLinkProgram(g_spProg);
         glDeleteShader(v); glDeleteShader(f);
+        GLint linked = 0; glGetProgramiv(g_spProg, GL_LINK_STATUS, &linked);
+        if (!linked) { char log[1024]; glGetProgramInfoLog(g_spProg, sizeof log, nullptr, log); LOGE("Foto espacial: %s", log); sendLog("Foto espacial: el shader no se armó: %s", log); }
         g_spVP = glGetUniformLocation(g_spProg, "VP"); g_spC = glGetUniformLocation(g_spProg, "C");
         g_spAX = glGetUniformLocation(g_spProg, "AX"); g_spAY = glGetUniformLocation(g_spProg, "AY");
         g_spN = glGetUniformLocation(g_spProg, "N"); g_spS = glGetUniformLocation(g_spProg, "S"); g_spD = glGetUniformLocation(g_spProg, "D");
@@ -10084,7 +10095,7 @@ static void renderFrame(App &app) {
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
         } else if (app.anchor && app.roomProg) {
-            rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1;
+            if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }   // (los lugares con foto, a resolución completa: si no, se ven borrosos)
             glViewport(0, 0, rw, rh);
             if (e == 0) roomT0 = nowMs();
             renderRoom(app, views[e], haveTv ? &tvInfo : nullptr);
