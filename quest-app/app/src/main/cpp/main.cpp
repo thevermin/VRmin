@@ -8231,8 +8231,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             for (UiPanel *p : g_ui) if (p->id == hp.grab && !p->dead) g = p;
             if (!g || released) {
                 if (g && g->id == WIDGET_BASE_ID + 0x87) { for (UiPanel *q : g_ui) if (windowLike(q) && !q->pinned) saveLayout(q); }   // (todas quedan donde las dejaste)
-                g_moveAllHeld = false;
                 else if (g) saveLayout(g);
+                g_moveAllHeld = false;
                 hp.grab = -1;
             }
             else {
