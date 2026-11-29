@@ -755,6 +755,7 @@ static std::mutex g_deskLock;
 static int g_deskW = 0, g_deskH = 0;                       // tamaño del decodificador actual
 static std::atomic<int> g_deskWantW{0}, g_deskWantH{0};    // tamaño que manda la Mac
 static std::atomic<bool> g_deskNeedKey{true};
+static std::atomic<double> g_typingUntil{0};   // VRmin OS: la Mac avisó que estás escribiendo en su teclado
 static std::atomic<bool> g_nativeDesk{false};   // la pantalla de la Mac de VRmin OS se decodifica acá
 
 extern "C" JNIEXPORT void JNICALL
@@ -1951,6 +1952,7 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
+                    else if (t.find("\"type\":\"typing\"") != std::string::npos) { g_typingUntil = nowMs() + 2500; javaPacket(buf.data(), n); }   // VRmin OS: escribís en la Mac: tu teclado real (y lo que escribís)
                     else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);
                     else if (t.find("\"type\":\"notif\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: una notificación de la Mac   // VRmin OS: la lista de fotos de la Mac
                     else if (t.find("\"clip\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: lo que copiaste en la Mac
@@ -2851,7 +2853,6 @@ struct RealHands {
 };
 static RealHands g_rh;
 static bool g_kbWant = false;   // VRmin OS: estás escribiendo: hace falta el passthrough para ver tu teclado
-static std::atomic<double> g_typingUntil{0};   // VRmin OS: la Mac avisó que estás escribiendo en su teclado
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeTyping(JNIEnv *, jclass) { g_typingUntil = nowMs() + 2500; }
 /// El control virtual de una mano: sus gestos + lo que las macros de la otra mano aprietan en este control
@@ -7593,6 +7594,7 @@ static bool windowLike(const UiPanel *p) {
 }
 /// Una ventana nueva que caería encima de otra se corre (girando a tu alrededor, a la misma distancia) al lugar libre
 /// más cercano a donde mirás: primero a la derecha, después a la izquierda, y así.
+static void bringToFront(App &app, UiPanel *p);
 static void avoidOverlap(App &app, UiPanel *p) {
     float hx = app.headPos[0], hz = app.headPos[2];
     float dx = p->pose.position.x - hx, dz = p->pose.position.z - hz, dist = sqrtf(dx * dx + dz * dz);
@@ -7727,6 +7729,7 @@ static void updateUiPanels(App &app) {
             // (las de VRmin OS esperan 1,5 s al entrar: antes la altura de tu cabeza todavía no es la real y quedaban bajas)
             placePanel(app, p);
             if (p->placed && !p->fromLayout && windowLike(p) && !(p->id == WIDGET_BASE_ID)) avoidOverlap(app, p);
+            if (p->placed) bringToFront(app, p);
         }
         if (p->sc == XR_NULL_HANDLE) {
             Swapchain tmp;
@@ -7947,6 +7950,38 @@ static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t,
     if (p->closable && fabsf(fabsf(lx) - p->wm / 2) <= 0.04f * K && fabsf(ly + p->hm / 2) <= 0.04f * K) return 4;   // (las esquinas de abajo: tamaño)
     if (fabsf(lx) <= 0.06f * K && fabsf(ly - barY) <= 0.016f * K) return 2;
     return 0;
+}
+
+/// VRmin OS, como visionOS: una ventana que se abre nunca queda detrás de otra. Si desde tu cabeza algo la tapa (por
+/// el centro o por sus esquinas), se acerca hasta quedar delante de eso (en la misma dirección, del mismo tamaño).
+static void bringToFront(App &app, UiPanel *p) {
+    if (p->hud || p->parent || p->tv || p->dead) return;
+    const float h[3] = {app.headPos[0], app.headPos[1], app.headPos[2]};
+    const float c[3] = {p->pose.position.x, p->pose.position.y, p->pose.position.z};
+    float dc[3] = {c[0] - h[0], c[1] - h[1], c[2] - h[2]};
+    const float d0 = sqrtf(dot3(dc, dc));
+    if (d0 < 0.4f) return;
+    float ax[3], ay[3], nn[3];
+    const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+    rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ey, ay); rotate(p->pose.orientation, ez, nn);
+    float best = d0;
+    const float pts[5][2] = {{0, 0}, {-0.45f, -0.45f}, {0.45f, -0.45f}, {-0.45f, 0.45f}, {0.45f, 0.45f}};
+    for (auto &pt : pts) {
+        float P[3], d[3];
+        for (int k = 0; k < 3; k++) P[k] = c[k] + ax[k] * pt[0] * p->wm + ay[k] * pt[1] * p->hm;
+        for (int k = 0; k < 3; k++) d[k] = P[k] - h[k];
+        float l = sqrtf(dot3(d, d));
+        if (l < 1e-3f) continue;
+        for (int k = 0; k < 3; k++) d[k] /= l;
+        for (UiPanel *q : g_ui) {
+            if (q == p || q->dead || q->closeAt > 0 || !q->placed || q->hud || q->parent || !panelShown(q) || hiddenByLoading(q)) continue;
+            float t, u, v;
+            if (hitUi(q, h, d, t, u, v) == 1 && t < l - 0.03f) best = std::min(best, t * d0 / l - 0.12f);   // (un poco delante)
+        }
+    }
+    if (best >= d0) return;
+    best = std::max(0.55f, best);
+    for (int k = 0; k < 3; k++) (&p->pose.position.x)[k] = h[k] + dc[k] / d0 * best;
 }
 
 /// Rayos de los controles: puntero sobre la interfaz (hover, clic, arrastre, rueda) y mover ventanas por la barrita
@@ -9555,9 +9590,10 @@ void main() {
     float m = 0.0;
     if (d.y < -0.02) {
         vec3 p = eye + d * ((kb.y - eye.y) / d.y) - kb;
-        vec2 q = abs(vec2(dot(p, kr), dot(p, kf))) - hsz + 0.05;
-        float s = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.05;   // (negativo adentro, en metros)
-        m = 1.0 - smoothstep(-0.04, 0.07, s);                              // (borde muy suave, sobre todo hacia afuera)
+        // (bien redondeado: las esquinas son casi la mitad del fondo del teclado)
+        vec2 q = abs(vec2(dot(p, kr), dot(p, kf))) - hsz + 0.12;
+        float s = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;   // (negativo adentro, en metros)
+        m = 1.0 - smoothstep(-0.06, 0.10, s);                              // (borde muy suave, sobre todo hacia afuera)
         m = clamp(m + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 128.0, 0.0, 1.0);
     }
     o = vec4(1.0 - m);
