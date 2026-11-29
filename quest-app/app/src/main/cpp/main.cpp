@@ -8792,6 +8792,17 @@ static jobject g_panoBuf = nullptr;   // (referencia global al ByteBuffer de Jav
 static const void *g_panoPix = nullptr;
 static int g_panoW = 0, g_panoH = 0, g_panoEnvNew = -1;
 static float g_panoYawNew = 0;
+/// VRmin OS: una foto de más de 8K, ya comprimida en ASTC con todos sus niveles («VRPA»: ver Panos.java)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoAstc(JNIEnv *env, jclass, jint e, jobject buf, jfloat yaw) {
+    void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
+    std::lock_guard<std::mutex> lk(g_panoLock);
+    if (g_panoBuf) env->DeleteGlobalRef(g_panoBuf);
+    g_panoBuf = px ? env->NewGlobalRef(buf) : nullptr;
+    g_panoPix = px; g_panoW = -1; g_panoH = px ? (int)env->GetDirectBufferCapacity(buf) : 0;   // (W -1: es ASTC; H: cuántos bytes)
+    g_panoEnvNew = e; g_panoYawNew = yaw;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetPano(JNIEnv *env, jclass, jint e, jobject buf, jint w, jint h, jfloat yaw) {
     void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
@@ -8828,8 +8839,30 @@ static bool renderPano(App &app, const XrView &view) {
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             // en sRGB (la foto ya viene así): se filtra bien y no se ve lavada; y con filtrado anisotrópico, el piso y el
             // horizonte quedan nítidos aunque los mires de costado
-            glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
-            glGenerateMipmap(GL_TEXTURE_2D);
+            if (g_panoW < 0) {   // ASTC: cada nivel, como viene (ya tiene todos)
+                const uint8_t *b = (const uint8_t *)g_panoPix;
+                uint32_t hd[5] = {0, 0, 0, 0, 0};
+                if (g_panoH >= 20) memcpy(hd, b, 20);
+                const uint32_t n = hd[4];
+                const GLenum fmt = app.srgb ? 0x93D4 /* GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR */ : 0x93B4 /* GL_COMPRESSED_RGBA_ASTC_6x6_KHR */;
+                size_t off = 20 + (size_t)n * 12;
+                bool ok = memcmp(b, "VRPA", 4) == 0 && hd[2] == 6 && hd[3] == 6 && n > 0 && n < 20 && off <= (size_t)g_panoH;
+                while (glGetError() != GL_NO_ERROR) { }   // (errores viejos de otra cosa)
+                for (uint32_t l = 0; ok && l < n; l++) {
+                    uint32_t lv[3]; memcpy(lv, b + 20 + l * 12, 12);
+                    if (off + lv[2] > (size_t)g_panoH) { ok = false; break; }
+                    glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)l, fmt, (GLsizei)lv[0], (GLsizei)lv[1], 0, (GLsizei)lv[2], b + off);
+                    off += lv[2];
+                }
+                GLenum err = glGetError();
+                if (!ok || err != GL_NO_ERROR) sendLog("Lugar: la foto ASTC no se pudo subir (ok %d, error GL 0x%x)", ok ? 1 : 0, err);
+                else { uint32_t lv0[3]; memcpy(lv0, b + 20, 12); g_panoW = (int)lv0[0]; g_panoH = (int)lv0[1]; }
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(n > 0 ? n - 1 : 0));
+            } else {
+                glTexImage2D(GL_TEXTURE_2D, 0, app.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, g_panoW, g_panoH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_panoPix);
+                glGenerateMipmap(GL_TEXTURE_2D);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+            }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             {
                 static int aniso = -1;
@@ -9343,7 +9376,7 @@ void main() {
     uv = g;
     float d = depthAt(g);                                        // 1 = cerca
     // cuánto cambia la profundidad alrededor: mucho = el borde de algo (ahí la capa de adelante se hace transparente)
-    vec2 e = vec2(1.0 / 160.0, 1.0 / 120.0);
+    vec2 e = vec2(1.0 / 320.0, 1.0 / 240.0);
     edge = max(max(abs(depthAt(g + vec2(e.x, 0.0)) - d), abs(depthAt(g - vec2(e.x, 0.0)) - d)),
                max(abs(depthAt(g + vec2(0.0, e.y)) - d), abs(depthAt(g - vec2(0.0, e.y)) - d)));
     vec3 p = C + AX * (g.x * 2.0 - 1.0) * S.x + AY * (1.0 - g.y * 2.0) * S.y + N * ((d - 0.6) * D - (1.0 - layer) * 0.002);
@@ -9364,7 +9397,7 @@ void main() {
     vec2 b = vec2(asp, 1.0) * 0.5 - 0.045;
     float r = length(max(abs(q) - b, 0.0)) - 0.045;
     float a = 1.0 - smoothstep(-0.006, 0.0, r);
-    if (layer > 0.5) a *= 1.0 - smoothstep(0.035, 0.09, edge);
+    if (layer > 0.5) a *= 1.0 - smoothstep(0.02, 0.06, edge);
     o = vec4(c.rgb * a, a);
 })";
         g_spProg = glCreateProgram();
@@ -9382,8 +9415,8 @@ void main() {
         glUniform1i(glGetUniformLocation(g_spProg, "col"), 0);
         glUniform1i(glGetUniformLocation(g_spProg, "dep"), 1);
         glUniform1i(glGetUniformLocation(g_spProg, "bg"), 2);
-        // una grilla de 160 × 120 cuadraditos
-        const int GX = 160, GY = 120;
+        // una grilla de 320 × 240 cuadraditos
+        const int GX = 320, GY = 240;
         std::vector<float> vtx; vtx.reserve((GX + 1) * (GY + 1) * 2);
         for (int y = 0; y <= GY; y++) for (int x = 0; x <= GX; x++) { vtx.push_back((float)x / GX); vtx.push_back((float)y / GY); }
         std::vector<uint32_t> idx; idx.reserve(GX * GY * 6);

@@ -39,6 +39,23 @@ final class Panos {
         final Context app = c.getApplicationContext();
         final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
         new Thread(() -> {
+            // más de 8K (12K): ya comprimida para el procesador gráfico (ASTC), se pasa tal cual
+            ByteBuffer astc = null;
+            try (InputStream ai = app.getAssets().open("panos/" + FILES[i] + ".astcpack")) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream(48 << 20);
+                byte[] chunk = new byte[1 << 20];
+                for (int n; (n = ai.read(chunk)) > 0; ) bo.write(chunk, 0, n);
+                byte[] all = bo.toByteArray();
+                astc = ByteBuffer.allocateDirect(all.length);
+                astc.put(all); astc.rewind();
+            } catch (java.io.IOException ignored) { }   // (no tiene: va la foto JPG)
+            if (astc != null) {
+                sendFx(app, env, i);
+                VrActivity.nativeSetPanoAstc(env, astc, YAW[i]);
+                OsLog.i("Lugar: foto " + FILES[i] + " cargada (ASTC, " + (astc.capacity() >> 20) + " MB)");
+                ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
+                return;
+            }
             try (InputStream in = app.getAssets().open("panos/" + FILES[i] + ".jpg")) {
                 // la foto es de 8K (8192 × 4096): se lee de a franjas directo a la memoria de la textura, así no hay
                 // dos copias enteras a la vez (serían 270 MB)
@@ -59,21 +76,7 @@ final class Panos {
                 if (o.inBitmap != null) o.inBitmap.recycle();
                 dec.recycle();
                 buf.rewind();
-                // los efectos (si tiene): una máscara del cielo, donde van la aurora y las estrellas que titilan
-                ByteBuffer fx = null; int fw = 0, fh = 0;
-                try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_cielo.png")) {
-                    Bitmap m = BitmapFactory.decodeStream(mi);
-                    if (m != null) {
-                        fw = m.getWidth(); fh = m.getHeight();
-                        int[] px = new int[fw * fh];
-                        m.getPixels(px, 0, fw, 0, 0, fw, fh);
-                        fx = ByteBuffer.allocateDirect(fw * fh);
-                        for (int p : px) fx.put((byte) ((p >> 16) & 0xff));
-                        fx.rewind();
-                        m.recycle();
-                    }
-                } catch (Exception ignored) { }   // (sin máscara: la foto sola)
-                VrActivity.nativeSetPanoFx(env, fx, fw, fh);
+                sendFx(app, env, i);
                 VrActivity.nativeSetPano(env, buf, w, h, YAW[i]);
                 OsLog.i("Lugar: foto " + FILES[i] + " cargada (" + w + "×" + h + ")");
                 ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
@@ -82,6 +85,24 @@ final class Panos {
                 ui.post(() -> { if (loading == env) loading = -1; if (done != null) done.run(); });
             }
         }, "foto-lugar").start();
+    }
+
+    /** Los efectos del lugar (si tiene): una máscara del cielo, donde van la aurora y las estrellas que titilan */
+    private static void sendFx(Context app, int env, int i) {
+        ByteBuffer fx = null; int fw = 0, fh = 0;
+        try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_cielo.png")) {
+            Bitmap m = BitmapFactory.decodeStream(mi);
+            if (m != null) {
+                fw = m.getWidth(); fh = m.getHeight();
+                int[] px = new int[fw * fh];
+                m.getPixels(px, 0, fw, 0, 0, fw, fh);
+                fx = ByteBuffer.allocateDirect(fw * fh);
+                for (int p : px) fx.put((byte) ((p >> 16) & 0xff));
+                fx.rewind();
+                m.recycle();
+            }
+        } catch (Exception ignored) { }   // (sin máscara: la foto sola)
+        VrActivity.nativeSetPanoFx(env, fx, fw, fh);
     }
 
     private static final Map<Integer, Bitmap> thumbs = new HashMap<>();
@@ -96,9 +117,14 @@ final class Panos {
         int key = env * 1000 + Math.round(aspect * 100);
         Bitmap t = thumbs.get(key);
         if (t != null) return t;
-        try (InputStream in = c.getAssets().open("panos/" + FILES[i] + ".jpg")) {
+        // (si tiene una versión chica ya hecha, esa: la grande puede venir comprimida para el procesador gráfico)
+        boolean mini = true;
+        InputStream src;
+        try { src = c.getAssets().open("panos/" + FILES[i] + "_mini.jpg"); }
+        catch (Exception e) { mini = false; try { src = c.getAssets().open("panos/" + FILES[i] + ".jpg"); } catch (Exception e2) { return null; } }
+        try (InputStream in = src) {
             BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 8;   // (8192 → 1024 de ancho)
+            o.inSampleSize = mini ? 1 : 8;   // (8192 → 1024 de ancho)
             Bitmap b = BitmapFactory.decodeStream(in, null, o);
             if (b == null) return null;
             // la parte de adelante (la que se ve al entrar), cuadrada

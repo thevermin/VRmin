@@ -118,6 +118,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetPanoFx(int env, java.nio.ByteBuffer mask, int w, int h);
+    static native void nativeSetPanoAstc(int env, java.nio.ByteBuffer pack, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
     static native float nativePanelHeight(int id);
@@ -985,7 +986,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             // Las apps, como en visionOS (las que todavía no andan, apagadas)
             items = new HomeUi.Item[]{
                     app("gamepad", "Juegos", 0xFFFF5C7A, 0xFFE0244F, GAMES_ID),
-                    app("laptop", "Mac", 0xFF9AA6BC, 0xFF5A6478, MAC_ID),
                     app("globe", "Navegador", 0xFF4FB0FF, 0xFF0A6CFF, BROWSER_ID),
                     app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
@@ -1003,31 +1003,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     app("flower", "Respirar", 0xFF74EADB, 0xFF24B3A8, 0),
                     app("bulb", "Consejos", 0xFFFFDE73, 0xFFF5B700, 0),
             };
-            // los juegos, como apps más (como en visionOS): después de las apps que andan, antes de las que vienen
             java.util.List<HomeUi.Item> l = new java.util.ArrayList<>(java.util.Arrays.asList(items));
-            org.json.JSONObject st = Link.I.state();
-            org.json.JSONArray gs = st == null ? null : st.optJSONArray("games");
-            for (int i = 0; gs != null && i < gs.length(); i++) {
-                org.json.JSONObject g = gs.optJSONObject(i);
-                if (g == null) continue;
-                final String gid = g.optString("id");
-                l.add(new HomeUi.Item("gamepad", g.optString("name"), false, () -> { closePanel(HOME_ID); osActions.play(gid); })
-                        .colors(0xFF3A3A44, 0xFF15151A).image(OsScreens.gameArt(gid, this::homeArtArrived)));
-            }
             l.addAll(java.util.Arrays.asList(later));
             items = l.toArray(new HomeUi.Item[0]);
         }
         show(p, HomeUi.home(c, homeTab, t -> { homeTab = t; showHome(p); }, items));
     }
 
-    /** Llegó el arte de un juego: el Inicio se rearma una vez (aunque lleguen varios juntos) */
-    private boolean homeArtPending;
     private String lastGameId;   // (el último juego que abriste: su arte en el centro de control)
-    private void homeArtArrived() {
-        if (homeArtPending) return;
-        homeArtPending = true;
-        ui.postDelayed(() -> { homeArtPending = false; Panel hp = panels.get(HOME_ID); if (hp != null && homeTab == 0) showHome(hp); }, 300);
-    }
 
     /// Un ícono de app del Inicio (id 0: todavía no existe, se ve apagada)
     private HomeUi.Item app(String icon, String name, int c0, int c1, int id) {
@@ -1073,8 +1056,21 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
     }
 
-    private void openControl() {
+    private boolean ccMac;   // (el centro de control muestra la pantalla virtual de la Mac)
+
+    /** Cambió algo de la conexión: la app Mac (si está abierta) y la pantalla virtual del centro de control */
+    private void refreshMacUi() {
+        renderApp(MAC_ID);
+        Panel cp = panels.get(CONTROL_ID);
+        if (cp != null && ccMac) showControl(cp);
+    }
+
+    private void openControl() { openControl(false); }
+
+    /** mac: abre directo en la pantalla virtual de la Mac (conectarse, su tamaño, desconectarse) */
+    private void openControl(boolean mac) {
         closePanel(CHEVRON_ID);
+        ccMac = mac;
         Panel p = panels.get(CONTROL_ID);
         if (p == null) {
             p = createPanel(CONTROL_ID, HomeUi.controlW(), HomeUi.controlH(), meters(HomeUi.controlW(), 1.0f), false);
@@ -1086,6 +1082,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     private void showControl(Panel p) {
         Context c = p.pres.getContext();
+        if (ccMac) {   // como en visionOS: la pantalla virtual de la Mac, encima del centro de control
+            show(p, HomeUi.macPanel(c, OsScreens.macBody(c, osActions), () -> { ccMac = false; showControl(p); }, () -> closePanel(CONTROL_ID)));
+            return;
+        }
         android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
         final int vs = android.media.AudioManager.STREAM_MUSIC;
         java.util.Date now = new java.util.Date();
@@ -1099,7 +1099,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         d.time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now);
         d.status = I18n.t("Visor ") + bat + "%\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
         d.toggles = new HomeUi.Toggle[]{
-                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { closePanel(CONTROL_ID); bringApp(MAC_ID); }),
+                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
                 new HomeUi.Toggle("hand", I18n.t("Manos"), hands, () -> { prefs().edit().putBoolean("realHands", !hands).apply(); nativeSetRealHands(!hands); showControl(p); }),
                 new HomeUi.Toggle("recenter", I18n.t("Centrar"), false, () -> { nativeRecenter(); closePanel(CONTROL_ID); }),
                 new HomeUi.Toggle("keyboard", I18n.t("Teclado"), panels.containsKey(KEYBOARD_ID), () -> { closePanel(CONTROL_ID); toggleKeyboardFor(panels.containsKey(lastMacPanel) ? lastMacPanel : lastTouched); }),
@@ -1280,7 +1280,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     userDisconnected = true;
                     Link.I.cancelPairing();
                     closePanel(DIALOG_ID);
-                    appKey = ""; renderApp(MAC_ID);
+                    appKey = ""; refreshMacUi();
                 },
                 this::submitPair));
     }
@@ -1484,6 +1484,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         appKey = key;
         if (panels.containsKey(GAMES_ID)) renderApp(GAMES_ID);
         if (panels.containsKey(MAC_ID)) renderApp(MAC_ID);
+        Panel cp = panels.get(CONTROL_ID);
+        if (cp != null && ccMac) showControl(cp);
     }
 
     private final OsScreens.Actions osActions = new OsScreens.Actions() {
@@ -1496,14 +1498,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void connect(Link.Mac m) {
             OsLog.i("Conectar a " + m.name);
             userDisconnected = false; prefs().edit().putString("lastMac", m.name).apply();
-            Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; renderApp(MAC_ID);
+            Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; refreshMacUi();
             watchConnect(m);
         }
         @Override public void disconnect() {
             OsLog.i("Desconectar / cancelar");
             userDisconnected = true; connectAt = 0;
             if (pairMac != null) { pairMac = null; closePanel(DIALOG_ID); Link.I.cancelPairing(); } else Link.I.disconnect();
-            appKey = ""; renderApp(MAC_ID);
+            appKey = ""; refreshMacUi();
         }
         @Override public void forget() {
             Link.Mac t = Link.I.target();
@@ -1512,7 +1514,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 userDisconnected = true;
                 Link.I.forget(t.name);
                 Link.I.disconnect();
-                appKey = ""; renderApp(MAC_ID);
+                appKey = ""; refreshMacUi();
                 OsLog.i("Mac olvidada: " + t.name);
             });
         }
@@ -1524,7 +1526,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             renderApp(SETTINGS_ID);
             OsLog.i("Calidad de la pantalla de la Mac: " + maxW + " px, " + fps + " fps");
         }
-        @Override public void openMac() { closePanel(GAMES_ID); openApp(MAC_ID); }
+        @Override public void openMac() { closePanel(GAMES_ID); openControl(true); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }

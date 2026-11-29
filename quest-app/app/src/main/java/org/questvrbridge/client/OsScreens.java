@@ -123,6 +123,16 @@ final class OsScreens {
 
     // ---------------------------------------------------------------- Mac
     static View mac(Context c, Actions a) {
+        Link.Mac t = Link.I.target();
+        boolean conn = Link.I.isConnected() && t != null;
+        return window(c, I18n.t("Mac"), macBody(c, a), !conn && !Link.I.macs().isEmpty());
+    }
+
+    /**
+     * Lo de la pantalla virtual de la Mac (como en el centro de control de visionOS): conectada, su nombre, el tamaño
+     * (normal, ancha o ultra ancha), verla y desconectarla; si no, las Macs que hay para conectarse.
+     */
+    static LinearLayout macBody(Context c, Actions a) {
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
         Link.Mac t = Link.I.target();
@@ -154,12 +164,12 @@ final class OsScreens {
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
             String mErr = st == null ? "" : st.optString("mouseErr");
             if (!mErr.isEmpty()) { TextView me = note(c, mErr); me.setTextColor(WidgetKit.ACCENT); me.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(me); }
-            return window(c, I18n.t("Mac"), body, false);
+            return body;
         }
         java.util.List<Link.Mac> list = Link.I.macs();
         if (list.isEmpty()) {
             body.addView(note(c, I18n.t("Buscando… Abrí VRmin Host en la Mac, en la misma red Wi-Fi.")));
-            return window(c, I18n.t("Mac"), body, false);
+            return body;
         }
         for (Link.Mac m : list) {
             boolean mine = t != null && t.name.equals(m.name);
@@ -177,7 +187,7 @@ final class OsScreens {
             rl.bottomMargin = dp(c, 8);
             body.addView(r, rl);
         }
-        return window(c, I18n.t("Mac"), body, true);
+        return body;
     }
 
     // ---------------------------------------------------------------- Ajustes (lo justo; el resto, en «Más ajustes»)

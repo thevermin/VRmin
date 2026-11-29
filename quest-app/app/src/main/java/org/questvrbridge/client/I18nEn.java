@@ -908,5 +908,6 @@ final class I18nEn {
         m.put("Preparando la foto espacial…", "Preparing the spatial photo…");
         m.put("Conectá la Mac para ver fotos espaciales.", "Connect your Mac to see spatial photos.");
         m.put("Volver", "Back");
+        m.put("Pantalla virtual de la Mac", "Mac Virtual Display");
     }
 }

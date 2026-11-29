@@ -423,6 +423,37 @@ final class HomeUi {
         return outer;
     }
 
+    /**
+     * La pantalla virtual de la Mac, como en el centro de control de visionOS: una tarjeta encima del centro de
+     * control, con «atrás» para volver a él (body: OsScreens.macBody)
+     */
+    static View macPanel(Context c, View body, Runnable back, Runnable close) {
+        LinearLayout outer = new LinearLayout(c);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout card = card(c);
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(round(c, "back", 32, Color.argb(36, 255, 255, 255), Color.WHITE, false, v -> back.run()), new LinearLayout.LayoutParams(dp(c, 32), dp(c, 32)));
+        TextView t = text(c, I18n.t("Pantalla virtual de la Mac"), 16, true, false);
+        t.setPadding(dp(c, 10), 0, 0, 0);
+        head.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(head, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.ScrollView sv = new android.widget.ScrollView(c);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(body);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, 0, 1f);
+        sl.topMargin = dp(c, 12);
+        card.addView(sv, sl);
+        outer.addView(card, new LinearLayout.LayoutParams(dp(c, 460), dp(c, CC_CARD_H)));
+        View x = round(c, "close", 36, Color.argb(56, 30, 30, 34), Color.WHITE, false, v -> close.run());
+        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+        xl.topMargin = dp(c, 12);
+        outer.addView(x, xl);
+        return outer;
+    }
+
     /** El juego abierto: su arte, su nombre, y Volver · Cerrar */
     private static View gameCard(Context c, Control d) {
         LinearLayout l = new LinearLayout(c);

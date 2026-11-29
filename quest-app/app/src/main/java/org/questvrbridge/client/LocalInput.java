@@ -18,6 +18,7 @@ final class LocalInput {
             @Override public void text(String t) {
                 int a = Math.max(0, Math.min(e.getSelectionStart(), e.getSelectionEnd())), b = Math.max(0, Math.max(e.getSelectionStart(), e.getSelectionEnd()));
                 e.getText().replace(a, b, t);
+                e.setSelection(Math.min(e.length(), a + t.length()));   // (el cursor, después de lo escrito: si no, la letra quedaba seleccionada)
             }
             @Override public void key(String k, String... mods) {
                 boolean cmd = mods.length > 0 && "cmd".equals(mods[0]);
@@ -32,7 +33,11 @@ final class LocalInput {
                             return;
                         case "v": {
                             ClipData d = cb.getPrimaryClip();
-                            if (d != null && d.getItemCount() > 0) e.getText().replace(a, b, d.getItemAt(0).coerceToText(e.getContext()));
+                            if (d != null && d.getItemCount() > 0) {
+                                CharSequence p = d.getItemAt(0).coerceToText(e.getContext());
+                                e.getText().replace(a, b, p);
+                                e.setSelection(Math.min(e.length(), a + p.length()));
+                            }
                             return;
                         }
                         default: return;

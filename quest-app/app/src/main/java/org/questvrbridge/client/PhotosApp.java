@@ -263,7 +263,7 @@ final class PhotosApp implements Link.PhotoSink {
                     android.graphics.ImageDecoder.Source s = android.graphics.ImageDecoder.createSource(c.getContentResolver(), questUri(id));
                     Bitmap b = android.graphics.ImageDecoder.decodeBitmap(s, (d, info, src) -> {
                         int m = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
-                        if (m > 2560) d.setTargetSampleSize((int) Math.ceil(m / 2560.0));
+                        if (m > 4096) d.setTargetSampleSize((int) Math.ceil(m / 4096.0));
                         d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
                     });
                     rootView.post(() -> gotBig(key, b));
@@ -399,16 +399,21 @@ final class PhotosApp implements Link.PhotoSink {
         float x0 = at[0] + (hw - w) / 2, y0 = at[1] + (hh - ht) / 2;
         final float[] rect = {x0 / W, y0 / H, (x0 + w) / W, (y0 + ht) / H};
         final Bitmap src = big;
-        final byte[] d0 = depthPx; final int dw = depthW, dh = depthH;
+        final byte[] d0 = depthPx; final int dw0 = depthW, dh0 = depthH;
         io.execute(() -> {
-            byte[] d = layers(d0, dw, dh);   // (en otro hilo: tarda un poco)
-            Bitmap s = scaled(src, 2048);
+            // la profundidad, agrandada siguiendo los bordes de la foto (la de la IA es chica y borrosa)
+            int dw = 640, dh = Math.max(2, Math.round(640f * src.getHeight() / src.getWidth()));
+            if (dh > 640) { dh = 640; dw = Math.max(2, Math.round(640f * src.getWidth() / src.getHeight())); }
+            byte[] hi = refine(d0, dw0, dh0, Bitmap.createScaledBitmap(src, dw, dh, true), dw, dh);
+            byte[] d = layers(hi, dw, dh);   // (en otro hilo: tarda un poco)
+            Bitmap s = scaled(src, 4096);
             if (s.getConfig() != Bitmap.Config.ARGB_8888) s = s.copy(Bitmap.Config.ARGB_8888, false);
             ByteBuffer buf = ByteBuffer.allocateDirect(s.getWidth() * s.getHeight() * 4);
             s.copyPixelsToBuffer(buf);
             buf.rewind();
             final int sw = s.getWidth(), sh = s.getHeight();
-            rootView.post(() -> { if (spatial && h == hole) host.spatial(buf, sw, sh, d, dw, dh, rect); });
+            final int fdw = dw, fdh = dh;
+            rootView.post(() -> { if (spatial && h == hole) host.spatial(buf, sw, sh, d, fdw, fdh, rect); });
         });
     }
 
@@ -431,13 +436,46 @@ final class PhotosApp implements Link.PhotoSink {
     }
 
     /**
+     * Agranda la profundidad (chica, de la IA) a w × h siguiendo los bordes de la foto: cada punto toma la profundidad de
+     * sus vecinos que tienen un color parecido al suyo (así el borde de la profundidad cae justo en el borde del objeto).
+     */
+    private static byte[] refine(byte[] d, int dw, int dh, Bitmap guide, int w, int h) {
+        int[] g = new int[w * h];
+        guide.getPixels(g, 0, w, 0, 0, w, h);
+        float[] lum = new float[w * h];
+        for (int i = 0; i < g.length; i++) { int p = g[i]; lum[i] = 0.3f * ((p >> 16) & 0xff) + 0.59f * ((p >> 8) & 0xff) + 0.11f * (p & 0xff); }
+        byte[] out = new byte[w * h];
+        final float sigR = 14f, inv = 1f / (2 * sigR * sigR);
+        for (int y = 0; y < h; y++) {
+            float fy = (y + 0.5f) * dh / h - 0.5f;
+            int cy = Math.round(fy);
+            for (int x = 0; x < w; x++) {
+                float fx = (x + 0.5f) * dw / w - 0.5f;
+                int cx = Math.round(fx);
+                float me = lum[y * w + x], sum = 0, wsum = 0;
+                for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+                    int qx = Math.max(0, Math.min(dw - 1, cx + i)), qy = Math.max(0, Math.min(dh - 1, cy + j));
+                    // el color de ese vecino (en la foto grande)
+                    int gx = Math.max(0, Math.min(w - 1, Math.round((qx + 0.5f) * w / dw - 0.5f)));
+                    int gy = Math.max(0, Math.min(h - 1, Math.round((qy + 0.5f) * h / dh - 0.5f)));
+                    float dl = lum[gy * w + gx] - me, sx = qx - fx, sy = qy - fy;
+                    float wt = (float) Math.exp(-(sx * sx + sy * sy) * 0.5f - dl * dl * inv);
+                    sum += wt * (d[qy * dw + qx] & 0xff); wsum += wt;
+                }
+                out[y * w + x] = (byte) Math.round(sum / Math.max(1e-6f, wsum));
+            }
+        }
+        return out;
+    }
+
+    /**
      * Las dos profundidades de la foto espacial, una tras otra: la de adelante (apenas suavizada) y la del fondo, donde
      * lo lejano se corre por detrás de los bordes de lo cercano (así, al moverte, detrás de un borde aparece fondo).
      */
     private static byte[] layers(byte[] d, int w, int h) {
-        byte[] fg = soften(d, w, h, 1, 1);
+        byte[] fg = d;   // (ya viene suave por dentro y con los bordes en su lugar)
         byte[] far = new byte[d.length], tmp = new byte[d.length];
-        final int r = 8;
+        final int r = 10;
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // lo más lejano alrededor (horizontal)
             int m = 255;
             for (int k = -r; k <= r; k++) { int xx = x + k; if (xx < 0 || xx >= w) continue; m = Math.min(m, d[y * w + xx] & 0xff); }
@@ -448,7 +486,7 @@ final class PhotosApp implements Link.PhotoSink {
             for (int k = -r; k <= r; k++) { int yy = y + k; if (yy < 0 || yy >= h) continue; m = Math.min(m, tmp[yy * w + x] & 0xff); }
             far[y * w + x] = (byte) m;
         }
-        byte[] bg = soften(far, w, h, 4, 2);
+        byte[] bg = soften(far, w, h, 5, 2);
         byte[] out = new byte[d.length * 2];
         System.arraycopy(fg, 0, out, 0, d.length);
         System.arraycopy(bg, 0, out, d.length, d.length);

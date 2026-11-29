@@ -362,7 +362,7 @@ final class MacPhotos {
                     }
                 }
             case "thumbs": for id in m.ids ?? [] { image(id, side: 360, kind: 1) }
-            case "full": if let id = m.pid { image(id, side: 2560, kind: 2) }
+            case "full": if let id = m.pid { image(id, side: 4096, kind: 2) }
             case "depth":
                 if let b = m.data, let d = Data(base64Encoded: b), let src = CGImageSourceCreateWithData(d as CFData, nil),
                    let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
@@ -3816,7 +3816,9 @@ final class Lobby {
             DispatchQueue.global(qos: .userInitiated).async { [self] in _ = runScript("cerrar_juego.sh", []) }
         case "desk":
             if let on = m.on, on != desktopOn { toggleDesktop() }
-            if m.on == false && wide.displayID != 0 { setUltrawide(0) }   // VRmin OS: al cerrarla, la pantalla vuelve a la normal
+            // VRmin OS: al cerrarla, la pantalla vuelve a la normal; pero no si se está abriendo un juego (si no, la pantalla se
+            // reacomodaba a normal y recién después abría el juego)
+            if m.on == false && wide.displayID != 0 && !launchingGame() { setUltrawide(0) }
             if m.on == true { deskEncoder.requestKey() }
             last2D = ""
         case "mouse":
@@ -4025,7 +4027,9 @@ final class Lobby {
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
-    func deskOff() { if desktopOn { toggleDesktop() }; if wide.displayID != 0 { setUltrawide(0) } }
+    func deskOff() { if desktopOn { toggleDesktop() }; if wide.displayID != 0 && !launchingGame() { setUltrawide(0) } }
+    /// Se está abriendo un juego desde el visor
+    private func launchingGame() -> Bool { lock.lock(); defer { lock.unlock() }; return launchingQ != nil || busy }
 
     // MARK: Por cuadro
     private func vec(_ a: [Float], _ i: Int) -> SIMD3<Float> { SIMD3<Float>(a[i], a[i + 1], a[i + 2]) }
