@@ -90,22 +90,30 @@ final class Panos {
         }, "foto-lugar").start();
     }
 
-    /** Los efectos del lugar (si tiene): una máscara del cielo, donde van la aurora y las estrellas que titilan */
+    /** Lo que se le suma a la foto del lugar (si tiene): su profundidad (para que al mover la cabeza las cosas cercanas
+     *  se muevan más que las lejanas, como en visionOS) y dónde están las nubes que se mueven. Un PNG: rojo = nubes,
+     *  verde y azul = la distancia (16 bits, en escala logarítmica). */
     private static void sendFx(Context app, int env, int i) {
-        ByteBuffer fx = null; int fw = 0, fh = 0;
-        try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_cielo.png")) {
-            Bitmap m = BitmapFactory.decodeStream(mi);
+        ByteBuffer sky = null, dep = null; int fw = 0, fh = 0;
+        try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_fx.png")) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPremultiplied = false;
+            o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+            Bitmap m = BitmapFactory.decodeStream(mi, null, o);
             if (m != null) {
                 fw = m.getWidth(); fh = m.getHeight();
-                int[] px = new int[fw * fh];
-                m.getPixels(px, 0, fw, 0, 0, fw, fh);
-                fx = ByteBuffer.allocateDirect(fw * fh);
-                for (int p : px) fx.put((byte) ((p >> 16) & 0xff));
-                fx.rewind();
+                int[] px = new int[fw];
+                sky = ByteBuffer.allocateDirect(fw * fh);
+                dep = ByteBuffer.allocateDirect(fw * fh * 2).order(java.nio.ByteOrder.nativeOrder());
+                for (int y = 0; y < fh; y++) {
+                    m.getPixels(px, 0, fw, 0, y, fw, 1);
+                    for (int p : px) { sky.put((byte) ((p >> 16) & 0xff)); dep.putShort((short) (((p >> 8) & 0xff) << 8 | (p & 0xff))); }
+                }
+                sky.rewind(); dep.rewind();
                 m.recycle();
             }
-        } catch (Exception ignored) { }   // (sin máscara: la foto sola)
-        VrActivity.nativeSetPanoFx(env, fx, fw, fh);
+        } catch (Exception ignored) { }   // (sin efectos: la foto sola)
+        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh);
     }
 
     private static final Map<Integer, Bitmap> thumbs = new HashMap<>();

@@ -118,7 +118,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
-    static native void nativeSetPanoFx(int env, java.nio.ByteBuffer mask, int w, int h);
+    static native void nativeSetPanoFx(int env, java.nio.ByteBuffer sky, java.nio.ByteBuffer depth, int w, int h);
     static native void nativeSetPanoAstc(int env, java.nio.ByteBuffer pack, float yaw);
     static native void nativeSetFreeform(int id, int cw, int ch);
     static native void nativeSetCrop(int id, int cw, int ch, float widthM, float curve);
@@ -127,7 +127,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeMouse(int kind, float a, float b);
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
-    static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
+    static native void nativeSetNativeDesk(boolean on);
+    static native void nativeTyping();   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -178,8 +179,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // VRmin OS: la pantalla principal de la Mac no se abre sola; aparece cuando te conectás a la Mac (o con «Mac» en el
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
-        int env0 = prefs().getInt("env", 3);
-        if (!Panos.valid(env0)) prefs().edit().putInt("env", 3).apply();   // (Living, Espacio y Cine ya no están)
+        // Como en visionOS: arranca en el último lugar que elegiste (la Playa la primera vez), pero en 0%:
+        // ves tu cuarto y con la perilla (grip izquierdo + joystick) lo vas trayendo
+        int env0 = prefs().getInt("lastPlace", 10);
+        if (!Panos.isPano(env0)) env0 = 10;
+        prefs().edit().putInt("env", env0).putInt("lastPlace", env0).putInt("envBlend", 0).apply();
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
@@ -195,6 +199,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         };
         startClipboard();
         Link.notif = this::showNotif;
+        Link.typing = this::onTyping;
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -1113,6 +1118,26 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         OsLog.i("Notificación de la Mac: " + o.optString("title"));
     }
 
+    // ---------------------------------------------------------------- escribiendo en el teclado de la Mac
+    private static final int TYPING_ID = Widgets.BASE_ID + 0x88;
+    private final Runnable typingGone = () -> closePanel(TYPING_ID);
+    private android.widget.TextView typingText;
+
+    /** Como en visionOS: se ve tu teclado real y, arriba, lo que estás escribiendo (para escribir bien sin mirar la pantalla) */
+    private void onTyping(org.json.JSONObject o) {
+        nativeTyping();
+        if (awayAt > 0) return;
+        String t = o.optString("text");
+        ui.removeCallbacks(typingGone);
+        if (t.isEmpty()) { closePanel(TYPING_ID); return; }   // (una contraseña, o un campo que no se puede leer)
+        ui.postDelayed(typingGone, 3000);
+        if (panels.containsKey(TYPING_ID) && typingText != null) { typingText.setText(t); return; }
+        Panel p = createPanel(TYPING_ID, 420, 52, meters(420, 0.6f), false);
+        if (p == null) return;
+        typingText = HomeUi.typingPreview(p.pres.getContext(), t);
+        show(p, (android.view.View) typingText.getParent());
+    }
+
     /** Cambió algo de la conexión: la app Mac (si está abierta) y la pantalla virtual del centro de control */
     private void refreshMacUi() {
         renderApp(MAC_ID);
@@ -1247,6 +1272,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Elegir un lugar (tu cuarto o el lago). Al elegir el lago, el ambiente vuelve a verse entero.
     private void pickEnvironment(int e) {
         prefs().edit().putInt("env", e).apply();
+        if (Panos.isPano(e)) prefs().edit().putInt("lastPlace", e).apply();
         if (e != 3) { prefs().edit().putInt("envBlend", 100).apply(); nativeSetEnvBlend(1f); }
         Panos.load(this, e, () -> { if (prefs().getInt("env", 3) == e) setEnvironment(e); });   // (la foto primero; después se cambia de lugar)
         if (panels.containsKey(SETTINGS_ID)) renderApp(SETTINGS_ID);

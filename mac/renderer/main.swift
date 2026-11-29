@@ -82,19 +82,47 @@ final class BuiltinDim {
     }
     func restoreNow() { lock.lock(); want = false; lock.unlock(); apply(false) }
 
-    /// Los monitores externos también se apagan, como en visionOS: su imagen se pone en negro (la captura no cambia, y
-    /// macOS la vuelve a la normalidad solo si VRmin OS Host se cierra)
+    /// Los monitores externos también se apagan, como en visionOS: pasan a ser espejo de la pantalla principal (así macOS
+    /// trae todas sus ventanas a la pantalla que ves en el visor) y su imagen se pone en negro. Al dejar de verla, vuelven
+    /// a ser pantallas aparte en su lugar de antes (y macOS les devuelve sus ventanas).
     private var externalOff = false
+    private var mirrored: [CGDirectDisplayID: CGPoint] = [:]   // (cada monitor que se puso en espejo, y dónde estaba)
     private func externals(_ on: Bool) {
         if on {
+            guard !externalOff else { return }
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &n)
-            var k = 0
-            for d in ids.prefix(Int(n)) where CGDisplayIsBuiltin(d) == 0 {
-                if CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1) == .success { k += 1 }
+            let main = CGMainDisplayID()
+            // (los que son espejo de otra pantalla, como la de la MacBook con el ultrawide, o pantallas virtuales, no)
+            let ext = ids.prefix(Int(n)).filter { CGDisplayIsBuiltin($0) == 0 && $0 != main && CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }
+            guard !ext.isEmpty else { return }
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+                var origins: [CGDirectDisplayID: CGPoint] = [:]
+                for d in ext { origins[d] = CGDisplayBounds(d).origin; _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, main) }
+                if CGCompleteDisplayConfiguration(cfg, .forSession) == .success { mirrored = origins; print("[pantalla] \(ext.count) monitor(es) externo(s) en espejo: sus ventanas pasan a la pantalla principal") }
+                else { CGCancelDisplayConfiguration(cfg); print("[pantalla] macOS no aceptó poner los monitores externos en espejo") }
             }
-            if k > 0 { externalOff = true; print("[pantalla] \(k) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor") }
+            externalOff = true
+            // (en negro un momento después: al cambiar la configuración macOS vuelve a poner sus colores)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) { [self] in
+                lock.lock(); defer { lock.unlock() }
+                guard externalOff else { return }
+                for d in ext { _ = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1) }
+                print("[pantalla] \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor")
+            }
         } else if externalOff {
+            if !mirrored.isEmpty {
+                var cfg: CGDisplayConfigRef?
+                if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+                    for (d, o) in mirrored {
+                        _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay)
+                        _ = CGConfigureDisplayOrigin(cfg, d, Int32(o.x), Int32(o.y))
+                    }
+                    if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
+                }
+                mirrored = [:]
+            }
             CGDisplayRestoreColorSyncSettings()
             externalOff = false
             print("[pantalla] Monitores externos prendidos otra vez")
@@ -137,6 +165,7 @@ final class MouseBridge {
     private var active = false, inVR = false
     private var push = 0.0
     private var park = CGPoint.zero   // (dónde queda quieto el puntero de la Mac mientras el mouse está en el visor)
+    private var lastLoc = CGPoint.zero
     private var moved = 0
     private var bounds = CGRect.zero
     private var tap: CFMachPort?
@@ -181,6 +210,7 @@ final class MouseBridge {
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
+            if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
@@ -197,7 +227,7 @@ final class MouseBridge {
             lock.lock(); inVR = true; lock.unlock()
             CGAssociateMouseAndMouseCursorPosition(0)
             Self.noWarpPause()
-            park = p; moved = 0
+            park = p; lastLoc = p; moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
             print("[mouse] El mouse pasó al visor")
@@ -208,10 +238,13 @@ final class MouseBridge {
             // (si macOS no deja quieto el puntero de la Mac, se mide cuánto se movió y se lo devuelve a su lugar)
             var mx = dx, my = dy
             let loc = ev.location
-            if mx == 0 && my == 0 { mx = loc.x - park.x; my = loc.y - park.y }
+            // (lo que se movió desde el último evento, no desde donde quedó estacionado: si no, cada evento sin movimiento
+            //  sumaba la distancia entera y el puntero del visor saltaba)
+            if mx == 0 && my == 0 { mx = loc.x - lastLoc.x; my = loc.y - lastLoc.y }
+            lastLoc = loc
             // (solo si se fue lejos: cada vez que se lo reubica, macOS frena el mouse un instante, y eso se sentía como una
             //  «fuerza» en todas las ventanas del visor)
-            if abs(loc.x - park.x) > 150 || abs(loc.y - park.y) > 150 { CGWarpMouseCursorPosition(park) }
+            if abs(loc.x - park.x) > 150 || abs(loc.y - park.y) > 150 { CGWarpMouseCursorPosition(park); lastLoc = park }
             pendX += mx; pendY += my
             moved += 1
             if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
@@ -271,6 +304,7 @@ final class MouseBridge {
             pendX = 0; pendY = 0
             CGAssociateMouseAndMouseCursorPosition(0)
             Self.noWarpPause()
+            park = CGEvent(source: nil)?.location ?? park; lastLoc = park   // (queda quieto donde estaba)
             print("[mouse] El mouse pasó al visor (miraste otra ventana)")
         }
     }
@@ -287,6 +321,43 @@ final class MouseBridge {
         }
     }
 }
+/// Como en visionOS: mientras escribís con el teclado de la Mac, el visor muestra tu teclado real y, arriba, el texto del
+/// campo donde escribís (leído con Accesibilidad; las contraseñas no se leen)
+final class TypingWatch {
+    static let shared = TypingWatch()
+    private var pending = false
+    func key(_ send: @escaping (String) -> Void) {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [self] in   // (después de que la tecla llegó al campo)
+            pending = false
+            let text = Self.fieldText()
+            if let d = try? JSONSerialization.data(withJSONObject: ["type": "typing", "text": text]), let js = String(data: d, encoding: .utf8) { send(js) }
+        }
+    }
+    /// La línea donde está el cursor, hasta el cursor (los últimos 80 caracteres)
+    private static func fieldText() -> String {
+        let sys = AXUIElementCreateSystemWide()
+        var f: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let f else { return "" }
+        let el = f as! AXUIElement
+        var sub: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success, (sub as? String) == (kAXSecureTextFieldSubrole as String) { return "" }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let full = v as? String else { return "" }
+        var end = full.utf16.count
+        var r: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success, let r, CFGetTypeID(r) == AXValueGetTypeID() {
+            var range = CFRange()
+            if AXValueGetValue(r as! AXValue, .cfRange, &range) { end = min(full.utf16.count, max(0, range.location + range.length)) }
+        }
+        let ns = full as NSString
+        var upTo = ns.substring(to: end)
+        if let nl = upTo.range(of: "\n", options: .backwards) { upTo = String(upTo[nl.upperBound...]) }
+        return String(upTo.suffix(80))
+    }
+}
+
 // al cerrar VRmin OS Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
 var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {

@@ -502,6 +502,21 @@ final class HomeUi {
         return f;
     }
 
+    /** Lo que escribís en la Mac, arriba de tu teclado (una línea en vidrio; se ve el final) */
+    static TextView typingPreview(Context c, String s) {
+        TextView t = text(c, s, 15, false, false);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        t.setGravity(Gravity.CENTER);
+        GradientDrawable g = WidgetKit.panel(c);
+        g.setCornerRadius(dp(c, 26));
+        t.setBackground(g);
+        t.setPadding(dp(c, 20), 0, dp(c, 20), 0);
+        FrameLayout f = new FrameLayout(c);
+        f.addView(t, new FrameLayout.LayoutParams(-1, -1));
+        return t;
+    }
+
     /** El juego abierto: su arte, su nombre, y Volver · Cerrar */
     private static View gameCard(Context c, Control d) {
         LinearLayout l = new LinearLayout(c);

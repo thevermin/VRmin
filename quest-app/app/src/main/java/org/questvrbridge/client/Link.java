@@ -44,6 +44,8 @@ final class Link {
     static volatile PhotoSink photos;
     /** VRmin OS: una notificación de la Mac (title, body) */
     static volatile java.util.function.Consumer<JSONObject> notif;
+    /** VRmin OS: estás escribiendo en el teclado de la Mac (text: lo que dice el campo, si se puede leer) */
+    static volatile java.util.function.Consumer<JSONObject> typing;
     /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
     static volatile java.util.function.Consumer<JSONObject> clip;
     private static final String TAG = "QVB2D";
@@ -476,6 +478,7 @@ final class Link {
             JSONObject o = new JSONObject(t);
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
             if ("photos".equals(o.optString("type"))) { PhotoSink ps = photos; if (ps != null) ui.post(() -> ps.text(o)); return; }
+            if ("typing".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = typing; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("notif".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notif; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }

@@ -2438,7 +2438,13 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
-    if (roundShape > 2.5) {
+    if (roundShape > 3.5) {
+        // VRmin OS: el borde de tu teclado real: oscuro y difuminado hacia afuera, con esquinas redondas (como visionOS)
+        vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
+        vec2 q = abs(p) - vec2(aspect, 1.0) + 0.45;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.45;   // (0 en el borde redondeado, negativo adentro)
+        a *= mix(0.1, 1.0, smoothstep(-soft, 0.0, d));
+    } else if (roundShape > 2.5) {
         // VRmin OS: una píldora de bordes limpios (como la barrita, el puntito y las esquinas de visionOS)
         vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
         float d = length(vec2(max(abs(p.x) - (aspect - 1.0), 0.0), p.y)) - 1.0;
@@ -2853,6 +2859,9 @@ struct RealHands {
 };
 static RealHands g_rh;
 static bool g_kbWant = false;   // VRmin OS: estás escribiendo: hace falta el passthrough para ver tu teclado
+static std::atomic<double> g_typingUntil{0};   // VRmin OS: la Mac avisó que estás escribiendo en su teclado
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeTyping(JNIEnv *, jclass) { g_typingUntil = nowMs() + 2500; }
 /// El control virtual de una mano: sus gestos + lo que las macros de la otra mano aprietan en este control
 static RealHands::Hand::VCtl vctl(int h) {
     RealHands::Hand::VCtl v = g_rh.h[h].active ? g_rh.h[h].v : RealHands::Hand::VCtl{};
@@ -3700,26 +3709,31 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
     if (g_rh.kbGeo) {
         const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
         bool typing = false;
-        if (show && L.active && R.active && L.palmOk && R.palmOk && L.edgeOk && R.edgeOk) {   // (con cualquier forma de ver las manos)
+        // (lo más seguro: la Mac avisa cuando apretás una tecla; las manos dicen dónde está el teclado)
+        const bool macTyping = nowMs() < g_typingUntil.load();
+        if ((show || macTyping) && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
             const XrVector3f &a = L.palmPose.position, &b = R.palmPose.position;
             float dx = b.x - a.x, dz = b.z - a.z, sep = sqrtf(dx * dx + dz * dz);
             float midY = (a.y + b.y) / 2, below = app.headPos[1] - midY;
             bool palmsDown = fabsf(L.palmN[1]) > 0.55f && fabsf(R.palmN[1]) > 0.55f;
-            typing = palmsDown && sep > 0.08f && sep < 0.55f && fabsf(a.y - b.y) < 0.10f && below > 0.25f && below < 0.95f;
+            bool shape = sep > 0.06f && sep < 0.6f && fabsf(a.y - b.y) < 0.12f && below > 0.2f && below < 1.0f;
+            typing = shape && (macTyping || (palmsDown && L.edgeOk && R.edgeOk));
             if (typing) {
                 // el centro: entre las palmas y las puntas de los índices (ahí están las teclas), 3 cm más abajo
                 float c[3] = {(a.x + b.x) / 2, midY - 0.03f, (a.z + b.z) / 2};
                 if (L.tipOk && R.tipOk) { c[0] = c[0] * 0.5f + (L.tip[0] + R.tip[0]) * 0.25f; c[2] = c[2] * 0.5f + (L.tip[2] + R.tip[2]) * 0.25f; }
                 float yaw = atan2f(-dz, dx), w = sep + 0.24f;
-                float k = g_rh.kbInit ? 0.15f : 1.f;   // (suave: no tiembla)
+                float k = g_rh.kbInit ? 0.04f : 1.f;   // (el teclado no se mueve: casi quieto, no tiembla con los dedos)
                 for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (c[q] - g_rh.kbPos[q]) * k;
                 g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
                 g_rh.kbW += (w - g_rh.kbW) * k;
                 g_rh.kbInit = true;
-                g_rh.kbUntil = nowMs() + 1500;
+                g_rh.kbUntil = nowMs() + 3000;
             }
         }
-        g_kbWant = show && nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
+        // (escribiendo sin que se vean las manos un momento: sigue donde estaba)
+        if (macTyping && g_rh.kbInit && !typing) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1000);
+        g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
         if (g_kbWant && app.ptRunning) {
             XrPosef p{};
             p.orientation = {0, sinf(g_rh.kbYaw / 2), 0, cosf(g_rh.kbYaw / 2)};
@@ -6239,6 +6253,20 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     glBindVertexArray(app.lineVao);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    // Tu teclado real: el recorte del passthrough con el borde suave (si no, es un rectángulo de corte duro)
+    if (g_rh.kbShown) {
+        const float yw = g_rh.kbYaw, hw = g_rh.kbW / 2, hd = 0.13f;
+        const float R[3] = {cosf(yw), 0, -sinf(yw)}, F[3] = {-sinf(yw), 0, -cosf(yw)};
+        const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+        float q[20];
+        for (int j = 0; j < 4; j++) {
+            for (int a = 0; a < 3; a++) q[j * 5 + a] = g_rh.kbPos[a] + R[a] * cr[j][0] * hw + F[a] * cr[j][1] * hd + (a == 1 ? 0.002f : 0.f);
+            q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
+        }
+        glUniform1f(app.uRound, 4); glUniform1f(app.uAspect, hw / hd); glUniform1f(app.uSoft, 0.55f);
+        glUniform4f(app.uCol, 0.02f, 0.02f, 0.02f, 0.92f);
+        drawQuad(app, q);
+    }
     // Teletransporte: una curva de puntos y un círculo donde vas a aparecer
     if (teleport && !app.tpArc.empty()) {
         const float right[3] = {V[0], V[4], V[8]}, upv[3] = {V[1], V[5], V[9]};
@@ -7380,6 +7408,18 @@ static XrQuaternionf facingTilt(const float pos[3], const float target[3]) {
     return {cy * sx, sy * cx, -sy * sx, cy * cx};
 }
 
+/// VRmin OS: lo que escribís, arriba de tu teclado real (del lado de la pantalla), mirándote
+static bool kbPreviewPose(App &app, UiPanel *p) {
+    if (!g_rh.kbInit) return false;
+    const float yw = g_rh.kbYaw, F[3] = {-sinf(yw), 0, -cosf(yw)};
+    float pos[3];
+    for (int a = 0; a < 3; a++) pos[a] = g_rh.kbPos[a] + F[a] * 0.2f + (a == 1 ? 0.11f : 0.f);
+    p->pose.position = {pos[0], pos[1], pos[2]};
+    p->pose.orientation = facingTilt(pos, app.headPos);
+    p->placed = true;
+    return true;
+}
+
 static void placePanel(App &app, UiPanel *p) {
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
@@ -7413,6 +7453,17 @@ static void placePanel(App &app, UiPanel *p) {
             // recién cerrado el Inicio (se abrió desde ahí): en la misma dirección en que estaba el Inicio
             if (nowMs() - g_homeClosedAt < 1500) { f[0] = g_homeDir[0]; f[2] = g_homeDir[2]; l = 1; }
             float pos[3] = {app.headPos[0] + f[0] / l * d, app.headPos[1] - 0.05f, app.headPos[2] + f[2] / l * d};
+            p->pose.position = {pos[0], pos[1], pos[2]};
+            p->pose.orientation = facingTilt(pos, app.headPos);
+            p->placed = true;
+            return;
+        }
+        if (n == 0x88) {   // lo que escribís: arriba del teclado (si todavía no se sabe dónde está, abajo adelante)
+            if (kbPreviewPose(app, p)) return;
+            float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
+            float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+            if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
+            float pos[3] = {app.headPos[0] + f[0] / l * 0.6f, app.headPos[1] - 0.32f, app.headPos[2] + f[2] / l * 0.6f};
             p->pose.position = {pos[0], pos[1], pos[2]};
             p->pose.orientation = facingTilt(pos, app.headPos);
             p->placed = true;
@@ -7843,7 +7894,7 @@ static void markHot(int id) {
 }
 
 /// VRmin OS: el inicio, la flechita y el centro de control no tienen barrita (aparecen adonde mirás)
-static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x87; }
+static bool noBarOs(const UiPanel *p) { return p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x88; }
 /// VRmin OS: la barrita, el puntito y las esquinas son chicos (como en visionOS) y se ven del mismo tamaño a cualquier
 /// distancia: todo se mide en «k» (1 = a 1,3 m de vos)
 static float chromeK(const UiPanel *p) {
@@ -8167,6 +8218,13 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         bool byHand = !ctl && !g_ctlInUse && g_rh.h[h].aimValid;
         const bool mouseHere = g_mouseOn && h == app.activeHand;   // (el mouse usa el lugar de la mano del láser, aunque el control esté apagado)
         if (!ctl && !byHand && !mouseHere) continue;
+        // escribiendo o con el mouse de la Mac: las manos no apuntan (así no confunden ni hacen clic sin querer)
+        if (byHand && !mouseHere && (g_mouseOn || g_rh.kbShown)) {
+            App::HandPtr &hq = app.hp[h];
+            if (hq.down >= 0) { javaPointer(hq.down, 3, 0, 0, 0); hq.down = -1; }
+            hq.grab = -1; hq.trig = false;
+            continue;
+        }
         if (byHand) a.pose = g_rh.h[h].aim;
         // con el control: si apretás su gatillo mientras usás el mouse, el mouse vuelve a la Mac (manda el control)
         if (mouseHere && ctl && getFloat(app, app.aTrigger, h) > 0.7f) { mouseBack(g_mouseU, g_mouseV); continue; }
@@ -8930,21 +8988,24 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPano(JNIEnv *env, jclass, jint
     g_panoPix = px; g_panoW = w; g_panoH = h; g_panoEnvNew = e; g_panoYawNew = yaw;
 }
 
-// VRmin OS: efectos sobre la foto de un lugar: una máscara del cielo (blanco = cielo) donde va la aurora y las
-// estrellas titilan. La manda Java con la foto; se sube cuando ese lugar ya se está viendo.
+// VRmin OS: lo que se le suma a la foto de un lugar: su profundidad (paralaje real al mover la cabeza) y una máscara de
+// las nubes que se mueven. La manda Java con la foto; se sube cuando ese lugar ya se está viendo.
 static std::mutex g_fxLock;
-static jobject g_fxBuf = nullptr;
-static void *g_fxPix = nullptr;
+static jobject g_fxBuf = nullptr, g_depBuf = nullptr;
+static void *g_fxPix = nullptr, *g_depPix = nullptr;
 static int g_fxW = 0, g_fxH = 0, g_fxEnvNew = -1, g_fxEnv = -1;
-static GLuint g_fxTex = 0;
+static GLuint g_fxTex = 0, g_depTex = 0;
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject buf, jint w, jint h) {
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject sky, jobject dep, jint w, jint h) {
     std::lock_guard<std::mutex> lk(g_fxLock);
     if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
-    void *px = buf ? env->GetDirectBufferAddress(buf) : nullptr;
-    g_fxBuf = px ? env->NewGlobalRef(buf) : nullptr;
-    g_fxPix = px; g_fxW = w; g_fxH = h; g_fxEnvNew = e;
+    if (g_depBuf) { env->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
+    void *px = sky ? env->GetDirectBufferAddress(sky) : nullptr, *pd = dep ? env->GetDirectBufferAddress(dep) : nullptr;
+    if (!px || !pd) px = pd = nullptr;
+    g_fxBuf = px ? env->NewGlobalRef(sky) : nullptr;
+    g_depBuf = pd ? env->NewGlobalRef(dep) : nullptr;
+    g_fxPix = px; g_depPix = pd; g_fxW = w; g_fxH = h; g_fxEnvNew = e;
 }
 
 /// VRmin OS: sube la foto nueva de un lugar de a partes (unos MB por cuadro), en otra textura: la de antes se sigue
@@ -9044,7 +9105,7 @@ static void panoUploadStep(App &app) {
 
 static bool renderPano(App &app, const XrView &view) {
     if (!app.panoTex || app.panoEnv != g_env) return false;
-    {   // la máscara de efectos de este lugar (o ninguna)
+    {   // la profundidad y las nubes de este lugar (o nada)
         std::lock_guard<std::mutex> lk(g_fxLock);
         if (g_fxEnvNew == g_env && (g_fxPix || g_fxEnv != g_env)) {
             if (g_fxPix) {
@@ -9057,10 +9118,24 @@ static bool renderPano(App &app, const XrView &view) {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                // la distancia: de 16 bits enteros a medio flotante (así se puede filtrar)
+                {
+                    const uint16_t *src = (const uint16_t *)g_depPix;
+                    std::vector<float> f((size_t)g_fxW * g_fxH);
+                    for (size_t k = 0; k < f.size(); k++) f[k] = src[k] / 65535.f;
+                    if (!g_depTex) glGenTextures(1, &g_depTex);
+                    glBindTexture(GL_TEXTURE_2D, g_depTex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, g_fxW, g_fxH, 0, GL_RED, GL_FLOAT, f.data());
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
                 glBindTexture(GL_TEXTURE_2D, 0);
-                g_fxPix = nullptr;
+                g_fxPix = nullptr; g_depPix = nullptr;
                 JNIEnv *e = jenv();
                 if (e && g_fxBuf) { e->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
+                if (e && g_depBuf) { e->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
                 g_fxEnv = g_env;
             } else g_fxEnv = -1;   // (este lugar no tiene efectos)
         }
@@ -9084,8 +9159,10 @@ uniform vec3 org;    // dónde estaba la cámara de la foto (donde arrancaste, a
 uniform vec3 fwd;
 uniform vec3 rgt;
 uniform float yaw0;
-uniform sampler2D fxm;   // VRmin OS: dónde es cielo (la aurora y las estrellas que titilan)
+uniform sampler2D fxm;   // VRmin OS: dónde están las nubes que se mueven
+uniform sampler2D dep;   // VRmin OS: la distancia de cada punto de la foto (log, de 0,3 a 5000 m)
 uniform float fx;
+uniform float dsc;       // (la foto se sacó a 1,7 m del piso: se escala a la altura de tus ojos)
 uniform float time;
 uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
 in vec2 uv;
@@ -9096,30 +9173,31 @@ float n2(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y);
 }
-float fbm3(vec2 p) { float a = 0.0, m = 0.5; for (int i = 0; i < 3; i++) { a += m * n2(p); p = p * 2.03 + vec2(1.7, -0.9); m *= 0.5; } return a; }
-// aurora boreal: cortinas a distintas alturas que ondulan despacio, con rayos verticales
-vec3 aurora(vec3 d) {
-    vec3 col = vec3(0.0);
-    float up = max(d.y, 0.02);
-    vec2 s = d.xz / up;
-    float streak = pow(clamp(fbm3(vec2(s.x * 3.2 + s.y * 1.1 + time * 0.12, 0.5)) * 1.6 - 0.35, 0.0, 1.0), 1.5);
-    float fade0 = smoothstep(0.0, 0.10, d.y);
-    for (int k = 0; k < 6; k++) {
-        float fk = float(k);
-        vec2 p = s * (1.0 + fk * 0.09);
-        float w = p.y * 0.35 + sin(p.x * 0.22 + time * 0.05) * 1.3 + fbm3(vec2(p.x * 0.18 + time * 0.02, p.y * 0.18)) * 1.6;
-        float b1 = fract(w * 0.12) - 0.5, b2 = fract(w * 0.12 + 0.37) - 0.5;
-        float band = exp(-b1 * b1 * 256.0) + 0.4 * exp(-b2 * b2 * 576.0);
-        col += band * streak * exp(-length(p) * 0.05) * fade0 * pow(1.0 - fk / 6.0, 1.3) * mix(vec3(0.15, 1.0, 0.55), vec3(0.55, 0.25, 0.95), fk / 5.0) * 1.1;
-    }
-    return col;
+vec2 panoUv(vec3 s) {
+    float az = atan(dot(s, rgt), dot(s, fwd)) + yaw0;
+    return vec2(fract(az / 6.2831853 + 0.5), acos(clamp(s.y, -1.0, 1.0)) / 3.1415927);
 }
+float distAt(vec3 s) { return exp(mix(-1.2039728, 8.5171932, texture(dep, panoUv(s)).r)) * dsc; }
 void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
-    float t = 30.0;
-    if (dw.y < -0.001) t = min(t, max(eye.y, 0.3) / -dw.y);   // el piso de la foto, sobre el piso real
-    vec3 s = normalize(eye + dw * t - org);
+    vec3 s;
+    if (fx > 0.5) {
+        // con su profundidad, como en visionOS: el punto de la foto que ve tu ojo (corrido de donde estaba la cámara):
+        // se busca el punto del rayo que está a la distancia que dice la foto en esa dirección (unas vueltas)
+        vec3 e = eye - org;
+        float b = dot(e, dw), ee = dot(e, e);
+        s = dw;
+        for (int i = 0; i < 5; i++) {
+            float dd = distAt(s);
+            float t = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
+            s = normalize(e + dw * t);
+        }
+    } else {
+        float t = 30.0;
+        if (dw.y < -0.001) t = min(t, max(eye.y, 0.3) / -dw.y);   // el piso de la foto, sobre el piso real
+        s = normalize(eye + dw * t - org);
+    }
     float az = atan(dot(s, rgt), dot(s, fwd)) + yaw0;
     float u = az / 6.2831853 + 0.5, v = acos(clamp(s.y, -1.0, 1.0)) / 3.1415927;
     // (en la costura de atrás, las derivadas de u saltan: se usan las de la otra mitad para no ver una línea)
@@ -9131,16 +9209,17 @@ void main() {
     dx *= 1.0 + nad * 40.0; dy *= 1.0 + nad * 40.0;
     vec3 c = textureGrad(pano, vec2(fract(u), v), dx, dy).rgb;
     if (fx > 0.5) {
+        // las nubes se mueven despacio (un mapa de flujo, como los cielos de visionOS): dos copias corridas que se
+        // turnan, así nunca se van lejos y no se nota cuándo vuelven a empezar
         float m = texture(fxm, vec2(fract(u), v)).r;
         if (m > 0.01) {
-            vec3 lin = srgbTex > 0.5 ? c : pow(c, vec3(2.2));
-            // las estrellas titilan (cada una a su ritmo) y encima, la aurora
-            float l = dot(srgbTex > 0.5 ? pow(c, vec3(1.0 / 2.2)) : c, vec3(0.3, 0.59, 0.11));
-            float h = h2(floor(vec2(fract(u), v) * vec2(3072.0, 1536.0)));
-            float tw = 1.0 + 0.35 * sin(time * (1.3 + h * 2.5) + h * 30.0);
-            lin *= mix(1.0, tw, smoothstep(0.30, 0.65, l) * m);
-            lin += aurora(s) * m * 0.9;
-            c = srgbTex > 0.5 ? lin : pow(lin, vec3(1.0 / 2.2));
+            vec2 q = vec2(fract(u), v);
+            vec2 flow = vec2(0.006 * (0.6 + 0.8 * n2(q * vec2(6.0, 3.0))), 0.0015 * (n2(q * vec2(5.0, 4.0) + 7.0) - 0.5)) * m;
+            float ph = fract(time / 22.0), ph2 = fract(ph + 0.5);
+            vec3 c1 = textureGrad(pano, vec2(fract(u - flow.x * (ph - 0.5)), v - flow.y * (ph - 0.5)), dx, dy).rgb;
+            vec3 c2 = textureGrad(pano, vec2(fract(u - flow.x * (ph2 - 0.5)), v - flow.y * (ph2 - 0.5)), dx, dy).rgb;
+            float w = abs(2.0 * ph - 1.0);
+            c = mix(c, c1 * (1.0 - w) + c2 * w, smoothstep(0.0, 0.3, m));
         }
     }
     o = vec4(c, 1.0);
@@ -9170,7 +9249,11 @@ void main() {
     glUniform3f(glGetUniformLocation(P, "fwd"), app.fwd[0], 0, app.fwd[2]);
     glUniform3f(glGetUniformLocation(P, "rgt"), -app.fwd[2], 0, app.fwd[0]);
     glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);
-    glUniform1f(glGetUniformLocation(P, "fx"), fx ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(P, "fx"), fx && g_depTex ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(P, "dsc"), std::max(0.5f, app.eyeH) / 1.7f);
+    glUniform1i(glGetUniformLocation(P, "dep"), 2);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, fx ? g_depTex : 0);
     glUniform1f(glGetUniformLocation(P, "srgbTex"), app.srgb ? 1.f : 0.f);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
     glUniform1i(glGetUniformLocation(P, "fxm"), 1);
@@ -9181,7 +9264,8 @@ void main() {
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return true;
 }
 
@@ -10629,6 +10713,10 @@ static void renderFrame(App &app) {
     const bool ptRoom = g_env == 3 && !g_inGameNow && app.ptRunning && g_rh.ok;
     const bool useCam = g_camMode && !ptRoom;
     realHandsUpdate(app, fs.predictedDisplayTime, handsHere && valid && g_realHands, useCam, g_camT);
+    if (g_rh.kbInit) {   // (lo que escribís sigue a tu teclado)
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        for (UiPanel *p : g_ui) if (p->id == WIDGET_BASE_ID + 0x88 && !p->dead) kbPreviewPose(app, p);
+    }
     XrCompositionLayerPassthroughFB ptHands{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // (en un juego, con «Manos reales en el juego» y sin imágenes de la cámara de VRmin: encima del juego)
     // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)
