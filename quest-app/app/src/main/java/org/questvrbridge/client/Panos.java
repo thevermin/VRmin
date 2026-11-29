@@ -185,7 +185,29 @@ final class Panos {
                 m.recycle();
             }
         } catch (Exception ignored) { }   // (sin efectos: la foto sola)
-        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh);
+        // como visionOS: cerca tuyo, el piso en 3D de verdad (su forma, para el pasto) y su textura de detalle
+        int[] gs = new int[2], ds = new int[2];
+        ByteBuffer ground = sky == null ? null : gray(app, "panos/" + FILES[i] + "_ground.png", gs);
+        ByteBuffer detail = ground == null ? null : gray(app, "panos/grass_detail.png", ds);
+        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1]);
+    }
+
+    /** Una imagen en grises (un byte por punto), o null si no está. */
+    private static ByteBuffer gray(Context app, String path, int[] size) {
+        try (InputStream in = app.getAssets().open(path)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPremultiplied = false;
+            Bitmap m = BitmapFactory.decodeStream(in, null, o);
+            if (m == null) return null;
+            int w = m.getWidth(), h = m.getHeight();
+            int[] px = new int[w];
+            ByteBuffer b = ByteBuffer.allocateDirect(w * h);
+            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) b.put((byte) ((p >> 16) & 0xff)); }
+            b.rewind();
+            m.recycle();
+            size[0] = w; size[1] = h;
+            return b;
+        } catch (Exception e) { return null; }
     }
 
     private static final Map<Integer, Bitmap> thumbs = new HashMap<>();

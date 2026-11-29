@@ -9005,16 +9005,24 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPano(JNIEnv *env, jclass, jint
 // VRmin OS: lo que se le suma a la foto de un lugar: su profundidad (paralaje real al mover la cabeza) y una máscara de
 // las nubes que se mueven. La manda Java con la foto; se sube cuando ese lugar ya se está viendo.
 static std::mutex g_fxLock;
-static jobject g_fxBuf = nullptr, g_depBuf = nullptr;
-static void *g_fxPix = nullptr, *g_depPix = nullptr;
-static int g_fxW = 0, g_fxH = 0, g_fxEnvNew = -1, g_fxEnv = -1;
-static GLuint g_fxTex = 0, g_depTex = 0;
+static jobject g_fxBuf = nullptr, g_depBuf = nullptr, g_grBuf = nullptr, g_detBuf = nullptr;
+static void *g_fxPix = nullptr, *g_depPix = nullptr, *g_grPix = nullptr, *g_detPix = nullptr;
+static int g_fxW = 0, g_fxH = 0, g_fxEnvNew = -1, g_fxEnv = -1, g_grW = 0, g_grH = 0, g_detW = 0, g_detH = 0;
+static GLuint g_fxTex = 0, g_depTex = 0, g_grTex = 0, g_detTex = 0;
+static bool g_hasGround = false;   // (este lugar tiene su piso en 3D: detalle y pasto)
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject sky, jobject dep, jint w, jint h) {
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject sky, jobject dep, jint w, jint h,
+                                                         jobject gr, jint gw, jint gh, jobject det, jint dw, jint dh) {
     std::lock_guard<std::mutex> lk(g_fxLock);
     if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
     if (g_depBuf) { env->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
+    if (g_grBuf) { env->DeleteGlobalRef(g_grBuf); g_grBuf = nullptr; }
+    if (g_detBuf) { env->DeleteGlobalRef(g_detBuf); g_detBuf = nullptr; }
+    void *pg = gr ? env->GetDirectBufferAddress(gr) : nullptr, *pt = det ? env->GetDirectBufferAddress(det) : nullptr;
+    if (!pg || !pt || gw <= 0 || dw <= 0) pg = pt = nullptr;
+    g_grBuf = pg ? env->NewGlobalRef(gr) : nullptr; g_detBuf = pt ? env->NewGlobalRef(det) : nullptr;
+    g_grPix = pg; g_detPix = pt; g_grW = gw; g_grH = gh; g_detW = dw; g_detH = dh;
     void *px = sky ? env->GetDirectBufferAddress(sky) : nullptr, *pd = dep ? env->GetDirectBufferAddress(dep) : nullptr;
     if (!px || !pd) px = pd = nullptr;
     g_fxBuf = px ? env->NewGlobalRef(sky) : nullptr;
@@ -9117,6 +9125,75 @@ static void panoUploadStep(App &app) {
     }
 }
 
+// VRmin OS, como los entornos de visionOS: pasto 3D de verdad alrededor tuyo, que se mueve con el viento. Cada hoja
+// sale del piso (su altura real) con el color de la foto en ese lugar; se achican hacia los 6 m (más allá, la foto).
+static GLuint g_grassProg = 0, g_grassVao = 0;
+static void drawGrass(App &app, const float VPM[16]) {
+    if (!g_grassProg) {
+        const char *vs = R"(#version 300 es
+precision highp float;
+uniform mat4 VPm;
+uniform vec3 org, fwd, rgt;
+uniform float yaw0, dsc, time;
+uniform sampler2D gnd;
+uniform sampler2D pano;
+out vec3 col;
+float h1(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+void main() {
+    float id = float(gl_InstanceID);
+    float a = h1(id * 1.37 + 0.11), b = h1(id * 2.71 + 0.31), c = h1(id * 0.73 + 0.71), d = h1(id * 5.13 + 0.93);
+    float r = 0.35 + 5.65 * sqrt(a), ang = 6.2831853 * b;            // (en metros de la foto, alrededor de su cámara)
+    vec2 xz = vec2(sin(ang), cos(ang)) * r;
+    float hm = texture(gnd, (xz + 8.5) / 17.0).r * 4.0 - 3.0;
+    float azw = ang - yaw0;
+    vec3 base = org + (rgt * sin(azw) + fwd * cos(azw)) * (r * dsc);
+    base.y = org.y + hm * dsc;
+    vec3 sl = normalize(vec3(xz.x, hm, xz.y));
+    vec2 puv = vec2(fract(atan(sl.x, sl.z) / 6.2831853 + 0.5), acos(clamp(sl.y, -1.0, 1.0)) / 3.1415927);
+    vec3 pc = textureLod(pano, puv, 3.0).rgb;
+    float H = (0.06 + 0.10 * c) * (1.0 - smoothstep(4.0, 6.0, r));   // (hojas de 6 a 16 cm)
+    float W = 0.005 + 0.004 * d;
+    int v = gl_VertexID;
+    float seg = float(v >> 1) * 0.5;
+    float side = v == 4 ? 0.0 : float(v & 1) * 2.0 - 1.0;
+    float yb = 6.2831853 * h1(id * 3.3 + 0.5);
+    vec3 across = vec3(cos(yb), 0.0, sin(yb));
+    vec3 lean = vec3(sin(yb + 1.57), 0.0, cos(yb + 1.57)) * (0.25 * c);   // (cada hoja algo inclinada)
+    float wind = 0.22 + 0.28 * sin(time * 1.3 + base.x * 0.7 + base.z * 0.45) + 0.12 * sin(time * 3.1 + base.x * 2.3 + base.z * 1.9 + d * 6.0);
+    vec3 p = base + across * side * W * (1.0 - seg) + vec3(0.0, H * seg, 0.0) + (lean + vec3(0.7, 0.0, 0.5) * wind) * H * seg * seg;
+    gl_Position = VPm * vec4(p, 1.0);
+    col = pc * (0.5 + 0.65 * seg) * (0.85 + 0.3 * d);   // (más oscuro abajo, entre las hojas)
+})";
+        const char *fs = R"(#version 300 es
+precision mediump float;
+in vec3 col;
+out vec4 o;
+void main() { o = vec4(col, 1.0); })";
+        g_grassProg = glCreateProgram();
+        glAttachShader(g_grassProg, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(g_grassProg, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(g_grassProg);
+        GLint ok = 0; glGetProgramiv(g_grassProg, GL_LINK_STATUS, &ok);
+        if (!ok) { char l[1024]; glGetProgramInfoLog(g_grassProg, sizeof l, nullptr, l); LOGE("Pasto: %s", l); }
+        glGenVertexArrays(1, &g_grassVao);
+    }
+    const GLuint G = g_grassProg;
+    glUseProgram(G);
+    glUniformMatrix4fv(glGetUniformLocation(G, "VPm"), 1, GL_FALSE, VPM);
+    glUniform3f(glGetUniformLocation(G, "org"), app.anc[0], app.eyeH, app.anc[2]);
+    glUniform3f(glGetUniformLocation(G, "fwd"), app.fwd[0], 0, app.fwd[2]);
+    glUniform3f(glGetUniformLocation(G, "rgt"), -app.fwd[2], 0, app.fwd[0]);
+    glUniform1f(glGetUniformLocation(G, "yaw0"), app.panoYaw);
+    glUniform1f(glGetUniformLocation(G, "dsc"), std::max(0.5f, app.eyeH) / 1.7f);
+    glUniform1f(glGetUniformLocation(G, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
+    glUniform1i(glGetUniformLocation(G, "gnd"), 3);
+    glUniform1i(glGetUniformLocation(G, "pano"), 0);
+    glBindVertexArray(g_grassVao);
+    glDisable(GL_CULL_FACE);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 5, 45000);
+    glBindVertexArray(0);
+}
+
 // VRmin OS: salas de Gaussian splats (splats.cpp). Números de sala 20 en adelante: la incluida y las tuyas.
 void splatsLoad(const char *path, int env);
 int splatsStep();
@@ -9182,11 +9259,35 @@ static bool renderPano(App &app, const XrView &view) {
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
+                // el piso de cerca (su altura) y la textura de detalle del pasto (se repite)
+                g_hasGround = g_grPix && g_detPix;
+                if (g_hasGround) {
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    if (!g_grTex) glGenTextures(1, &g_grTex);
+                    glBindTexture(GL_TEXTURE_2D, g_grTex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_grW, g_grH, 0, GL_RED, GL_UNSIGNED_BYTE, g_grPix);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    if (!g_detTex) glGenTextures(1, &g_detTex);
+                    glBindTexture(GL_TEXTURE_2D, g_detTex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, g_detW, g_detH, 0, GL_RED, GL_UNSIGNED_BYTE, g_detPix);
+                    glGenerateMipmap(GL_TEXTURE_2D);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                    glTexParameterf(GL_TEXTURE_2D, 0x84FE /* ANISOTROPY */, 8.f);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                }
                 glBindTexture(GL_TEXTURE_2D, 0);
-                g_fxPix = nullptr; g_depPix = nullptr;
+                g_fxPix = nullptr; g_depPix = nullptr; g_grPix = nullptr; g_detPix = nullptr;
                 JNIEnv *e = jenv();
                 if (e && g_fxBuf) { e->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
                 if (e && g_depBuf) { e->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
+                if (e && g_grBuf) { e->DeleteGlobalRef(g_grBuf); g_grBuf = nullptr; }
+                if (e && g_detBuf) { e->DeleteGlobalRef(g_detBuf); g_detBuf = nullptr; }
                 g_fxEnv = g_env;
             } else g_fxEnv = -1;   // (este lugar no tiene efectos)
         }
@@ -9214,6 +9315,10 @@ uniform sampler2D fxm;   // VRmin OS: dónde están las nubes que se mueven
 uniform sampler2D dep;   // VRmin OS: la distancia de cada punto de la foto (log, de 0,3 a 5000 m)
 uniform float fx;
 uniform float dsc;       // (la foto se sacó a 1,7 m del piso: se escala a la altura de tus ojos)
+uniform sampler2D gnd;   // VRmin OS: la altura del piso cerca tuyo (17 × 17 m alrededor de la cámara de la foto)
+uniform sampler2D det;   // VRmin OS: textura de detalle del pasto (se repite cada 2 m)
+uniform float hasGnd;
+uniform mat4 VPm;        // (para escribir la profundidad: el pasto 3D queda detrás de lo que está más cerca)
 uniform float time;
 uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
 in vec2 uv;
@@ -9233,6 +9338,7 @@ void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
     vec3 s;
+    float tHit;
     if (fx > 0.5) {
         // con su profundidad, como en visionOS: el punto de la foto que ve tu ojo (corrido de donde estaba la cámara):
         // se busca el punto del rayo que está a la distancia que dice la foto en esa dirección (unas vueltas)
@@ -9241,14 +9347,15 @@ void main() {
         s = dw;
         for (int i = 0; i < 5; i++) {
             float dd = distAt(s);
-            float t = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
-            s = normalize(e + dw * t);
+            tHit = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
+            s = normalize(e + dw * tHit);
         }
     } else {
-        float t = 30.0;
-        if (dw.y < -0.001) t = min(t, max(eye.y, 0.3) / -dw.y);   // el piso de la foto, sobre el piso real
-        s = normalize(eye + dw * t - org);
+        tHit = 30.0;
+        if (dw.y < -0.001) tHit = min(tHit, max(eye.y, 0.3) / -dw.y);   // el piso de la foto, sobre el piso real
+        s = normalize(eye + dw * tHit - org);
     }
+    vec3 P = eye + dw * tHit;   // (el punto de la sala que ves)
     float az = atan(dot(s, rgt), dot(s, fwd)) + yaw0;
     float u = az / 6.2831853 + 0.5, v = acos(clamp(s.y, -1.0, 1.0)) / 3.1415927;
     // (en la costura de atrás, las derivadas de u saltan: se usan las de la otra mitad para no ver una línea)
@@ -9273,6 +9380,22 @@ void main() {
             c = mix(c, c1 * (1.0 - w) + c2 * w, smoothstep(0.0, 0.3, m));
         }
     }
+    if (hasGnd > 0.5) {
+        // el piso cerca tuyo con textura de verdad (como visionOS): detalle fino del pasto encima del color de la foto,
+        // solo donde lo que ves es el piso (no los postes) y apagándose con la distancia
+        vec3 v = P - org;
+        float r = length(vec2(dot(v, rgt), dot(v, fwd))) / dsc;
+        if (r < 8.0) {
+            float az = atan(dot(v, rgt), dot(v, fwd)) + yaw0;
+            vec2 xz = vec2(sin(az), cos(az)) * r;
+            float gy = (texture(gnd, (xz + 8.5) / 17.0).r * 4.0 - 3.0) * dsc + org.y;
+            float on = (1.0 - smoothstep(0.08, 0.2, abs(P.y - gy))) * (1.0 - smoothstep(4.0, 8.0, r));
+            float dt = texture(det, P.xz / 2.0).r;
+            c *= 1.0 + (dt - 0.5) * 1.3 * on;
+        }
+    }
+    vec4 cl = VPm * vec4(P, 1.0);
+    gl_FragDepth = clamp(cl.z / cl.w * 0.5 + 0.5, 0.0, 1.0);
     o = vec4(c, 1.0);
 })";
         app.panoProg = glCreateProgram();
@@ -9302,6 +9425,17 @@ void main() {
     glUniform1f(glGetUniformLocation(P, "yaw0"), app.panoYaw);
     glUniform1f(glGetUniformLocation(P, "fx"), fx && g_depTex ? 1.f : 0.f);
     glUniform1f(glGetUniformLocation(P, "dsc"), std::max(0.5f, app.eyeH) / 1.7f);
+    const bool gnd = fx && g_depTex && g_hasGround && g_grTex && g_detTex;
+    float PM[16], VM[16], VPM[16];
+    projMatrix(view.fov, PM); viewMatrix(view.pose, VM); mul4(PM, VM, VPM);
+    glUniformMatrix4fv(glGetUniformLocation(P, "VPm"), 1, GL_FALSE, VPM);
+    glUniform1f(glGetUniformLocation(P, "hasGnd"), gnd ? 1.f : 0.f);
+    glUniform1i(glGetUniformLocation(P, "gnd"), 3);
+    glUniform1i(glGetUniformLocation(P, "det"), 4);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, gnd ? g_grTex : 0);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, gnd ? g_detTex : 0);
+    // (la foto escribe su profundidad: así el pasto 3D queda detrás de los postes y la loma)
+    if (gnd) { glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE); }
     glUniform1i(glGetUniformLocation(P, "dep"), 2);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, fx ? g_depTex : 0);
@@ -9315,8 +9449,15 @@ void main() {
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
+    if (gnd) {
+        glDepthFunc(GL_LESS);
+        drawGrass(app, VPM);
+        glDisable(GL_DEPTH_TEST);
+    }
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return true;
 }
 
