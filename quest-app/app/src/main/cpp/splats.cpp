@@ -38,6 +38,12 @@ int g_glN = 0, g_glEnv = -1, g_upRow = 0, g_rows = 0;
 std::vector<uint32_t> g_up;    // (se sube de a partes)
 GLint uModel = -1, uView = -1, uProj = -1, uFocal = -1, uVp = -1, uLin = -1, uTex = -1;
 
+// a menos resolución (los splats son suaves: casi no se nota, y es un tercio del trabajo)
+const float SCALE = 0.6f;
+GLuint g_fbo = 0, g_fboTex = 0;
+int g_fboW = 0, g_fboH = 0;
+bool g_fboSrgb = false;
+
 // orden (de atrás hacia adelante)
 std::vector<float> g_pos;          // posiciones, para ordenar
 std::mutex g_sortMx;
@@ -83,6 +89,33 @@ void pack(uint32_t *o, const float p[3], const float s[3], const float q0[4], fl
     o[7] = 0;
 }
 
+/// Como recomienda Meta para el Quest: no más de unos cientos de miles de splats. Si la escena tiene más, quedan los que
+/// más se ven (opacos, grandes y cerca de donde empezás).
+const int MAX_SPLATS = 400000;
+void prune(std::vector<uint32_t> &pk, std::vector<float> &pos, int &n, const std::vector<float> &imp) {
+    if (n <= MAX_SPLATS) return;
+    std::vector<uint32_t> id(n);
+    for (int i = 0; i < n; i++) id[i] = (uint32_t)i;
+    std::nth_element(id.begin(), id.begin() + MAX_SPLATS, id.end(), [&](uint32_t a, uint32_t b) { return imp[a] > imp[b]; });
+    id.resize(MAX_SPLATS);
+    std::sort(id.begin(), id.end());
+    for (int k = 0; k < MAX_SPLATS; k++) {
+        memmove(&pk[(size_t)k * 8], &pk[(size_t)id[k] * 8], 32);
+        memmove(&pos[(size_t)k * 3], &pos[(size_t)id[k] * 3], 12);
+    }
+    SLOG("Sala de splats: de %d a %d splats", n, MAX_SPLATS);
+    n = MAX_SPLATS;
+    pk.resize((size_t)n * 8); pos.resize((size_t)n * 3);
+}
+float importance(const float p[3], const float s[3], float a) {
+    float mx = std::max(s[0], std::max(s[1], s[2])), mn = std::min(s[0], std::min(s[1], s[2]));
+    float mid = s[0] + s[1] + s[2] - mx - mn;
+    float d = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    if (mx > 1.5f && d < 20.f) return 0;   // (manchas gigantes cerca: niebla que tapa la vista y cuesta muchísimo)
+    // (el tamaño cuenta hasta unos 20 cm: los gigantes son los que más cuestan dibujar y casi no suman detalle)
+    return a * sqrtf(std::min(mx * mid, 0.04f)) / sqrtf(std::max(1.f, d / 6.f));
+}
+
 bool endsWith(const std::string &s, const char *e) {
     size_t n = strlen(e);
     if (s.size() < n) return false;
@@ -101,6 +134,7 @@ bool loadDotSplat(const std::string &path, std::vector<uint32_t> &out, std::vect
     std::vector<uint8_t> b(sz);
     f.read((char *)b.data(), sz);
     out.resize((size_t)n * 8); pos.resize((size_t)n * 3);
+    std::vector<float> imp(n);
     for (int i = 0; i < n; i++) {
         const uint8_t *r = &b[(size_t)i * 32];
         float p[3], s[3];
@@ -109,7 +143,9 @@ bool loadDotSplat(const std::string &path, std::vector<uint32_t> &out, std::vect
         float q[4] = {(r[29] - 128) / 128.f, -(r[30] - 128) / 128.f, -(r[31] - 128) / 128.f, (r[28] - 128) / 128.f};
         pack(&out[(size_t)i * 8], p, s, q, r[24] / 255.f, r[25] / 255.f, r[26] / 255.f, r[27] / 255.f);
         memcpy(&pos[(size_t)i * 3], p, 12);
+        imp[i] = importance(p, s, r[27] / 255.f);
     }
+    prune(out, pos, n, imp);
     return true;
 }
 
@@ -120,6 +156,7 @@ bool loadCloud(const std::string &path, std::vector<uint32_t> &out, std::vector<
     n = g.numPoints;
     if (n <= 0 || g.positions.size() < (size_t)n * 3 || g.alphas.size() < (size_t)n) return false;
     out.resize((size_t)n * 8); pos.resize((size_t)n * 3);
+    std::vector<float> imp(n);
     for (int i = 0; i < n; i++) {
         const float *p = &g.positions[(size_t)i * 3], *ls = &g.scales[(size_t)i * 3], *c = &g.colors[(size_t)i * 3];
         float s[3] = {expf(ls[0]), expf(ls[1]), expf(ls[2])};
@@ -127,7 +164,10 @@ bool loadCloud(const std::string &path, std::vector<uint32_t> &out, std::vector<
         pack(&out[(size_t)i * 8], p, s, &g.rotations[(size_t)i * 4],
              0.5f + 0.282095f * c[0], 0.5f + 0.282095f * c[1], 0.5f + 0.282095f * c[2], a);
         memcpy(&pos[(size_t)i * 3], p, 12);
+        imp[i] = importance(p, s, a);
     }
+    g = spz::GaussianCloud();   // (libera la memoria antes de recortar)
+    prune(out, pos, n, imp);
     return true;
 }
 
@@ -205,8 +245,10 @@ void main() {
     uvec4 a = texelFetch(tex, ivec2(x, y), 0);
     vec4 cam = view * (model * vec4(uintBitsToFloat(a.xyz), 1.0));
     vec4 clip = proj * cam;
-    float lim = 1.3 * clip.w;
-    if (cam.z > -0.05 || abs(clip.x) > lim || abs(clip.y) > lim) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    if (cam.z > -0.2) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }   // (pegado a tu cara: taparía todo)
+    uint c = a.w;
+    col = vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), float(c >> 24)) / 255.0;
+    if (col.a < 2.0 / 255.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
     uvec4 b = texelFetch(tex, ivec2(x + 1, y), 0);
     vec2 c0 = unpackHalf2x16(b.x), c1 = unpackHalf2x16(b.y), c2 = unpackHalf2x16(b.z);
     mat3 S = mat3(c0.x, c0.y, c1.x, c0.y, c1.y, c2.x, c1.x, c2.x, c2.y) * 0.01;
@@ -222,13 +264,17 @@ void main() {
     float mid = 0.5 * (A + D), rad = length(vec2(0.5 * (A - D), B));
     float l1 = mid + rad, l2 = max(mid - rad, 0.1);
     vec2 d1 = normalize(abs(B) < 1e-6 ? (A >= D ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : vec2(B, l1 - A));
-    vec2 ax1 = d1 * min(sqrt(l1), 1024.0), ax2 = vec2(d1.y, -d1.x) * min(sqrt(l2), 1024.0);
+    // (como mucho, un sexto de la imagen: un splat gigante cerca tuyo tapaba la pantalla entera, miles de veces)
+    float cap = 0.16 * max(vp.x, vp.y);
+    vec2 ax1 = d1 * min(sqrt(l1), cap), ax2 = vec2(d1.y, -d1.x) * min(sqrt(l2), cap);
+    // (el parche llega justo hasta donde el splat todavía se ve: 1/255 de su opacidad)
+    float k = sqrt(2.0 * log(max(col.a * 255.0, 1.0001)));
+    vec2 ctr = clip.xy / clip.w, ext = (abs(ax1) + abs(ax2)) * k * 2.0 / vp;
+    if (any(greaterThan(abs(ctr) - ext, vec2(1.0)))) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }   // (afuera entero)
     vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
-    q = corner * 3.0;                                    // (en sigmas: hasta 3)
+    q = corner * k;                                      // (en sigmas)
     vec2 offPx = q.x * ax1 + q.y * ax2;
-    gl_Position = vec4(clip.xy / clip.w + offPx * 2.0 / vp, 0.0, 1.0);
-    uint c = a.w;
-    col = vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), float(c >> 24)) / 255.0;
+    gl_Position = vec4(ctr + offPx * 2.0 / vp, 0.0, 1.0);
 })";
 
 const char *FS = R"(#version 300 es
@@ -239,7 +285,6 @@ in vec2 q;
 out vec4 o;
 void main() {
     float r2 = dot(q, q);
-    if (r2 > 9.0) discard;
     float a = col.a * exp(-0.5 * r2);
     if (a < 1.0 / 255.0) discard;
     vec3 c = lin > 0.5 ? pow(col.rgb, vec3(2.2)) : col.rgb;
@@ -315,8 +360,30 @@ int splatsLoading() { return g_loadingEnv.load(); }
 float splatsGround() { std::lock_guard<std::mutex> lk(g_mx); return g_ground; }
 
 /// Dibujar (un ojo). model: de la escena a la sala; headLocal: tu cabeza en coordenadas de la escena (para el orden).
-void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear) {
+void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear,
+                const float bg[3]) {
     if (g_glEnv < 0 || !g_glN) return;
+    GLint dst = 0, vpv[4];
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dst);
+    glGetIntegerv(GL_VIEWPORT, vpv);
+    const int w = std::max(16, (int)(vw * SCALE)), h = std::max(16, (int)(vh * SCALE));
+    if (!g_fbo || w != g_fboW || h != g_fboH || linear != g_fboSrgb) {
+        if (!g_fbo) { glGenFramebuffers(1, &g_fbo); glGenTextures(1, &g_fboTex); }
+        glBindTexture(GL_TEXTURE_2D, g_fboTex);
+        // (sRGB: se mezcla en lineal y se guarda con buena precisión en los oscuros)
+        glTexImage2D(GL_TEXTURE_2D, 0, linear ? GL_SRGB8_ALPHA8 : GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fboTex, 0);
+        g_fboW = w; g_fboH = h; g_fboSrgb = linear;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(bg[0], bg[1], bg[2], 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    vw = (float)w; vh = (float)h;
     if (!g_prog) {
         g_prog = glCreateProgram();
         glAttachShader(g_prog, compile(GL_VERTEX_SHADER, VS));
@@ -366,6 +433,12 @@ void splatsDraw(const float V[16], const float P[16], const float M[16], float v
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, g_glN);
     glDisable(GL_BLEND);
+    // a la imagen de la sala, agrandado
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)dst);
+    glBlitFramebuffer(0, 0, w, h, vpv[0], vpv[1], vpv[0] + vpv[2], vpv[1] + vpv[3], GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)dst);
+    glViewport(vpv[0], vpv[1], vpv[2], vpv[3]);
     glVertexAttribDivisor(0, 0);
     glDisableVertexAttribArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);

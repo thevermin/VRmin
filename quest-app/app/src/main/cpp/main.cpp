@@ -3712,12 +3712,26 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbUntil = nowMs() + 3000;
             }
         }
-        // (escribiendo sin que se vean las manos un momento: sigue donde estaba)
-        if (macTyping && g_rh.kbInit && !typing) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1000);
+        // sin las dos manos a la vista (por ejemplo, con los controles prendidos sobre la mesa): donde estaba la última vez,
+        // o, la primera vez, donde suele estar un teclado: abajo y adelante tuyo (se corrige solo cuando se ven las manos)
+        if (macTyping && !typing) {
+            float dx = g_rh.kbPos[0] - app.headPos[0], dz = g_rh.kbPos[2] - app.headPos[2];
+            if (!g_rh.kbInit || dx * dx + dz * dz > 1.2f * 1.2f) {
+                float f[2] = {app.headFwd[0], app.headFwd[2]}, l = sqrtf(f[0] * f[0] + f[1] * f[1]);
+                if (l < 1e-3f) { f[0] = 0; f[1] = -1; l = 1; }
+                f[0] /= l; f[1] /= l;
+                g_rh.kbPos[0] = app.headPos[0] + f[0] * 0.42f; g_rh.kbPos[1] = app.headPos[1] - 0.52f; g_rh.kbPos[2] = app.headPos[2] + f[1] * 0.42f;
+                g_rh.kbYaw = atan2f(-f[0], -f[1]); g_rh.kbW = 0.42f;
+                g_rh.kbInit = true;
+            }
+            g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 2500);
+        }
         g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
         // (se ve abriendo la sala alrededor del teclado, con el borde difuminado: ver applyKeyboard)
-        if (g_kbWant && app.ptRunning && g_rh.kbInit) g_rh.kbShown = true;
-        else if (g_rh.kbShown) { g_rh.kbShown = false; g_rh.kbInit = false; }
+        // (al esconderse, el lugar se recuerda: la próxima vez aparece ahí al toque)
+        const bool was = g_rh.kbShown;
+        g_rh.kbShown = g_kbWant && app.ptRunning && g_rh.kbInit;
+        if (was != g_rh.kbShown) sendLog("Teclado real: %s (manos %d %d)", g_rh.kbShown ? "se ve" : "se esconde", (int)L.active, (int)R.active);
     }
 }
 
@@ -9073,7 +9087,8 @@ void splatsLoad(const char *path, int env);
 int splatsStep();
 int splatsLoading();
 float splatsGround();
-void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear);
+void splatsDraw(const float V[16], const float P[16], const float M[16], float vw, float vh, const float headLocal[3], bool linear,
+                const float bg[3]);
 static int g_splatEnv = -1;   // (la sala de splats que ya está en el procesador gráfico)
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -9097,10 +9112,10 @@ static bool renderSplats(App &app, const XrView &view) {
     float M[16] = {c, 0, -s, 0,  0, 1, 0, 0,  s, 0, c, 0,  app.anc[0], -g, app.anc[2], 1};
     const float v[3] = {view.pose.position.x - M[12], view.pose.position.y - M[13], view.pose.position.z - M[14]};
     const float head[3] = {c * v[0] - s * v[2], v[1], s * v[0] + c * v[2]};
-    glClearColor(0.035f, 0.04f, 0.05f, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClear(GL_DEPTH_BUFFER_BIT);
     GLint vpv[4]; glGetIntegerv(GL_VIEWPORT, vpv);
-    splatsDraw(V, P, M, (float)vpv[2], (float)vpv[3], head, app.srgb);
+    const float bg[3] = {0.035f, 0.04f, 0.05f};
+    splatsDraw(V, P, M, (float)vpv[2], (float)vpv[3], head, app.srgb, bg);
     return true;
 }
 

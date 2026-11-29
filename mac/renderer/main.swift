@@ -164,7 +164,6 @@ final class MouseBridge {
     private let lock = NSLock()
     private var active = false, inVR = false
     private var push = 0.0
-    private var park = CGPoint.zero   // (dónde queda quieto el puntero de la Mac mientras el mouse está en el visor)
     private var moved = 0
     private var bounds = CGRect.zero
     private var tap: CFMachPort?
@@ -225,9 +224,8 @@ final class MouseBridge {
             if push < (bottom ? 70 : 40) { return pass }
             push = 0
             lock.lock(); inVR = true; lock.unlock()
-            CGAssociateMouseAndMouseCursorPosition(0)
-            Self.noWarpPause()
-            park = p; moved = 0
+            Self.capture(true)
+            moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
             print("[mouse] El mouse pasó al visor")
@@ -235,16 +233,9 @@ final class MouseBridge {
         }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            // el puntero de la Mac queda quieto donde salió (si no, se ve moverse por la pantalla de la Mac y se va a
-            // cualquier lado). Si macOS lo movió, lo que se movió desde ahí es el movimiento (y vuelve a su lugar); si no
-            // lo movió (está contra el borde, o macOS lo dejó quieto), vale el movimiento del mouse.
-            // (antes se sumaba también el salto de reubicarlo: eso hacía la «fuerza» y los saltos del puntero del visor)
-            var mx = dx, my = dy
-            let loc = ev.location
-            if loc.x != park.x || loc.y != park.y {
-                mx = loc.x - park.x; my = loc.y - park.y
-                CGWarpMouseCursorPosition(park)
-            }
+            // (como Deskflow: el puntero de la Mac está escondido y desenganchado del mouse; vale el movimiento crudo del
+            //  mouse, sin reubicar nada: reubicarlo frenaba el mouse y sumaba saltos)
+            let mx = dx, my = dy
             pendX += mx; pendY += my
             moved += 1
             if !flushing { flushing = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in flush() } }
@@ -290,10 +281,26 @@ final class MouseBridge {
         pendX = 0; pendY = 0
     }
 
-    /// Que reubicar el puntero no frene el mouse (macOS lo frena 0,25 s por defecto después de cada reubicación)
-    static func noWarpPause() {
-        CGEventSource(stateID: .combinedSessionState)?.localEventsSuppressionInterval = 0
-        CGEventSource(stateID: .hidSystemState)?.localEventsSuppressionInterval = 0
+    /// El mouse pasa al visor (true): el puntero de la Mac se esconde y se desengancha del mouse (queda quieto); o vuelve
+    /// (false). En ese orden: esconderlo vuelve a engancharlo. (Lo mismo que hace Deskflow.)
+    private typealias ConnFn = @convention(c) () -> Int32
+    private typealias PropFn = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+    private typealias SuppFn = @convention(c) (Double) -> Int32
+    private static let sym = { (n: String) in dlsym(UnsafeMutableRawPointer(bitPattern: -2), n) }   // (RTLD_DEFAULT)
+    static func capture(_ on: Bool) {
+        // (que macOS deje esconder el puntero aunque VRmin OS Host no esté adelante)
+        if let c = sym("_CGSDefaultConnection"), let st = sym("CGSSetConnectionProperty") {
+            let conn = unsafeBitCast(c, to: ConnFn.self)()
+            _ = unsafeBitCast(st, to: PropFn.self)(conn, conn, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        }
+        if let f = sym("CGSetLocalEventsSuppressionInterval") { _ = unsafeBitCast(f, to: SuppFn.self)(on ? 0.0001 : 0) }
+        if on {
+            CGDisplayHideCursor(CGMainDisplayID())
+            CGAssociateMouseAndMouseCursorPosition(0)
+        } else {
+            CGAssociateMouseAndMouseCursorPosition(1)
+            CGDisplayShowCursor(CGMainDisplayID())
+        }
     }
 
     /// El visor pide el mouse (miraste otra ventana del visor): la Mac lo suelta y sus movimientos van al visor
@@ -302,9 +309,7 @@ final class MouseBridge {
             lock.lock(); let ok = active && !inVR; if ok { inVR = true }; lock.unlock()
             guard ok else { if !active { send("{\"type\":\"vmouse\",\"off\":true}") }; return }
             pendX = 0; pendY = 0
-            CGAssociateMouseAndMouseCursorPosition(0)
-            Self.noWarpPause()
-            park = CGEvent(source: nil)?.location ?? park   // (queda quieto donde estaba)
+            Self.capture(true)
             print("[mouse] El mouse pasó al visor (miraste otra ventana)")
         }
     }
@@ -315,7 +320,7 @@ final class MouseBridge {
             lock.lock(); let was = inVR; inVR = false; let b = bounds; lock.unlock()
             guard was else { return }
             pendX = 0; pendY = 0
-            CGAssociateMouseAndMouseCursorPosition(1)
+            Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
             print("[mouse] El mouse volvió a la Mac")
         }
@@ -378,7 +383,7 @@ var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {
     signal(sg, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sg, queue: .global())
-    src.setEventHandler { BuiltinDim.shared.restoreNow(); CGAssociateMouseAndMouseCursorPosition(1); exit(0) }
+    src.setEventHandler { BuiltinDim.shared.restoreNow(); MouseBridge.capture(false); exit(0) }
     src.resume()
     signalSources.append(src)
 }

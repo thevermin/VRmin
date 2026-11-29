@@ -193,6 +193,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
         Link.vkey = o -> {
+            nativeTyping();   // (escribiendo en una ventana del visor con el teclado de la Mac: también se ve tu teclado)
             KeyboardUi.Target t = KeyboardUi.local != null ? KeyboardUi.local : LocalInput.last;
             if (t == null) return;
             boolean cmd = o.optBoolean("cmd");

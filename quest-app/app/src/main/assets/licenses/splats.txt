@@ -2,7 +2,7 @@ Sala «Fuente» (Gaussian splats)
 "3D gaussian model of a place with a fountain in France" by 3ds-scan (Christian Rochner, https://3ds-scan.de),
 licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
 Source: http://developer.download.nvidia.com/ProGraphics/nvpro-samples/fountain_place.zip
-Changes: cropped to 45 m around the viewing spot, reduced to the 1,000,000 most visible splats, colour only
+Changes: cropped to 45 m around the viewing spot, reduced to the 300,000 most visible splats, colour only
 (no view-dependent shading), converted to the SPZ format.
 
 SPZ library (reading .spz and .ply splats)
