@@ -131,7 +131,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
     static native void nativeTyping();
-    static native void nativeSetSaver(boolean on);   // VRmin OS: ahorro de batería (fuera de los juegos, 72 Hz)   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
+    static native void nativeSetSaver(boolean on);
+    static native void nativeSetBrightness(float b);   // VRmin OS: el brillo del visor (1 = normal)   // VRmin OS: ahorro de batería (fuera de los juegos, 72 Hz)   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -190,6 +191,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));
+        nativeSetBrightness(0.15f + 0.85f * prefs().getInt("questBright", 100) / 100f);
+        WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
@@ -1164,10 +1167,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         d.date = new java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(now);
         d.time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now);
         d.status = I18n.t("Visor ") + bat + "%\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
-        // (por ahora solo la Mac: los demás botones y la lista de opciones se sacaron hasta reordenar los ajustes)
+        // (la Mac y el portal al cuarto real; los ajustes, en la app Ajustes)
         d.toggles = new HomeUi.Toggle[]{
                 new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
+                new HomeUi.Toggle("portal", I18n.t("Portal"), portalNow, () -> { settingsHost.setPortal(!portalNow); showControl(p); }),
         };
+        d.brightness = prefs().getInt("questBright", 100);
+        d.setBrightness = v -> { prefs().edit().putInt("questBright", v).apply(); nativeSetBrightness(0.15f + 0.85f * v / 100f); };
         d.rows = new HomeUi.Row[0];
         org.json.JSONObject gst = Link.I.state();
         if (gst != null && gst.optBoolean("game")) {   // el juego abierto
@@ -1434,6 +1440,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public boolean widgetOn(String file) { return isWidgetOn(file); }
         @Override public void setWidget(String file, boolean on) { VrActivity.this.setWidget(file, on); }
         @Override public void openMacApp() { bringApp(MAC_ID); }
+        @Override public void setLight(boolean on) {
+            WidgetKit.light = on;
+            prefs().edit().putBoolean("lightTheme", on).apply();
+            refresh();
+            for (int id : new int[]{GAMES_ID, MAC_ID}) if (panels.containsKey(id)) renderApp(id);
+        }
+        @Override public void setBrightness(int v) { prefs().edit().putInt("questBright", v).apply(); nativeSetBrightness(0.15f + 0.85f * v / 100f); }
         @Override public void setSaver(boolean on) { prefs().edit().putBoolean("saver", on).apply(); nativeSetSaver(on); }
         @Override public void setAccent(int i) {
             WidgetKit.setAccent(i);

@@ -306,6 +306,7 @@ final class HomeUi {
         String date, time, status;
         Toggle[] toggles; Row[] rows;
         int volume, volumeMax; java.util.function.IntConsumer setVolume;
+        int brightness = 100; java.util.function.IntConsumer setBrightness;   // (el brillo del visor, 0–100; null = no se muestra)
         BrowserApp.Media np; Runnable npToggle, npNext, npPrev, npDetach;   // (lo que suena; null = nada)
         String game; android.graphics.Bitmap gameArt; Runnable gameBack, gameQuit;   // (el juego abierto; null = ninguno)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
@@ -389,6 +390,11 @@ final class HomeUi {
         ll.bottomMargin = dp(c, 12);
         if (d.rows.length > 0) m.addView(list, ll);
         else m.addView(new View(c), ll);   // (sin lista: el volumen queda abajo, como siempre)
+        if (d.setBrightness != null) {   // el brillo, arriba del volumen (como en visionOS)
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, dp(c, 36));
+            bl.bottomMargin = dp(c, 8);
+            m.addView(pill(c, "bulb", d.brightness, 100, d.setBrightness), bl);
+        }
         m.addView(pill(c, "speaker", d.volume, d.volumeMax, d.setVolume), new LinearLayout.LayoutParams(-1, dp(c, 36)));
         LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H));
         ml.leftMargin = dp(c, CC_GAP);

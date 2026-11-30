@@ -94,6 +94,9 @@ static std::mutex g_sendLock;
 static std::atomic<bool> g_running{true};
 static std::atomic<int> g_targetFps{90};
 static std::atomic<bool> g_saver{true};   // VRmin OS: ahorro de batería (fuera de los juegos, el visor a 72 Hz)
+static std::atomic<float> g_dim{0.f};   // VRmin OS: cuánto se oscurece todo (el brillo del visor: 1 − brillo)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetBrightness(JNIEnv *, jclass, jfloat b) { g_dim = std::min(0.85f, std::max(0.f, 1.f - b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetSaver(JNIEnv *, jclass, jboolean on) { g_saver = on; }
 static std::atomic<bool> g_needKey{true};
@@ -6435,6 +6438,33 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             disc(0.011f * (1.f + 0.45f * grow), 1.f);
         }
     }
+    // VRmin OS: el brillo del visor (Ajustes y centro de control): un velo negro encima de todo
+    if (g_dim.load() > 0.005f) {
+        static GLuint dp = 0; static GLint uD = -1;
+        if (!dp) {
+            const char *vsrc = R"(#version 300 es
+void main() {
+    vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    gl_Position = vec4(q, 0.0, 1.0);
+})";
+            const char *fsrc = R"(#version 300 es
+precision mediump float;
+uniform float d;
+out vec4 o;
+void main() { o = vec4(0.0, 0.0, 0.0, d); })";
+            dp = glCreateProgram();
+            glAttachShader(dp, compileShader(GL_VERTEX_SHADER, vsrc));
+            glAttachShader(dp, compileShader(GL_FRAGMENT_SHADER, fsrc));
+            glLinkProgram(dp);
+            uD = glGetUniformLocation(dp, "d");
+        }
+        glUseProgram(dp);
+        glUniform1f(uD, g_dim.load());
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(app.vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
     // Viñeta al moverte: bordes oscuros (centrados en el centro óptico de cada ojo)
     if (g_vigAmt > 0.01f) {
         static GLuint vp = 0; static GLint uA = -1, uC = -1;
@@ -11010,7 +11040,7 @@ static void renderFrame(App &app) {
     XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView ov[2];
     const bool overlayGame = g_inGameNow && valid && (g_gameMenu || (g_gameHands && g_camMode));
-    if (((showUi && nq + ncyl > 0 && valid) || overlayGame) && app.overlay[0].handle && app.overlay[1].handle) {
+    if (((showUi && nq + ncyl > 0 && valid) || overlayGame || (valid && g_dim.load() > 0.005f)) && app.overlay[0].handle && app.overlay[1].handle) {
         Ray rays[2];
         std::vector<Bar> bars;
         // en un juego, el láser solo con el menú del juego abierto (si no, los botones son del juego)

@@ -42,6 +42,8 @@ final class SettingsApp {
         void report();
         void setAccent(int i);
         void setSaver(boolean on);
+        void setLight(boolean on);
+        void setBrightness(int v);
         void quitApp();
         void refresh();
     }
@@ -72,6 +74,8 @@ final class SettingsApp {
             new Entry(4, "Gestos", "gestos pellizco sin controles jugar con las manos", "gestures"),
             new Entry(5, "Tu altura", "altura sentado de pie parado piso", "height"),
             new Entry(5, "Girar y desplazarte", "girar giro rotar caminar teletransporte mareo viñeta", "move"),
+            new Entry(6, "Modo claro u oscuro", "modo claro oscuro tema blanco negro dark light", null),
+            new Entry(6, "Brillo", "brillo luz oscurecer pantalla visor brightness", null),
             new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero", null),
             new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
             new Entry(6, "Indicador de rendimiento", "rendimiento fps mbps demora indicador estadisticas", null),
@@ -319,6 +323,11 @@ final class SettingsApp {
     }
 
     private void looks(LinearLayout b) {
+        b.addView(OsScreens.section(c, I18n.t("Modo")));
+        b.addView(OsScreens.chips(c, new String[]{I18n.t("Oscuro"), I18n.t("Claro")}, WidgetKit.light ? 1 : 0, k -> h.setLight(k == 1)), OsScreens.wrap(c, 0));
+        b.addView(OsScreens.section(c, I18n.t("Brillo")));
+        b.addView(slider(h.prefs().getInt("questBright", 100), p -> h.setBrightness(p)));
+        b.addView(OsScreens.note(c, I18n.t("El del visor (todo lo que ves). También está en el centro de control.")));
         b.addView(OsScreens.section(c, I18n.t("Color")));
         LinearLayout sw = new LinearLayout(c);
         sw.setOrientation(LinearLayout.HORIZONTAL);
