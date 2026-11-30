@@ -1344,7 +1344,7 @@ final class MenuUi implements Link.Listener {
 
     /// Ajustes del escritorio: se mandan al conectar y cada vez que cambian (se aplican al instante)
     void sendDeskCfg() {
-        Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + prefs().getInt("deskFps", 60)
+        Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + Math.min(60, prefs().getInt("deskFps", 60))
                 + ",\"mbps\":" + prefs().getInt("deskMbps", 20) + ",\"audio\":\"" + prefs().getString("deskAudio", "mac") + "\"}");
     }
 

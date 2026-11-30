@@ -917,7 +917,6 @@ final class I18nEn {
         m.put("Modo", "Mode");
         m.put("Oscuro", "Dark");
         m.put("Claro", "Light");
-        m.put("El del visor (todo lo que ves). También está en el centro de control.", "The headset's (everything you see). Also in Control Center.");
         m.put("Ahorro de batería", "Battery saver");
         m.put("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota.", "Outside games the headset runs at 72 Hz: it lasts much longer and you barely notice.");
         m.put("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas.", "Over windows and in places. In your room you already see them.");
@@ -930,7 +929,7 @@ final class I18nEn {
         m.put("Ahorro", "Saver");
         m.put("Equilibrada", "Balanced");
         m.put("Máxima", "Maximum");
-        m.put("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida y fluida.", "Saver: less Wi-Fi and heat. Maximum: sharpest and smoothest.");
+        m.put("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida.", "Saver: less Wi-Fi and heat. Maximum: sharpest.");
         m.put("Calidad de la pantalla de la Mac", "Mac screen quality");
         m.put("Conexión con la Mac", "Mac connection");
         m.put("Conectar con la Mac", "Connect to the Mac");

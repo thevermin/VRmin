@@ -31,6 +31,7 @@ struct CamEye {
     ACaptureSessionOutputContainer *cont = nullptr;
     ACaptureSessionOutput *out = nullptr;
     float fx = 0, fy = 0, cx = 0, cy = 0, sk = 0;   // en píxeles del sensor completo
+    float dist[5] = {0, 0, 0, 0, 0};                 // distorsión del lente (k1, k2, k3, p1, p2; 0 = ninguna)
     int sensW = 0, sensH = 0;                        // tamaño del sensor para el que valen esos datos
     int w = 0, h = 0;                                // tamaño de la imagen que pedimos
     float t[3] = {0, 0, 0}, r[4] = {0, 0, 0, 1};     // dónde está la cámara respecto de la cabeza
@@ -39,7 +40,7 @@ struct CamEye {
 };
 static CamEye g_cam[2];
 static ACameraManager *g_camMgr = nullptr;
-static char g_camStatus[220] = "sin permiso todavía";
+static char g_camStatus[300] = "sin permiso todavía";
 
 static void camDevDisconnected(void *, ACameraDevice *) { }
 static void camDevError(void *ctx, ACameraDevice *, int err) { CamEye *e = (CamEye *)ctx; e->errors++; e->ok = false; LOGE("Cámara %s: error %d", e->id.c_str(), err); }
@@ -83,6 +84,7 @@ static bool camOpen() {
         if (camEntryF(m, ACAMERA_LENS_INTRINSIC_CALIBRATION, in, 5)) { E.fx = in[0]; E.fy = in[1]; E.cx = in[2]; E.cy = in[3]; E.sk = in[4]; }
         camEntryF(m, ACAMERA_LENS_POSE_TRANSLATION, E.t, 3);
         camEntryF(m, ACAMERA_LENS_POSE_ROTATION, E.r, 4);
+        camEntryF(m, ACAMERA_LENS_DISTORTION, E.dist, 5);
         {
             ACameraMetadata_const_entry e{};
             if (ACameraMetadata_getConstEntry(m, ACAMERA_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, &e) == ACAMERA_OK && e.count >= 4) {
@@ -134,10 +136,11 @@ static bool camOpen() {
     }
     ACameraManager_deleteCameraIdList(ids);
     if (found)
-        snprintf(g_camStatus, sizeof g_camStatus, "cámaras %s%s · %dx%d · f %.0f/%.0f c %.0f/%.0f · sensor %dx%d · pos %.3f,%.3f,%.3f · rot %.3f,%.3f,%.3f,%.3f · reloj %s",
+        snprintf(g_camStatus, sizeof g_camStatus, "cámaras %s%s · %dx%d · f %.0f/%.0f c %.0f/%.0f · sensor %dx%d · pos %.3f,%.3f,%.3f · rot %.3f,%.3f,%.3f,%.3f · distorsión %.3f %.3f %.3f %.4f %.4f · reloj %s",
                  g_cam[0].ok ? "I" : "-", g_cam[1].ok ? "D" : "-", g_cam[0].ok ? g_cam[0].w : g_cam[1].w, g_cam[0].ok ? g_cam[0].h : g_cam[1].h,
                  g_cam[0].fx, g_cam[0].fy, g_cam[0].cx, g_cam[0].cy, g_cam[0].sensW, g_cam[0].sensH,
                  g_cam[0].t[0], g_cam[0].t[1], g_cam[0].t[2], g_cam[0].r[0], g_cam[0].r[1], g_cam[0].r[2], g_cam[0].r[3],
+                 g_cam[0].dist[0], g_cam[0].dist[1], g_cam[0].dist[2], g_cam[0].dist[3], g_cam[0].dist[4],
                  g_cam[0].bootClock ? "encendido" : "monotónico");
     else if (!strncmp(g_camStatus, "sin permiso", 11) || !strncmp(g_camStatus, "pidiendo", 8))
         snprintf(g_camStatus, sizeof g_camStatus, "no se encontraron las cámaras de passthrough (%d en la lista)", listed);

@@ -43,7 +43,6 @@ final class SettingsApp {
         void setAccent(int i);
         void setSaver(boolean on);
         void setLight(boolean on);
-        void setBrightness(int v);
         void quitApp();
         void refresh();
     }
@@ -75,7 +74,6 @@ final class SettingsApp {
             new Entry(5, "Tu altura", "altura sentado de pie parado piso", "height"),
             new Entry(5, "Girar y desplazarte", "girar giro rotar caminar teletransporte mareo viñeta", "move"),
             new Entry(6, "Modo claro u oscuro", "modo claro oscuro tema blanco negro dark light", null),
-            new Entry(6, "Brillo", "brillo luz oscurecer pantalla visor brightness", null),
             new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero", null),
             new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
             new Entry(6, "Indicador de rendimiento", "rendimiento fps mbps demora indicador estadisticas", null),
@@ -280,13 +278,13 @@ final class SettingsApp {
 
     private void mac(LinearLayout b) {
         b.addView(OsScreens.section(c, I18n.t("Calidad de la pantalla de la Mac")));
-        int w = h.prefs().getInt("deskMaxW", 2560), f = h.prefs().getInt("deskFps", 90);
-        int at = w <= 1280 ? 0 : w <= 1920 && f <= 60 ? 1 : 2;
+        int w = h.prefs().getInt("deskMaxW", 2560);
+        int at = w <= 1280 ? 0 : w <= 1920 ? 1 : 2;
         b.addView(OsScreens.chips(c, new String[]{I18n.t("Ahorro"), I18n.t("Equilibrada"), I18n.t("Máxima")}, at, k -> {
-            if (k == 0) h.setDeskQuality(1280, 60); else if (k == 1) h.setDeskQuality(1920, 60); else h.setDeskQuality(2560, 90);
+            if (k == 0) h.setDeskQuality(1280, 60); else if (k == 1) h.setDeskQuality(1920, 60); else h.setDeskQuality(2560, 60);   // (60: lo que da la pantalla de la Mac; más no se ve)
             drawRight();
         }), OsScreens.wrap(c, 0));
-        b.addView(OsScreens.note(c, I18n.t("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida y fluida.")));
+        b.addView(OsScreens.note(c, I18n.t("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida.")));
         b.addView(OsScreens.section(c, I18n.t("Conexión")));
         TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.t("Conectar con la Mac"), false, v -> h.openMacApp());
         b.addView(con, OsScreens.wrap(c, 0));
@@ -325,9 +323,6 @@ final class SettingsApp {
     private void looks(LinearLayout b) {
         b.addView(OsScreens.section(c, I18n.t("Modo")));
         b.addView(OsScreens.chips(c, new String[]{I18n.t("Oscuro"), I18n.t("Claro")}, WidgetKit.light ? 1 : 0, k -> h.setLight(k == 1)), OsScreens.wrap(c, 0));
-        b.addView(OsScreens.section(c, I18n.t("Brillo")));
-        b.addView(slider(h.prefs().getInt("questBright", 100), p -> h.setBrightness(p)));
-        b.addView(OsScreens.note(c, I18n.t("El del visor (todo lo que ves). También está en el centro de control.")));
         b.addView(OsScreens.section(c, I18n.t("Color")));
         LinearLayout sw = new LinearLayout(c);
         sw.setOrientation(LinearLayout.HORIZONTAL);
@@ -408,7 +403,7 @@ final class SettingsApp {
         }
         @Override protected void onDraw(android.graphics.Canvas cv) {
             float w = getWidth(), hh = getHeight(), r = hh / 2;
-            pt.setColor(on ? WidgetKit.ACCENT : Color.argb(70, 255, 255, 255));
+            pt.setColor(on ? WidgetKit.ACCENT : WidgetKit.light ? Color.argb(46, 0, 0, 0) : Color.argb(70, 255, 255, 255));
             cv.drawRoundRect(0, 0, w, hh, r, r, pt);
             pt.setColor(Color.WHITE);
             float k = r - hh * 0.1f;

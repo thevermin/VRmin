@@ -94,9 +94,6 @@ static std::mutex g_sendLock;
 static std::atomic<bool> g_running{true};
 static std::atomic<int> g_targetFps{90};
 static std::atomic<bool> g_saver{true};   // VRmin OS: ahorro de batería (fuera de los juegos, el visor a 72 Hz)
-static std::atomic<float> g_dim{0.f};   // VRmin OS: cuánto se oscurece todo (el brillo del visor: 1 − brillo)
-extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetBrightness(JNIEnv *, jclass, jfloat b) { g_dim = std::min(0.85f, std::max(0.f, 1.f - b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetSaver(JNIEnv *, jclass, jboolean on) { g_saver = on; }
 static std::atomic<bool> g_needKey{true};
@@ -2147,6 +2144,8 @@ struct App {
     PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB = nullptr;
     PFN_xrEnumerateDisplayRefreshRatesFB xrEnumerateDisplayRefreshRatesFB = nullptr;
     int appliedFps = 0;
+    PFN_xrPerfSettingsSetPerformanceLevelEXT xrPerfSettingsSetPerformanceLevelEXT = nullptr;   // VRmin OS: ahorro de batería (procesador y gráficos)
+    int appliedPerf = -1;
 
     GLuint prog = 0, vao = 0, tex = 0;
     GLint uOff = -1, uSrgb = -1, uTex = -1, uFlow = -1, uFlowK = -1, uFovLut = -1, uFovOn = -1, uFovRow = -1;
@@ -2565,6 +2564,8 @@ static bool initXR(App &app) {
 
     std::vector<const char *> enable = { XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME };
     if (hasExt(exts, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) { enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME); app.hasRefresh = true; }
+    const bool hasPerf = hasExt(exts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+    if (hasPerf) enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
     // Supermuestreo del compositor para las capas con texto (lista y escritorio)
     if (hasExt(exts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME)) { enable.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME); app.hasLayerSettings = true; }
     // Ver tu cuarto real durante la transición de entrada y salida
@@ -2611,6 +2612,7 @@ static bool initXR(App &app) {
     XrGraphicsRequirementsOpenGLESKHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
     if (getReq) getReq(app.instance, app.system, &req);
 
+    if (hasPerf) xrGetInstanceProcAddr(app.instance, "xrPerfSettingsSetPerformanceLevelEXT", (PFN_xrVoidFunction *)&app.xrPerfSettingsSetPerformanceLevelEXT);
     if (app.hasRefresh) {
         xrGetInstanceProcAddr(app.instance, "xrRequestDisplayRefreshRateFB", (PFN_xrVoidFunction *)&app.xrRequestDisplayRefreshRateFB);
         xrGetInstanceProcAddr(app.instance, "xrEnumerateDisplayRefreshRatesFB", (PFN_xrVoidFunction *)&app.xrEnumerateDisplayRefreshRatesFB);
@@ -3890,12 +3892,14 @@ struct CamFrame {
     XrTime xt = 0;
     float sx = 1, sy = 1;          // parte válida de la textura
     float M[12] = {};              // sala → textura (proyectiva, 3 filas de 4, por filas)
+    float kI[4] = {1, 1, 0, 0};    // la misma proyección en la textura: foco x, foco y, centro x, centro y (para la distorsión)
+    float dist[5] = {};            // distorsión del lente de esa cámara (0 = ninguna)
     int frames = 0;
 };
 static CamFrame g_cf[2];
 static bool g_camOpenTried = false;
 static GLuint g_camProg = 0, g_camVao = 0;
-static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1;
+static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1, cKI = -1, cKI2 = -1, cDR = -1, cDR2 = -1, cDP = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
 static bool fixedScreenEnv();
@@ -3920,7 +3924,8 @@ out vec3 wn;
 out vec3 wp;
 invariant gl_Position;
 void main() {
-    vec4 w = Mdl * vec4(pos, 1.0);
+    // un poquito más grande que tu mano (7 mm): al costado el seguimiento es menos preciso y si no se cortaba
+    vec4 w = Mdl * vec4(pos + nrm * 0.007, 1.0);
     wp = w.xyz;
     alphaV = va;
     wn = mat3(Mdl) * nrm;
@@ -3954,19 +3959,35 @@ uniform int nRect;
 uniform vec3 rc[12];       // pantallas: centro, medio ancho (eje x) y media altura (eje y)
 uniform vec3 ra[12];
 uniform vec3 rb[12];
+uniform vec4 kI, kI2;      // proyección en la textura de cada cámara (foco x, foco y, centro x, centro y)
+uniform vec4 dR, dR2;      // distorsión del lente: k1, k2, k3, p1
+uniform vec2 dP;           // p2 de cada cámara
 in float alphaV;
 in vec3 cc;
 in vec3 cc2;
 in vec3 wn;
 in vec3 wp;
 out vec4 color;
+// el lente de la cámara curva la imagen (más hacia los bordes): dónde cae de verdad en la foto un punto ideal
+// (el modelo de Android va de la foto al ideal; acá se invierte con unas vueltas)
+vec2 lens(vec2 uv, vec4 k, vec4 d, float p2) {
+    if (abs(d.x) + abs(d.y) + abs(d.z) + abs(d.w) + abs(p2) < 1e-6) return uv;
+    vec2 c = (uv - k.zw) / k.xy, x = c;
+    for (int i = 0; i < 4; i++) {
+        float r2 = dot(x, x);
+        float rad = 1.0 + d.x * r2 + d.y * r2 * r2 + d.z * r2 * r2 * r2;
+        vec2 tg = vec2(2.0 * d.w * x.x * x.y + p2 * (r2 + 2.0 * x.x * x.x), d.w * (r2 + 2.0 * x.y * x.y) + 2.0 * p2 * x.x * x.y);
+        x = (c - tg) / rad;
+    }
+    return x * k.xy + k.zw;
+}
 void main() {
     if (depthOnly > 0.5 && depthOnly < 1.5) { color = vec4(0.0); return; }
     // borde de la imagen de cada cámara: se desvanece de a poco (arriba, más ancho: ahí la cámara ve menos que vos)
-    vec2 uv = cc.z > 0.001 ? cc.xy / cc.z : vec2(-1.0);
+    vec2 uv = cc.z > 0.001 ? lens(cc.xy / cc.z, kI, dR, dP.x) : vec2(-1.0);
     float w1 = cc.z > 0.001 ? smoothstep(0.0, 0.08 * lim.x, uv.x) * smoothstep(0.0, 0.14 * lim.y, uv.y)
                             * smoothstep(lim.x, lim.x * 0.92, uv.x) * smoothstep(lim.y, lim.y * 0.86, uv.y) : 0.0;
-    vec2 uv2 = cc2.z > 0.001 ? cc2.xy / cc2.z : vec2(-1.0);
+    vec2 uv2 = cc2.z > 0.001 ? lens(cc2.xy / cc2.z, kI2, dR2, dP.y) : vec2(-1.0);
     float w2 = (use2 > 0.5 && cc2.z > 0.001) ? smoothstep(0.0, 0.08 * lim2.x, uv2.x) * smoothstep(0.0, 0.14 * lim2.y, uv2.y)
                             * smoothstep(lim2.x, lim2.x * 0.92, uv2.x) * smoothstep(lim2.y, lim2.y * 0.86, uv2.y) : 0.0;
     float inImg = max(w1, w2);
@@ -3993,9 +4014,9 @@ void main() {
     // borde difuminado: donde la superficie se ve de costado (el contorno de la mano), se vuelve transparente
     vec3 n = normalize(wn);
     vec3 v = normalize(eye - wp);
-    float e0 = 0.02, e1 = 0.10 + 0.14 * soft;   // (igual en todas las salas)
+    float e0 = 0.03, e1 = 0.30 + 0.20 * soft;   // (igual en todas las salas)
     float a = flatSurf > 0.5 ? alphaV * inImg
-                             : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
+                             : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde difuminado, ancho
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
     if (kbOn > 0.0) {
         // la misma forma que la abertura del teclado (donde tu vista llega al plano del teclado): ahí se ve tu mano real
@@ -4035,6 +4056,8 @@ void main() {
     cFlat = glGetUniformLocation(g_camProg, "flatSurf");
     cCam2 = glGetUniformLocation(g_camProg, "Cam2"); cTex2 = glGetUniformLocation(g_camProg, "cam2");
     cUse2 = glGetUniformLocation(g_camProg, "use2"); cLim2 = glGetUniformLocation(g_camProg, "lim2");
+    cKI = glGetUniformLocation(g_camProg, "kI"); cKI2 = glGetUniformLocation(g_camProg, "kI2");
+    cDR = glGetUniformLocation(g_camProg, "dR"); cDR2 = glGetUniformLocation(g_camProg, "dR2"); cDP = glGetUniformLocation(g_camProg, "dP");
     cFadeP = glGetUniformLocation(g_camProg, "fadeP"); cFadeD = glGetUniformLocation(g_camProg, "fadeD");
     glGenVertexArrays(1, &g_camVao);
     for (int e = 0; e < 2; e++) {
@@ -4049,8 +4072,9 @@ void main() {
 
 /// Durante un juego sin manos, las cámaras dejan de mandar imágenes (y vuelven al salir)
 static double g_camActiveSince = 0;   // desde cuándo las cámaras tienen que estar mandando imágenes
+static bool g_camActive = true;   // (las cámaras mandando imágenes; pausadas no gastan batería)
 static void camSetActive(bool on) {
-    static bool active = true;
+    bool &active = g_camActive;
     if (on == active) return;
     active = on;
     if (on) g_camActiveSince = nowMs();
@@ -4077,7 +4101,7 @@ static void camFrameUpdate(App &app, XrTime now) {
         double last = std::max(g_camActiveSince, std::max(g_cf[0].gotMs, g_cf[1].gotMs));
         if (last <= 0) g_camActiveSince = last = t;
         const bool wasWorking = g_cf[0].frames > 0 || g_cf[1].frames > 0;
-        if (g_camOpenTried && wasWorking && t - last > 3000 && t - lastReopen > 5000) {
+        if (g_camOpenTried && g_camActive && wasWorking && t - last > 3000 && t - lastReopen > 5000) {
             lastReopen = t;
             for (CamFrame &F : g_cf) {
                 while (!F.held.empty()) { app.destroyImage(app.display, F.held.front().egl); AImage_delete(F.held.front().img); F.held.pop_front(); }
@@ -4151,6 +4175,8 @@ static void camFrameUpdate(App &app, XrTime now) {
         const float K[3][3] = {{E.fx / cw * F.sx, E.sk / cw * F.sx, (E.cx - ox) / cw * F.sx},
                                {0, E.fy / ch * F.sy, (E.cy - oy) / ch * F.sy},
                                {0, 0, 1}};
+        F.kI[0] = K[0][0]; F.kI[1] = K[1][1]; F.kI[2] = K[0][2]; F.kI[3] = K[1][2];
+        for (int k = 0; k < 5; k++) F.dist[k] = E.dist[k];
         for (int r = 0; r < 3; r++) {
             for (int c = 0; c < 3; c++) F.M[r * 4 + c] = K[r][0] * A[c * 3 + 0] + K[r][1] * A[c * 3 + 1] + K[r][2] * A[c * 3 + 2];
             F.M[r * 4 + 3] = K[r][0] * b[0] + K[r][1] * b[1] + K[r][2] * b[2];
@@ -4188,6 +4214,8 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform3f(cEye, eye[0], eye[1], eye[2]);
     glUniform1f(cSrgb, app.srgb ? 1.f : 0.f);
     glUniform2f(cLim, F.sx, F.sy);
+    glUniform4f(cKI, F.kI[0], F.kI[1], F.kI[2], F.kI[3]);
+    glUniform4f(cDR, F.dist[0], F.dist[1], F.dist[2], F.dist[3]);
     glUniform1f(cSat, g_handSat.load());
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
@@ -4240,6 +4268,9 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
         float C2[16] = {S.M[0], S.M[4], S.M[8], 0, S.M[1], S.M[5], S.M[9], 0, S.M[2], S.M[6], S.M[10], 0, S.M[3], S.M[7], S.M[11], 1};
         glUniformMatrix4fv(cCam2, 1, GL_FALSE, C2);
         glUniform2f(cLim2, S.sx, S.sy);
+        glUniform4f(cKI2, S.kI[0], S.kI[1], S.kI[2], S.kI[3]);
+        glUniform4f(cDR2, S.dist[0], S.dist[1], S.dist[2], S.dist[3]);
+        glUniform2f(cDP, F.dist[4], S.dist[4]);
         glUniform1f(cUse2, use2 ? 1.f : 0.f);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, S.tex);
@@ -4338,6 +4369,16 @@ static XrVector2f getVec2(App &app, XrAction a, int h) {
 }
 
 static void applyRefreshRate(App &app) {
+    // procesador y gráficos: con el ahorro, fuera de los juegos, se les deja bajar más (si hace falta, el visor los sube)
+    {
+        const int lvl = g_saver.load() && !g_inGameNow ? XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT : XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT;
+        if (app.xrPerfSettingsSetPerformanceLevelEXT && app.session && lvl != app.appliedPerf) {
+            app.xrPerfSettingsSetPerformanceLevelEXT(app.session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, (XrPerfSettingsLevelEXT)lvl);
+            app.xrPerfSettingsSetPerformanceLevelEXT(app.session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, (XrPerfSettingsLevelEXT)lvl);
+            app.appliedPerf = lvl;
+            sendLog("Procesador y gráficos: %s", lvl == XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT ? "ahorro" : "normal");
+        }
+    }
     int want = g_targetFps.load();
     if (g_frameGenMode == 1 && g_inGameNow) want = 120;   // completar cuadros: el visor a lo máximo que pueda
     if (g_saver.load() && !g_inGameNow) want = 72;        // (trabajando: 72 Hz alcanza y gasta bastante menos batería)
@@ -4912,7 +4953,7 @@ static void updateDesk(App &app) {
     app.deskNew = true;
 }
 
-struct Ray { float o[3], d[3], len; bool hit; bool hidden = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
+struct Ray { float o[3], d[3], len; bool hit; bool hidden = false, quiet = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
 
 /// Rayos de los dos controles hasta el panel que tocan (o 2,5 m si no tocan nada).
 static int computeRays(App &app, XrTime t, const PanelPose &pl, const PanelPose &pd, Ray rays[2]) {
@@ -6388,7 +6429,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             continue;
         }
         if (g_laserNoTouch && !r.hit) continue;                    // sin tocar pantallas: solo se ve sobre el menú
-        if (r.hidden) continue;                                     // sobre una pantalla que el láser no toca
+        if (r.hidden || r.quiet) continue;                          // sobre una pantalla que el láser no toca, o escribiendo
         float toEye[3] = {eye[0] - r.o[0], eye[1] - r.o[1], eye[2] - r.o[2]};
         // Ancho perpendicular al rayo y a la mirada (siempre se ve de frente)
         float sd[3] = {r.d[1] * toEye[2] - r.d[2] * toEye[1], r.d[2] * toEye[0] - r.d[0] * toEye[2], r.d[0] * toEye[1] - r.d[1] * toEye[0]};
@@ -6437,33 +6478,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             if (px >= 0.f && px < 1.f) disc(0.011f * (1.3f + 2.2f * px), 0.45f * (1.f - px) * (1.f - px));
             disc(0.011f * (1.f + 0.45f * grow), 1.f);
         }
-    }
-    // VRmin OS: el brillo del visor (Ajustes y centro de control): un velo negro encima de todo
-    if (g_dim.load() > 0.005f) {
-        static GLuint dp = 0; static GLint uD = -1;
-        if (!dp) {
-            const char *vsrc = R"(#version 300 es
-void main() {
-    vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
-    gl_Position = vec4(q, 0.0, 1.0);
-})";
-            const char *fsrc = R"(#version 300 es
-precision mediump float;
-uniform float d;
-out vec4 o;
-void main() { o = vec4(0.0, 0.0, 0.0, d); })";
-            dp = glCreateProgram();
-            glAttachShader(dp, compileShader(GL_VERTEX_SHADER, vsrc));
-            glAttachShader(dp, compileShader(GL_FRAGMENT_SHADER, fsrc));
-            glLinkProgram(dp);
-            uD = glGetUniformLocation(dp, "d");
-        }
-        glUseProgram(dp);
-        glUniform1f(uD, g_dim.load());
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glBindVertexArray(app.vao);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     // Viñeta al moverte: bordes oscuros (centrados en el centro óptico de cada ojo)
     if (g_vigAmt > 0.01f) {
@@ -8282,8 +8296,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         bool byHand = !ctl && !g_ctlInUse && g_rh.h[h].aimValid;
         const bool mouseHere = g_mouseOn && h == app.activeHand;   // (el mouse usa el lugar de la mano del láser, aunque el control esté apagado)
         if (!ctl && !byHand && !mouseHere) continue;
-        // escribiendo o con el mouse de la Mac: las manos no apuntan (así no confunden ni hacen clic sin querer)
-        if (byHand && !mouseHere && (g_mouseOn || g_rh.kbShown)) {
+        // con el mouse de la Mac: las manos no apuntan (así no confunden ni hacen clic sin querer)
+        if (byHand && !mouseHere && g_mouseOn) {
             App::HandPtr &hq = app.hp[h];
             if (hq.down >= 0) { javaPointer(hq.down, 3, 0, 0, 0); hq.down = -1; }
             hq.grab = -1; hq.trig = false;
@@ -8305,6 +8319,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         float trigV = byHand ? g_rh.h[h].pinch : getFloat(app, app.aTrigger, h);
         if (r.mouse) trigV = (g_mouseBtn & 1) ? 1.f : 0.f;   // (el botón izquierdo del mouse)
         r.trig = trigV;
+        r.quiet = byHand && nowMs() < g_typingUntil.load() - 1500 && trigV < 0.3f;   // escribiendo: el láser de la mano no se ve (pero sigue andando)
         r.squeeze = getFloat(app, app.aSqueeze, h);
         r.trigTouch = getBool(app, app.aTrigTouch, h);
         r.thumbTouch = getBool(app, app.aStickTouch, h) || getBool(app, app.aATouch, h) || getBool(app, app.aBTouch, h);
@@ -8894,6 +8909,14 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     { int64_t at = g_recenterAt.load(); if (at && time >= (XrTime)at) { g_recenterAt = 0; g_recenterIn = 3; } }
     if (g_recenterIn > 0 && --g_recenterIn == 0) g_recenter = true;
     if (g_recenter.exchange(false)) {
+        // también hasta donde estás: si te habías corrido del lugar donde empezaste (o el botón de Meta movió el
+        // espacio), la sala y las ventanas vienen con vos; si no, quedaban donde estabas antes
+        {
+            const float d[2] = {head.pose.position.x - app.anc[0], head.pose.position.z - app.anc[2]};
+            app.anc[0] += d[0]; app.anc[2] += d[1];
+            std::lock_guard<std::mutex> lk(g_uiLock);
+            for (UiPanel *p : g_ui) { p->pose.position.x += d[0]; p->pose.position.z += d[1]; }
+        }
         float m[9]; quatToMat(head.pose.orientation, m);
         float hx = -m[6], hz = -m[8];
         if (hx * hx + hz * hz > 1e-4f) turnA = atan2f(app.fwd[0] * hz - app.fwd[2] * hx, app.fwd[0] * hx + app.fwd[2] * hz);
@@ -11018,7 +11041,10 @@ static void renderFrame(App &app) {
     portalUpdate();
     // Durante un juego, la cámara y las manos solo si se activaron las manos en el juego (experimental)
     const bool handsHere = showUi || (g_inGameNow && g_gameHands);
-    camSetActive(!g_inGameNow || g_gameHands);
+    // (sin manos ni controles a la vista ni manos reales, las cámaras se pausan: gastan mucha batería)
+    static double handsSeen = 0;
+    if (g_rh.h[0].active || g_rh.h[1].active || g_ctlInUse) handsSeen = nowMs();
+    camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000);
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.
@@ -11040,7 +11066,7 @@ static void renderFrame(App &app) {
     XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView ov[2];
     const bool overlayGame = g_inGameNow && valid && (g_gameMenu || (g_gameHands && g_camMode));
-    if (((showUi && nq + ncyl > 0 && valid) || overlayGame || (valid && g_dim.load() > 0.005f)) && app.overlay[0].handle && app.overlay[1].handle) {
+    if (((showUi && nq + ncyl > 0 && valid) || overlayGame) && app.overlay[0].handle && app.overlay[1].handle) {
         Ray rays[2];
         std::vector<Bar> bars;
         // en un juego, el láser solo con el menú del juego abierto (si no, los botones son del juego)

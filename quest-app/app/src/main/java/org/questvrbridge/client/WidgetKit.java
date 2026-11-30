@@ -62,9 +62,7 @@ final class WidgetKit {
 
     /** El fondo de un widget: el tinte translúcido con su borde fino. */
     static GradientDrawable panel(Context c) {
-        GradientDrawable g = new Glass(dp(c, 1.2f));
-        int a = Math.round(Math.max(0.3f, Math.min(1f, opacity)) * 255);
-        g.setColor(light ? Color.argb(a, 246, 246, 248) : Color.argb(a, 18, 18, 20));
+        GradientDrawable g = Theme.glass(new Glass(dp(c, 1.2f)), -1);   // (el modo y la transparencia lo tiñen en vivo)
         g.setCornerRadius(dp(c, 18));
         g.setStroke(dp(c, 1), border());
         return g;

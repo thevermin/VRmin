@@ -130,9 +130,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLoading(boolean on);
     static native void nativeDeskRect(boolean visible, float x0, float y0, float x1, float y1);
     static native void nativeSetNativeDesk(boolean on);   // la pantalla de la Mac de VRmin OS la decodifica el código nativo
-    static native void nativeTyping();
-    static native void nativeSetSaver(boolean on);
-    static native void nativeSetBrightness(float b);   // VRmin OS: el brillo del visor (1 = normal)   // VRmin OS: ahorro de batería (fuera de los juegos, 72 Hz)   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
+    static native void nativeTyping();   // VRmin OS: escribiendo en el teclado de la Mac (se ve tu teclado real)
+    static native void nativeSetSaver(boolean on);   // VRmin OS: ahorro de batería (fuera de los juegos, 72 Hz)
     static native void nativeSetPanel3D(int id, int mode, float strength);
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
@@ -191,7 +190,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));
-        nativeSetBrightness(0.15f + 0.85f * prefs().getInt("questBright", 100) / 100f);
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
@@ -542,6 +540,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         p.root = v;
         p.pres.setContentView(v);
         p.pres.show();
+        Theme.apply(v);
+        // (lo que se agrega después, como una lista nueva, también toma el modo claro)
+        v.getViewTreeObserver().addOnGlobalLayoutListener(() -> { if (WidgetKit.light) Theme.apply(v); });
+    }
+
+    /// Cambió el modo claro u oscuro o la transparencia: todas las ventanas abiertas, en vivo
+    private void restyleAll() {
+        Theme.retint();
+        for (Panel p : panels.values()) if (p.root != null) Theme.apply(p.root);
     }
 
     private void release(Panel p) {
@@ -1172,8 +1179,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
                 new HomeUi.Toggle("portal", I18n.t("Portal"), portalNow, () -> { settingsHost.setPortal(!portalNow); showControl(p); }),
         };
-        d.brightness = prefs().getInt("questBright", 100);
-        d.setBrightness = v -> { prefs().edit().putInt("questBright", v).apply(); nativeSetBrightness(0.15f + 0.85f * v / 100f); };
         d.rows = new HomeUi.Row[0];
         org.json.JSONObject gst = Link.I.state();
         if (gst != null && gst.optBoolean("game")) {   // el juego abierto
@@ -1443,10 +1448,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setLight(boolean on) {
             WidgetKit.light = on;
             prefs().edit().putBoolean("lightTheme", on).apply();
+            restyleAll();
             refresh();
-            for (int id : new int[]{GAMES_ID, MAC_ID}) if (panels.containsKey(id)) renderApp(id);
         }
-        @Override public void setBrightness(int v) { prefs().edit().putInt("questBright", v).apply(); nativeSetBrightness(0.15f + 0.85f * v / 100f); }
         @Override public void setSaver(boolean on) { prefs().edit().putBoolean("saver", on).apply(); nativeSetSaver(on); }
         @Override public void setAccent(int i) {
             WidgetKit.setAccent(i);
@@ -1645,7 +1649,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }
         @Override public void setDeskAudio(String where) {
             prefs().edit().putString("deskAudio", where).apply();
-            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + prefs().getInt("deskFps", 90)
+            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + Math.min(60, prefs().getInt("deskFps", 60))
                     + ",\"mbps\":" + prefs().getInt("deskMbps", 20) + ",\"audio\":\"" + where + "\"}");
             refreshMacUi();
             OsLog.i("Sonido de la Mac: " + where);
@@ -1653,7 +1657,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void openMac() { closePanel(GAMES_ID); openControl(true); }
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
-        @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); renderApp(SETTINGS_ID); }
+        @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); restyleAll(); }
         @Override public void setUltrawide(double aspect) {
             prefs().edit().putFloat("ultrawide", (float) aspect).apply();   // (se vuelve a pedir cada vez que abrís la pantalla de la Mac)
             Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = "";

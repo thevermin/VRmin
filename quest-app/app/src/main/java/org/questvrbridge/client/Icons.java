@@ -46,6 +46,9 @@ final class Icons {
             fill.setColor(color);
         }
 
+        int color() { return fill.getColor(); }
+        void color(int c) { stroke.setColor(c); fill.setColor(c); invalidateSelf(); }   // (el modo claro u oscuro lo cambia en vivo)
+
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }
         @Override public void setAlpha(int a) { stroke.setAlpha(a); fill.setAlpha(a); }

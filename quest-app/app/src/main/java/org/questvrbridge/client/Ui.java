@@ -48,8 +48,7 @@ final class Ui {
     /** Vidrio: un poco más claro arriba (como si le diera la luz) y un borde fino que brilla apenas. */
     static GradientDrawable glass(Context c, float radiusDp, int alpha) {
         // VRmin OS: el tinte «Humo» (casi negro al 66%, se ve el cuarto a través) con un borde fino
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.argb(Math.min(alpha, Math.round(WidgetKit.opacity * 255)), 18, 18, 20));
+        GradientDrawable g = Theme.glass(new GradientDrawable(), alpha);   // (el modo y la transparencia lo tiñen en vivo)
         g.setCornerRadius(rad(c, radiusDp));
         g.setStroke(dp(c, 1), Color.argb(56, 255, 255, 255));
         return g;
