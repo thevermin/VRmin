@@ -930,6 +930,10 @@ final class I18nEn {
         m.put("Equilibrada", "Balanced");
         m.put("Máxima", "Maximum");
         m.put("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida.", "Saver: less Wi-Fi and heat. Maximum: sharpest.");
+        m.put("Otra pantalla de la Mac, en su propia ventana.", "Another Mac display, in its own window.");
+        m.put("Agregar pantalla", "Add display");
+        m.put("Mirar y pellizcar", "Look and pinch");
+        m.put("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). El Quest 3 no sigue los ojos: va un punto al centro de lo que mirás.", "No laser: aim with your eyes and pinch to tap (like visionOS). Quest 3 doesn't track eyes: a dot follows the center of your view.");
         m.put("Tu Mac muestra hasta %d cuadros por segundo: Máxima va a %d, Ahorro y Equilibrada a %d.", "Your Mac shows up to %d frames per second: Maximum runs at %d, Saver and Balanced at %d.");
         m.put("Máxima va tan rápido como la pantalla de tu Mac (60 en un Air, 120 en un Pro). Ahorro y Equilibrada, a 60.", "Maximum runs as fast as your Mac's display (60 on an Air, 120 on a Pro). Saver and Balanced, at 60.");
         m.put("Con el ahorro de batería el visor queda en 72 Hz: para verlo a más, apagalo en General.", "With Battery Saver the headset stays at 72 Hz: to see more, turn it off in General.");

@@ -75,6 +75,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeWindowsAway(boolean on);
     static native void nativeSetSpatial(int id, java.nio.ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float x0, float y0, float x1, float y1);
     static native void nativeSetLayoutFile(String path);
+    static native void nativeRestorePanel(int id);
+    static native void nativeSetGaze(boolean on);   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
     static native void nativeSetLight(float g);
@@ -190,6 +192,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));
+        nativeSetGaze(prefs().getBoolean("gazePinch", false));
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
@@ -210,7 +213,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
-        ui.postDelayed(() -> { if (!panels.containsKey(HOME_ID)) toggleHome(); }, 800);   // (se entra al inicio, como en visionOS)
+        // (como en visionOS: vuelven las ventanas que tenías abiertas, donde las dejaste; si no había ninguna, se entra al inicio)
+        ui.postDelayed(() -> { if (!restoreWins() && !panels.containsKey(HOME_ID)) toggleHome(); }, 800);
         askCamera();
         nativeSetGameHands(prefs().getBoolean("gameHands", false));
         nativeSetHandGestures(prefs().getBoolean("handGestures", true));
@@ -563,7 +567,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /** Paquete de la Mac para la interfaz (estado, escritorio o ventana). Llega en el hilo de red. */
     void onUiPacket(byte[] data) { Link.I.handlePacket(data, data.length); }
 
-    void onNativeConnection(boolean connected, String name) { Link.I.bridgeConnection(connected, name); runOnUiThread(this::refreshApps); }
+    void onNativeConnection(boolean connected, String name) { Link.I.bridgeConnection(connected, name); runOnUiThread(() -> { refreshApps(); restoreTvNow(); }); }
 
     /** Primer mensaje para esa Mac (clave o código), o "" si hay que esperar el código. Llega en el hilo de red. */
     String authFor(String mac) { String a = Link.I.authJson(mac); return a == null ? "" : a; }
@@ -1067,6 +1071,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     void onCloseDot(int id) {
         runOnUiThread(() -> {
             if (id == -1) { onTapOutside(); return; }
+            if (id == TV_ID || (id >= GAMES_ID && id <= PHOTOS_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
             if (id == TV_ID) closeTv();
             else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
             else if (id >= Widgets.BASE_ID && id < Widgets.BASE_ID + 0x100) closePanel(id);
@@ -1417,8 +1422,39 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeDeskRect(vis, x0, y0, x1, y1);
     }
 
+    // ---------------------------------------------------------------- las ventanas que tenías abiertas
+    /// Como en visionOS: al volver a entrar, las apps y la pantalla de la Mac que dejaste abiertas vuelven a su lugar
+    private java.util.Set<String> openWins() { return new java.util.HashSet<>(prefs().getStringSet("openWins", new java.util.HashSet<>())); }
+    private void rememberWin(int id, boolean open) {
+        java.util.Set<String> s = openWins();
+        String k = Integer.toHexString(id);
+        if (open ? s.add(k) : s.remove(k)) prefs().edit().putStringSet("openWins", s).apply();
+    }
+    private boolean restoreTv;   // (la pantalla de la Mac vuelve cuando la Mac se conecta)
+    private boolean restoreWins() {
+        boolean any = false;
+        for (String k : openWins()) {
+            int id;
+            try { id = (int) Long.parseLong(k, 16); } catch (NumberFormatException e) { continue; }
+            if (id == TV_ID) { restoreTv = true; any = true; continue; }
+            if (id < GAMES_ID || id > PHOTOS_ID || id == PLAYER_ID || panels.containsKey(id)) continue;
+            openApp(id);
+            nativeRestorePanel(id);
+            any = true;
+        }
+        OsLog.i("Ventanas que estaban abiertas: " + openWins());
+        if (restoreTv) restoreTvNow();
+        return any;
+    }
+    private void restoreTvNow() {
+        if (!restoreTv || !Link.I.isConnected() || panels.containsKey(TV_ID)) return;
+        restoreTv = false;
+        showMacScreen();
+    }
+
     /// La pantalla de la Mac (se abre como ventana; si ya estaba, se trae delante)
     private void showMacScreen() {
+        rememberWin(TV_ID, true);
         if (panels.containsKey(TV_ID)) { nativeResetPanel(TV_ID); return; }
         ensureTv();
     }
@@ -1526,6 +1562,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             nativeSetFreeform(id, p.cropW, p.cropH);
         }
         if (p == null) return;
+        if (id != PLAYER_ID) rememberWin(id, true);
         nativeSetClosable(id, true);
         nativeSetCorner(id, 36 * DENSITY);   // (el redondeo de su vidrio: las esquinas para el tamaño lo siguen)
         appKey = "";
@@ -1587,6 +1624,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// La Mac mandó su estado: se actualizan las pantallas abiertas (solo si cambió lo que muestran)
     private void refreshApps() {
+        restoreTvNow();
         org.json.JSONObject st = Link.I.state();
         if (awayAt > 0) {   // ¿terminó el juego (o no llegó a abrirse)? las ventanas vuelven
             boolean g = st != null && st.optBoolean("game");
@@ -1658,6 +1696,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setRealHands(boolean on) { prefs().edit().putBoolean("realHands", on).apply(); nativeSetRealHands(on); renderApp(SETTINGS_ID); }
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); restyleAll(); }
+        @Override public void addDisplay() {
+            MenuUi m = mainMenu();
+            if (m != null) { OsLog.i(m.addMonitorFromBar()); return; }
+            showMacScreen();   // (lo de las pantallas va con la de la Mac: se abre primero)
+            ui.postDelayed(() -> { MenuUi mm = mainMenu(); if (mm != null) OsLog.i(mm.addMonitorFromBar()); }, 800);
+        }
         @Override public void setUltrawide(double aspect) {
             prefs().edit().putFloat("ultrawide", (float) aspect).apply();   // (se vuelve a pedir cada vez que abrís la pantalla de la Mac)
             Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", aspect) + "}"); appKey = "";

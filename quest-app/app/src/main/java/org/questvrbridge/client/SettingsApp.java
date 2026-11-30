@@ -73,6 +73,7 @@ final class SettingsApp {
             new Entry(4, "Gestos", "gestos pellizco sin controles jugar con las manos", "gestures"),
             new Entry(5, "Tu altura", "altura sentado de pie parado piso", "height"),
             new Entry(5, "Girar y desplazarte", "girar giro rotar caminar teletransporte mareo viñeta", "move"),
+            new Entry(4, "Mirar y pellizcar", "mirar pellizcar vista ojos mirada apuntar sin laser gaze eye", null),
             new Entry(6, "Modo claro u oscuro", "modo claro oscuro tema blanco negro dark light", null),
             new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero", null),
             new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
@@ -320,6 +321,8 @@ final class SettingsApp {
     private void hands(LinearLayout b) {
         toggle(b, I18n.t("Ver tus manos reales"), I18n.t("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas."), h.prefs().getBoolean("realHands", true),
                 on -> h.setRealHands(on));
+        toggle(b, I18n.t("Mirar y pellizcar"), I18n.t("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). El Quest 3 no sigue los ojos: va un punto al centro de lo que mirás."),
+                h.prefs().getBoolean("gazePinch", false), on -> { h.prefs().edit().putBoolean("gazePinch", on).apply(); VrActivity.nativeSetGaze(on); });
         advanced(b, new String[]{"Manos: color y borde", "Gestos"}, new String[]{"hands", "gestures"});
     }
 

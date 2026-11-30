@@ -46,6 +46,8 @@ final class OsScreens {
         void setEnvironment(int env);
         void setOpacity(float a);
         void setUltrawide(double aspect);
+        /** Una pantalla más de la Mac en el visor (otro monitor conectado, o uno virtual) */
+        void addDisplay();
         /** Por dónde sale el sonido de la Mac: "quest" (el visor) o "mac" */
         void setDeskAudio(String where);
     }
@@ -162,6 +164,10 @@ final class OsScreens {
                     k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
             sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
             body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout xr = row(c);   // otra pantalla más, al lado (un monitor que tengas conectado, o uno virtual)
+            xr.addView(note(c, I18n.t("Otra pantalla de la Mac, en su propia ventana.")), new LinearLayout.LayoutParams(0, -2, 1f));
+            xr.addView(button(c, I18n.t("Agregar pantalla"), false, v -> a.addDisplay()));
+            body.addView(xr, new LinearLayout.LayoutParams(-1, -2));
             // el sonido de la Mac: en el visor o en la Mac (como en la pantalla virtual de visionOS)
             body.addView(section(c, I18n.t("Sonido")));
             boolean inQuest = "quest".equals(c.getSharedPreferences("qvb", Context.MODE_PRIVATE).getString("deskAudio", "mac"));

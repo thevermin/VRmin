@@ -1308,6 +1308,7 @@ struct UiPanel {
     uint32_t imgVer = 0;             // ajustes de imagen con los que se armó la última copia
     bool follow = false, folInit = false;   // fijada a la vista: te sigue suavemente cuando girás
     double openAt = 0, closeAt = 0;         // animaciones: cuándo apareció (y cuándo se empezó a cerrar)
+    bool restore = false;                   // VRmin OS: vuelve a abrirse al entrar: donde la habías dejado
     float barK = 0, grabK = 0;              // barrita: 0 quieta · 0,5 apuntada · 1 agarrada; ventana «levantada» al moverla
     bool closable = false;                  // VRmin OS: un puntito al lado de la barrita la cierra (como en visionOS)
     bool fromLayout = false;                // VRmin OS: volvió a donde lo habías dejado (no se corre)
@@ -1541,7 +1542,8 @@ static std::map<int, XrPosef> g_layout;
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
-    if (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x9F) return false;   // (el inicio, el centro de control, las ventanitas y las apps aparecen adonde mirás)
+    if (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x8F) return false;   // (el inicio, el centro de control y las ventanitas aparecen adonde mirás)
+    if (p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F) return true;    // (las apps: para volver a abrirlas donde estaban)
     return (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) || (p->id == WRIST_MENU_ID && g_menuAtDock);
 }
 static void saveLayout(const UiPanel *p) {
@@ -1580,6 +1582,12 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLayoutFile(JNIEnv *env, jclass
     while (fscanf(f, "%d %f %f %f %f %f %f %f", &id, &q.position.x, &q.position.y, &q.position.z,
                   &q.orientation.x, &q.orientation.y, &q.orientation.z, &q.orientation.w) == 8) g_layout[id] = q;
     fclose(f);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeRestorePanel(JNIEnv *, jclass, jint id) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id && !p->placed) p->restore = true;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1652,6 +1660,9 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanelInGame(JNIEnv *, jclass, 
 // Como en visionOS: el mouse sale por un borde de la pantalla de la Mac y sigue en las ventanas del visor. El puntero es
 // un rayo desde tu cabeza que el mouse gira (y un puntito donde toca); el botón izquierdo hace clic como el gatillo.
 static std::atomic<bool> g_mouseOn{false};
+static std::atomic<bool> g_gaze{false};   // VRmin OS: mirar y pellizcar (Ajustes › Manos y controles)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetGaze(JNIEnv *, jclass, jboolean on) { g_gaze = on; }
 static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
@@ -3911,7 +3922,7 @@ struct CamFrame {
 static CamFrame g_cf[2];
 static bool g_camOpenTried = false;
 static GLuint g_camProg = 0, g_camVao = 0;
-static GLint cInflate = -1, cHalo = -1;
+static GLint cInflate = -1, cHalo = -1, cShift = -1;
 static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1, cKI = -1, cKI2 = -1, cDR = -1, cDR2 = -1, cDP = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
@@ -3931,6 +3942,7 @@ uniform mat4 Mdl;
 uniform mat4 Cam;
 uniform mat4 Cam2;
 uniform float inflate;     // el borde difuminado de afuera: la misma mano, apenas más grande (0 = la mano)
+uniform vec3 shift;        // la mano corrida (al costado el seguimiento queda corrido hacia adentro: se compensa)
 out float alphaV;
 out vec3 cc;
 out vec3 cc2;
@@ -3939,6 +3951,7 @@ out vec3 wp;
 invariant gl_Position;
 void main() {
     vec4 w = Mdl * vec4(pos + nrm * inflate, 1.0);
+    w.xyz += shift;
     wp = w.xyz;
     alphaV = va;
     wn = mat3(Mdl) * nrm;
@@ -4030,7 +4043,7 @@ void main() {
     vec3 v = normalize(eye - wp);
     float e0 = 0.02, e1 = 0.10 + 0.14 * soft;   // (igual en todas las salas)
     float a = flatSurf > 0.5 ? alphaV * inImg
-            : halo > 0.5 ? 0.9 * smoothstep(0.05, 0.85, abs(dot(n, v))) * inImg   // (en el contorno de tu mano casi entero, afuera nada)
+            : halo > 0.5 ? 0.7 * smoothstep(0.1, 0.85, abs(dot(n, v))) * inImg   // (en el contorno de tu mano casi entero, afuera nada)
                          : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
     if (kbOn > 0.0) {
@@ -4071,7 +4084,7 @@ void main() {
     cFlat = glGetUniformLocation(g_camProg, "flatSurf");
     cCam2 = glGetUniformLocation(g_camProg, "Cam2"); cTex2 = glGetUniformLocation(g_camProg, "cam2");
     cUse2 = glGetUniformLocation(g_camProg, "use2"); cLim2 = glGetUniformLocation(g_camProg, "lim2");
-    cInflate = glGetUniformLocation(g_camProg, "inflate"); cHalo = glGetUniformLocation(g_camProg, "halo");
+    cInflate = glGetUniformLocation(g_camProg, "inflate"); cHalo = glGetUniformLocation(g_camProg, "halo"); cShift = glGetUniformLocation(g_camProg, "shift");
     cKI = glGetUniformLocation(g_camProg, "kI"); cKI2 = glGetUniformLocation(g_camProg, "kI2");
     cDR = glGetUniformLocation(g_camProg, "dR"); cDR2 = glGetUniformLocation(g_camProg, "dR2"); cDP = glGetUniformLocation(g_camProg, "dP");
     cFadeP = glGetUniformLocation(g_camProg, "fadeP"); cFadeD = glGetUniformLocation(g_camProg, "fadeD");
@@ -4235,7 +4248,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cSat, g_handSat.load());
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
-    glUniform1f(cInflate, 0.f); glUniform1f(cHalo, 0.f);
+    glUniform1f(cInflate, 0.f); glUniform1f(cHalo, 0.f); glUniform3f(cShift, 0, 0, 0);
     {   // tu teclado real (si se ve): ahí la mano dibujada se aparta
         const float yw = g_rh.kbYaw, f = g_rh.kbShown ? g_rh.kbFade * g_rh.kbFade * (3.f - 2.f * g_rh.kbFade) : 0.f;
         glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), f);
@@ -4314,14 +4327,31 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
         for (int s = 0; s < 2; s++) {
             const RealHands::Hand &H = g_rh.h[s];
             glUniform4f(cFadeP, 0, 0, 0, 1000.f); glUniform3f(cFadeD, 0, 0, 1);
+            // al costado, el seguimiento queda corrido hacia adentro: al frente nada, a 90° a la derecha 2 cm más a la
+            // derecha (a la izquierda, al revés); en el medio, de a poco (seno del ángulo desde donde mirás)
+            {
+                float sh[3] = {0, 0, 0};
+                const float *hc = H.palmOk ? &H.palmPose.position.x : nullptr;
+                float fx = app.headFwd[0], fz = app.headFwd[2], fl = sqrtf(fx * fx + fz * fz);
+                if (hc && fl > 1e-3f) {
+                    fx /= fl; fz /= fl;
+                    const float rx = -fz, rz = fx;   // (tu derecha)
+                    const float dx = hc[0] - app.headPos[0], dz = hc[2] - app.headPos[2];
+                    const float th = atan2f(dx * rx + dz * rz, dx * fx + dz * fz);
+                    const float k = 0.02f * sinf(th);
+                    sh[0] = rx * k; sh[2] = rz * k;
+                }
+                glUniform3f(cShift, sh[0], sh[1], sh[2]);
+            }
             if (H.camDraw && H.vbo) {
                 drawMesh(H.vbo, H.ibo, (GLsizei)H.idx.size(), I);
-                // el borde difuminado: como el del teclado pero más leve (6 mm alrededor de tu mano, que se van apagando)
-                glUniform1f(cInflate, 0.006f); glUniform1f(cHalo, 1.f);
+                // el borde difuminado: como el del teclado pero más leve (4 mm alrededor de tu mano, que se van apagando)
+                glUniform1f(cInflate, 0.004f); glUniform1f(cHalo, 1.f);
                 drawMesh(H.vbo, H.ibo, (GLsizei)H.idx.size(), I);
                 glUniform1f(cInflate, 0.f); glUniform1f(cHalo, 0.f);
             }
             if (H.ctlCamDraw) {
+                glUniform3f(cShift, 0, 0, 0);   // (los controles van donde están)
                 float M[16];
                 if (!H.ctlCamBlob && H.cvbo) { const float one[3] = {1, 1, 1}; poseMatrix(H.ctlPose, one, M); drawMesh(H.cvbo, H.cibo, (GLsizei)H.cmIdx.size(), M); }
                 else if (H.ctlCamBlob && g_rh.bvbo) { const float sc[3] = {0.125f, 0.14f, 0.2f}; poseMatrix(H.ctlPose, sc, M); drawMesh(g_rh.bvbo, g_rh.bibo, (GLsizei)g_rh.blobIdx.size(), M); }
@@ -4330,6 +4360,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
                 glUniform4f(cFadeP, H.armP[0], H.armP[1], H.armP[2], 0.06f); glUniform3f(cFadeD, H.armD[0], H.armD[1], H.armD[2]);
                 drawMesh(H.avbo, H.aibo, (GLsizei)((8 - 1) * 18 * 6), I);
             }
+            glUniform3f(cShift, 0, 0, 0);
         }
         // Portal: el pedazo del cuarto real que marcaste (posición, normal y transparencia por vértice)
         if (g_portal.vbo && g_portal.n > 0) {
@@ -4976,7 +5007,7 @@ static void updateDesk(App &app) {
     app.deskNew = true;
 }
 
-struct Ray { float o[3], d[3], len; bool hit; bool hidden = false, quiet = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
+struct Ray { float o[3], d[3], len; bool hit; bool hidden = false, quiet = false, gaze = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
 
 /// Rayos de los dos controles hasta el panel que tocan (o 2,5 m si no tocan nada).
 static int computeRays(App &app, XrTime t, const PanelPose &pl, const PanelPose &pd, Ray rays[2]) {
@@ -6428,7 +6459,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
-        if (r.mouse) {   // VRmin OS: el mouse de la Mac: un puntito blanco donde apunta (sin rayo, como el puntero de visionOS)
+        if (r.mouse || r.gaze) {   // VRmin OS: el mouse de la Mac (o mirar y pellizcar): un puntito blanco donde apunta (sin rayo, como el puntero de visionOS)
             const float rr2[3] = {V[0], V[4], V[8]}, uu2[3] = {V[1], V[5], V[9]};
             float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
             float k = 0.0045f * std::max(0.6f, r.len);
@@ -7500,7 +7531,8 @@ static void placePanel(App &app, UiPanel *p) {
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
         const bool osApp = p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F;
         p->fromLayout = false;
-        if (!osApp && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; p->fromLayout = true; return; }
+        // (salvo al volver a abrir la app del visor: ahí las que estaban abiertas vuelven donde las dejaste)
+        if ((!osApp || p->restore) && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; p->fromLayout = true; return; }
     }
     if (p->id == 0x2FFFFFB0) {
         // Cartel de cómo dibujar el portal: delante tuyo, un poco arriba de la vista
@@ -7813,6 +7845,7 @@ static void updateUiPanels(App &app) {
             placePanel(app, p);
             if (p->placed && !p->fromLayout && windowLike(p) && !(p->id == WIDGET_BASE_ID)) avoidOverlap(app, p);
             if (p->placed) bringToFront(app, p);
+            if (p->placed && p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F) saveLayout(p);   // (las apps: para la próxima vez)
         }
         if (p->sc == XR_NULL_HANDLE) {
             Swapchain tmp;
@@ -8327,6 +8360,18 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             continue;
         }
         if (byHand) a.pose = g_rh.h[h].aim;
+        // VRmin OS: mirar y pellizcar (como en visionOS; el Quest 3 no sigue los ojos: va al centro de lo que mira el visor).
+        // Al pellizcar, el punto queda donde mirabas y lo mueve tu mano (para arrastrar o deslizar sin mover la cabeza)
+        const bool gazeHere = byHand && !mouseHere && g_gaze.load();
+        if (gazeHere) {
+            static bool held[2] = {false, false};
+            static XrQuaternionf head0[2], aim0[2];
+            const float pn = g_rh.h[h].pinch;
+            if (!held[h] && pn > 0.5f) { held[h] = true; head0[h] = head.pose.orientation; aim0[h] = g_rh.h[h].aim.orientation; }
+            else if (held[h] && pn < 0.3f) held[h] = false;
+            a.pose.position = head.pose.position;
+            a.pose.orientation = held[h] ? qmulq(qmulq(g_rh.h[h].aim.orientation, qconj(aim0[h])), head0[h]) : head.pose.orientation;
+        }
         // con el control: si apretás su gatillo mientras usás el mouse, el mouse vuelve a la Mac (manda el control)
         if (mouseHere && ctl && getFloat(app, app.aTrigger, h) > 0.7f) { mouseBack(g_mouseU, g_mouseV); continue; }
         if (mouseHere) { a.pose = head.pose; byHand = false; }
@@ -8335,6 +8380,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         const float fw[3] = {0, 0, -1};
         rotate(a.pose.orientation, fw, r.d);
         r.mouse = mouseHere;
+        r.gaze = gazeHere;
         if (mouseHere) { r.d[0] = sinf(mYaw) * cosf(mPitch); r.d[1] = sinf(mPitch); r.d[2] = -cosf(mYaw) * cosf(mPitch); }
         r.len = mouseHere ? mDist : 2.5f; r.hit = false;
         r.hand = h; r.pose = a.pose;
@@ -9110,11 +9156,53 @@ static void *g_mskPix = nullptr;
 static int g_mskW = 0, g_mskH = 0;
 static bool g_hasMask = false;   // (este lugar sabe dónde hay plantas y agua)
 static bool g_hasGround = false;   // (este lugar tiene su piso en 3D: detalle y pasto)
+static std::vector<float> g_depF;   // (la distancia, suavizada en los bordes: lista para subir)
+
+/// VRmin OS: la distancia de la foto, suavizada donde salta (el borde de un árbol contra el cielo). Con el salto de golpe,
+/// al moverte la imagen se «doblaba» ahí (el borde se veía dos veces); suavizada, se estira apenas y no se nota. Se
+/// suaviza la cercanía (1 / distancia), en unos 4° alrededor, así lo lejano no cambia y el piso queda igual.
+static void smoothDepth(const uint16_t *src, int w, int h, std::vector<float> &out) {
+    const float L0 = -1.2039728f, L1 = 8.5171932f;
+    std::vector<float> a((size_t)w * h), b((size_t)w * h);
+    for (size_t k = 0; k < a.size(); k++) a[k] = expf(-(L0 + (L1 - L0) * (src[k] / 65535.f)));   // (cercanía)
+    const int R = std::max(2, w / 180);   // (2° de cada lado)
+    for (int it = 0; it < 2; it++) {
+        // a lo ancho (da la vuelta: es una foto 360); arriba y abajo los píxeles son más angostos: radio más grande
+        for (int y = 0; y < h; y++) {
+            const float lat = ((y + 0.5f) / h - 0.5f) * 3.1415927f;
+            const int r = std::min(w / 4, (int)(R / std::max(0.08f, cosf(lat))));
+            const float *row = &a[(size_t)y * w];
+            float *o = &b[(size_t)y * w];
+            double sum = 0;
+            for (int i = -r; i <= r; i++) sum += row[((i % w) + w) % w];
+            for (int x = 0; x < w; x++) {
+                o[x] = (float)(sum / (2 * r + 1));
+                sum += row[(x + r + 1) % w] - row[((x - r) % w + w) % w];
+            }
+        }
+        // a lo alto (sin dar la vuelta)
+        for (int x = 0; x < w; x++) {
+            double sum = 0;
+            for (int i = -R; i <= R; i++) sum += b[(size_t)std::min(h - 1, std::max(0, i)) * w + x];
+            for (int y = 0; y < h; y++) {
+                a[(size_t)y * w + x] = (float)(sum / (2 * R + 1));
+                sum += b[(size_t)std::min(h - 1, y + R + 1) * w + x] - b[(size_t)std::max(0, y - R) * w + x];
+            }
+        }
+    }
+    out.resize(a.size());
+    for (size_t k = 0; k < a.size(); k++) out[k] = std::min(1.f, std::max(0.f, (-logf(std::max(a[k], 1e-6f)) - L0) / (L1 - L0)));
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, jint e, jobject sky, jobject dep, jint w, jint h,
                                                          jobject gr, jint gw, jint gh, jobject det, jint dw, jint dh,
                                                          jobject msk, jint mw, jint mh) {
+    std::vector<float> sm;   // (la distancia suavizada: acá, antes de tomar el candado y no en el cuadro, porque tarda un poco)
+    {
+        void *d0 = dep ? env->GetDirectBufferAddress(dep) : nullptr;
+        if (d0 && w > 0 && h > 0) smoothDepth((const uint16_t *)d0, w, h, sm);
+    }
     std::lock_guard<std::mutex> lk(g_fxLock);
     if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
     if (g_depBuf) { env->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
@@ -9131,6 +9219,7 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, ji
     g_mskPix = pm; g_mskW = mw; g_mskH = mh;
     void *px = sky ? env->GetDirectBufferAddress(sky) : nullptr, *pd = dep ? env->GetDirectBufferAddress(dep) : nullptr;
     if (!px || !pd) px = pd = nullptr;
+    if (px && pd) g_depF.swap(sm); else g_depF.clear();
     g_fxBuf = px ? env->NewGlobalRef(sky) : nullptr;
     g_depBuf = pd ? env->NewGlobalRef(dep) : nullptr;
     g_fxPix = px; g_depPix = pd; g_fxW = w; g_fxH = h; g_fxEnvNew = e;
@@ -9317,9 +9406,14 @@ static bool renderPano(App &app, const XrView &view) {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 // la distancia: de 16 bits enteros a medio flotante (así se puede filtrar)
                 {
-                    const uint16_t *src = (const uint16_t *)g_depPix;
-                    std::vector<float> f((size_t)g_fxW * g_fxH);
-                    for (size_t k = 0; k < f.size(); k++) f[k] = src[k] / 65535.f;
+                    // (ya suavizada en los bordes: ver smoothDepth)
+                    std::vector<float> f;
+                    if (g_depF.size() == (size_t)g_fxW * g_fxH) f.swap(g_depF);
+                    else {
+                        const uint16_t *src = (const uint16_t *)g_depPix;
+                        f.resize((size_t)g_fxW * g_fxH);
+                        for (size_t k = 0; k < f.size(); k++) f[k] = src[k] / 65535.f;
+                    }
                     if (!g_depTex) glGenTextures(1, &g_depTex);
                     glBindTexture(GL_TEXTURE_2D, g_depTex);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, g_fxW, g_fxH, 0, GL_RED, GL_FLOAT, f.data());
