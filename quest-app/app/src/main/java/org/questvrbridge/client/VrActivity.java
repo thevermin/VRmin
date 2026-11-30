@@ -1649,7 +1649,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }
         @Override public void setDeskAudio(String where) {
             prefs().edit().putString("deskAudio", where).apply();
-            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + Math.min(60, prefs().getInt("deskFps", 60))
+            Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + Math.min(120, prefs().getInt("deskFps", 60))
                     + ",\"mbps\":" + prefs().getInt("deskMbps", 20) + ",\"audio\":\"" + where + "\"}");
             refreshMacUi();
             OsLog.i("Sonido de la Mac: " + where);

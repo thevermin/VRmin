@@ -2856,6 +2856,7 @@ struct RealHands {
     // VRmin OS, como en visionOS: con las manos en posición de escribir, se ve tu teclado real (passthrough en un
     // rectángulo debajo de tus manos, donde está el teclado)
     bool kbShown = false; double kbUntil = 0; bool kbInit = false; float kbFade = 0; double kbFadeAt = 0;
+    bool kbGuess = false; double kbWaitAt = 0;   // (el lugar es supuesto, sin manos · desde cuándo se esperan las manos)
     float kbPos[3] = {0, 0, 0}, kbYaw = 0, kbW = 0.4f;
     XrTriangleMeshFB blob = XR_NULL_HANDLE;           // forma redondeada (si no hay modelo del control)
     std::vector<float> blobPN;                        // la misma, para dibujarla con la cámara
@@ -3717,7 +3718,13 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 float c[3] = {(a.x + b.x) / 2, midY - 0.03f, (a.z + b.z) / 2};
                 if (L.tipOk && R.tipOk) { c[0] = c[0] * 0.5f + (L.tip[0] + R.tip[0]) * 0.25f; c[2] = c[2] * 0.5f + (L.tip[2] + R.tip[2]) * 0.25f; }
                 float yaw = atan2f(-dz, dx), w = sep + 0.24f;
-                float k = g_rh.kbInit ? 0.04f : 1.f;   // (el teclado no se mueve: casi quieto, no tiembla con los dedos)
+                // (el teclado no se mueve: casi quieto, no tiembla con los dedos; pero si estaba supuesto o lejos de tus
+                //  manos, va directo a su lugar: se esconde un instante y aparece ahí, sin deslizarse desde otro lado)
+                const float ex = c[0] - g_rh.kbPos[0], ez = c[2] - g_rh.kbPos[2];
+                const bool jump = !g_rh.kbInit || g_rh.kbGuess || ex * ex + ez * ez > 0.2f * 0.2f;
+                float k = jump ? 1.f : 0.04f;
+                if (jump && g_rh.kbInit) g_rh.kbFade = 0;
+                g_rh.kbGuess = false; g_rh.kbWaitAt = 0;
                 for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (c[q] - g_rh.kbPos[q]) * k;
                 g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
                 g_rh.kbW += (w - g_rh.kbW) * k;
@@ -3727,17 +3734,22 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         }
         // sin las dos manos a la vista (por ejemplo, con los controles prendidos sobre la mesa): donde estaba la última vez,
         // o, la primera vez, donde suele estar un teclado: abajo y adelante tuyo (se corrige solo cuando se ven las manos)
+        // (antes de suponerlo se esperan tus manos 1,5 s: al soltar los controles, el visor tarda un poco en verlas)
+        if (!macTyping) g_rh.kbWaitAt = 0;
         if (macTyping && !typing) {
             float dx = g_rh.kbPos[0] - app.headPos[0], dz = g_rh.kbPos[2] - app.headPos[2];
-            if (!g_rh.kbInit || dx * dx + dz * dz > 1.2f * 1.2f) {
+            const bool lost = !g_rh.kbInit || dx * dx + dz * dz > 1.2f * 1.2f;
+            if (lost && g_rh.kbWaitAt <= 0) g_rh.kbWaitAt = nowMs();
+            if (lost && nowMs() - g_rh.kbWaitAt < 1500) { /* todavía no: esperando las manos */ }
+            else if (lost) {
                 float f[2] = {app.headFwd[0], app.headFwd[2]}, l = sqrtf(f[0] * f[0] + f[1] * f[1]);
                 if (l < 1e-3f) { f[0] = 0; f[1] = -1; l = 1; }
                 f[0] /= l; f[1] /= l;
                 g_rh.kbPos[0] = app.headPos[0] + f[0] * 0.42f; g_rh.kbPos[1] = app.headPos[1] - 0.52f; g_rh.kbPos[2] = app.headPos[2] + f[1] * 0.42f;
                 g_rh.kbYaw = atan2f(-f[0], -f[1]); g_rh.kbW = 0.42f;
-                g_rh.kbInit = true;
+                g_rh.kbInit = true; g_rh.kbGuess = true; g_rh.kbWaitAt = 0;
             }
-            g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 7500);
+            if (!lost || g_rh.kbGuess) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 7500);
         }
         g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
         // (se ve abriendo la sala alrededor del teclado, con el borde difuminado: ver applyKeyboard)
@@ -3899,6 +3911,7 @@ struct CamFrame {
 static CamFrame g_cf[2];
 static bool g_camOpenTried = false;
 static GLuint g_camProg = 0, g_camVao = 0;
+static GLint cInflate = -1, cHalo = -1;
 static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1, cKI = -1, cKI2 = -1, cDR = -1, cDR2 = -1, cDP = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
@@ -3917,6 +3930,7 @@ uniform mat4 VP;
 uniform mat4 Mdl;
 uniform mat4 Cam;
 uniform mat4 Cam2;
+uniform float inflate;     // el borde difuminado de afuera: la misma mano, apenas más grande (0 = la mano)
 out float alphaV;
 out vec3 cc;
 out vec3 cc2;
@@ -3924,8 +3938,7 @@ out vec3 wn;
 out vec3 wp;
 invariant gl_Position;
 void main() {
-    // un poquito más grande que tu mano (7 mm): al costado el seguimiento es menos preciso y si no se cortaba
-    vec4 w = Mdl * vec4(pos + nrm * 0.007, 1.0);
+    vec4 w = Mdl * vec4(pos + nrm * inflate, 1.0);
     wp = w.xyz;
     alphaV = va;
     wn = mat3(Mdl) * nrm;
@@ -3949,6 +3962,7 @@ uniform vec3 fadeD;
 uniform float sat;         // saturación (el usuario la ajusta)
 uniform float soft;        // suavidad del borde (0 a 1)
 uniform float flatSurf;    // 1: superficie plana (portal): sin borde por ángulo, solo el difuminado propio
+uniform float halo;        // 1: el borde de afuera (como el del teclado, más leve): se va apagando hacia afuera de tu mano
 uniform float onlyOver;    // 1: sala passthrough: solo se dibuja delante de una pantalla (afuera ya se ve tu mano real)
 uniform vec3 dialFwd;      // (con la perilla a medias: donde se ve la sala, la mano sí; donde se ve tu cuarto, solo sobre una pantalla)
 uniform float dialAng;
@@ -4014,9 +4028,10 @@ void main() {
     // borde difuminado: donde la superficie se ve de costado (el contorno de la mano), se vuelve transparente
     vec3 n = normalize(wn);
     vec3 v = normalize(eye - wp);
-    float e0 = 0.03, e1 = 0.30 + 0.20 * soft;   // (igual en todas las salas)
+    float e0 = 0.02, e1 = 0.10 + 0.14 * soft;   // (igual en todas las salas)
     float a = flatSurf > 0.5 ? alphaV * inImg
-                             : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde difuminado, ancho
+            : halo > 0.5 ? 0.9 * smoothstep(0.05, 0.85, abs(dot(n, v))) * inImg   // (en el contorno de tu mano casi entero, afuera nada)
+                         : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
     if (kbOn > 0.0) {
         // la misma forma que la abertura del teclado (donde tu vista llega al plano del teclado): ahí se ve tu mano real
@@ -4056,6 +4071,7 @@ void main() {
     cFlat = glGetUniformLocation(g_camProg, "flatSurf");
     cCam2 = glGetUniformLocation(g_camProg, "Cam2"); cTex2 = glGetUniformLocation(g_camProg, "cam2");
     cUse2 = glGetUniformLocation(g_camProg, "use2"); cLim2 = glGetUniformLocation(g_camProg, "lim2");
+    cInflate = glGetUniformLocation(g_camProg, "inflate"); cHalo = glGetUniformLocation(g_camProg, "halo");
     cKI = glGetUniformLocation(g_camProg, "kI"); cKI2 = glGetUniformLocation(g_camProg, "kI2");
     cDR = glGetUniformLocation(g_camProg, "dR"); cDR2 = glGetUniformLocation(g_camProg, "dR2"); cDP = glGetUniformLocation(g_camProg, "dP");
     cFadeP = glGetUniformLocation(g_camProg, "fadeP"); cFadeD = glGetUniformLocation(g_camProg, "fadeD");
@@ -4219,6 +4235,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cSat, g_handSat.load());
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
+    glUniform1f(cInflate, 0.f); glUniform1f(cHalo, 0.f);
     {   // tu teclado real (si se ve): ahí la mano dibujada se aparta
         const float yw = g_rh.kbYaw, f = g_rh.kbShown ? g_rh.kbFade * g_rh.kbFade * (3.f - 2.f * g_rh.kbFade) : 0.f;
         glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), f);
@@ -4297,7 +4314,13 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
         for (int s = 0; s < 2; s++) {
             const RealHands::Hand &H = g_rh.h[s];
             glUniform4f(cFadeP, 0, 0, 0, 1000.f); glUniform3f(cFadeD, 0, 0, 1);
-            if (H.camDraw && H.vbo) drawMesh(H.vbo, H.ibo, (GLsizei)H.idx.size(), I);
+            if (H.camDraw && H.vbo) {
+                drawMesh(H.vbo, H.ibo, (GLsizei)H.idx.size(), I);
+                // el borde difuminado: como el del teclado pero más leve (6 mm alrededor de tu mano, que se van apagando)
+                glUniform1f(cInflate, 0.006f); glUniform1f(cHalo, 1.f);
+                drawMesh(H.vbo, H.ibo, (GLsizei)H.idx.size(), I);
+                glUniform1f(cInflate, 0.f); glUniform1f(cHalo, 0.f);
+            }
             if (H.ctlCamDraw) {
                 float M[16];
                 if (!H.ctlCamBlob && H.cvbo) { const float one[3] = {1, 1, 1}; poseMatrix(H.ctlPose, one, M); drawMesh(H.cvbo, H.cibo, (GLsizei)H.cmIdx.size(), M); }

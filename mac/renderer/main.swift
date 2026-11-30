@@ -3555,7 +3555,7 @@ final class Lobby {
                                           "deskAudio": DESK_AUDIO == 1 ? "quest" : DESK_AUDIO == 2 ? "both" : "mac"] as [String: Any],
                                   "games": games.map { ["id": $0.id, "name": $0.name, "vr": $0.vr, "dir": $0.dir] as [String: Any] },
                                   "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "mouseErr": MouseBridge.shared.problem, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
-                                  "typing": Typing.shared.active, "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
+                                  "typing": Typing.shared.active, "macHz": macHz(), "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
                                                            "w": Int($0.frame.width), "h": Int($0.frame.height)] as [String: Any] }]
         guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
@@ -3588,6 +3588,15 @@ final class Lobby {
         let d = CGMainDisplayID(), b = CGDisplayBounds(d)
         let name = NSScreen.main?.localizedName ?? "Mac"
         return ["id": Self.displayBit | d, "name": name, "w": Int(b.width), "h": Int(b.height)]
+    }
+
+    /// Hasta cuántos cuadros por segundo muestra la pantalla que se ve en el visor (Air: 60 · Pro con ProMotion: 120):
+    /// el escritorio nunca se manda más rápido que eso (más no se vería)
+    private func macHz() -> Int {
+        let d = deskDisplay == 0 ? CGMainDisplayID() : deskDisplay
+        let scr = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d }) ?? NSScreen.main
+        let hz = scr?.maximumFramesPerSecond ?? 60
+        return hz > 0 ? hz : 60
     }
 
     private func displayList() -> [[String: Any]] {
@@ -3871,14 +3880,14 @@ final class Lobby {
             }
         case "deskcfg":
             // Escritorio y ventanas: resolución máxima, cuadros por segundo y calidad
-            let mw = min(max(m.maxw ?? DESK_MAX_W, 960), 3840), f = min(max(m.fps ?? DESK_FPS, 15), 120), mb = min(max(m.mbps ?? DESK_MBPS, 4), 80)
+            let mw = min(max(m.maxw ?? DESK_MAX_W, 960), 3840), f = min(max(m.fps ?? DESK_FPS, 15), min(120, macHz())), mb = min(max(m.mbps ?? DESK_MBPS, 4), 80)
             let restart = mw != DESK_MAX_W || f != DESK_FPS
             DESK_MAX_W = mw; DESK_FPS = f; DESK_MBPS = mb
             deskEncoder.setBitrate(mb * 1_000_000)
             for (_, e) in dispStreams { e.1.setBitrate(mb * 1_000_000) }
             monEncoder?.setBitrate(mb * 1_000_000)
             if restart && desktopOn { toggleDesktop(); toggleDesktop() }   // la captura arranca de nuevo con lo elegido
-            print("[escritorio] Ajustes: hasta \(mw) px · \(f) cuadros/s · \(mb) Mbps")
+            print("[escritorio] Ajustes: hasta \(mw) px · \(f) cuadros/s (la pantalla llega a \(macHz()) Hz) · \(mb) Mbps")
             if let a = m.audio { DESK_AUDIO = a == "quest" ? 1 : a == "both" ? 2 : 0 }
             last2D = ""
         case "settings":

@@ -281,10 +281,18 @@ final class SettingsApp {
         int w = h.prefs().getInt("deskMaxW", 2560);
         int at = w <= 1280 ? 0 : w <= 1920 ? 1 : 2;
         b.addView(OsScreens.chips(c, new String[]{I18n.t("Ahorro"), I18n.t("Equilibrada"), I18n.t("Máxima")}, at, k -> {
-            if (k == 0) h.setDeskQuality(1280, 60); else if (k == 1) h.setDeskQuality(1920, 60); else h.setDeskQuality(2560, 60);   // (60: lo que da la pantalla de la Mac; más no se ve)
+            if (k == 0) h.setDeskQuality(1280, 60); else if (k == 1) h.setDeskQuality(1920, 60); else h.setDeskQuality(2560, 120);   // (la Mac lo baja a lo que da su pantalla: un Air, 60; un Pro, 120)
             drawRight();
         }), OsScreens.wrap(c, 0));
         b.addView(OsScreens.note(c, I18n.t("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida.")));
+        {   // la fluidez sale de la pantalla de la Mac (más rápido de lo que ella muestra no se vería)
+            org.json.JSONObject st = Link.I.state();
+            int hz = st == null ? 0 : st.optInt("macHz", 0);
+            String t = hz > 0 ? String.format(I18n.t("Tu Mac muestra hasta %d cuadros por segundo: Máxima va a %d, Ahorro y Equilibrada a %d."), hz, Math.min(hz, 120), Math.min(hz, 60))
+                    : I18n.t("Máxima va tan rápido como la pantalla de tu Mac (60 en un Air, 120 en un Pro). Ahorro y Equilibrada, a 60.");
+            b.addView(OsScreens.note(c, t));
+            if (h.prefs().getBoolean("saver", true) && hz > 72) b.addView(OsScreens.note(c, I18n.t("Con el ahorro de batería el visor queda en 72 Hz: para verlo a más, apagalo en General.")));
+        }
         b.addView(OsScreens.section(c, I18n.t("Conexión")));
         TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.t("Conectar con la Mac"), false, v -> h.openMacApp());
         b.addView(con, OsScreens.wrap(c, 0));
