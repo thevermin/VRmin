@@ -5125,6 +5125,40 @@ static void updateMon(App &app) {
     app.monNew = true;
 }
 
+static bool windowLike(const UiPanel *p);
+/// VRmin OS: las pantallas de la Mac que no estás mirando (fuera de tu vista o escondidas): la Mac manda su imagen solo 4
+/// veces por segundo, aunque tengan video; al mirarlas vuelven a ir completas. Menos wifi y menos decodificar: menos batería.
+static void seenUpdate(App &app) {
+    static double last = 0;
+    static std::string sent;
+    if (nowMs() - last < 250) return;
+    last = nowMs();
+    std::string ids;
+    {
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        for (UiPanel *p : g_ui) {
+            if (p->dead || !p->placed) continue;
+            const bool mac = p->tv || p->id == MONITOR_PANEL || p->macScreen || windowLike(p);
+            if (!mac) continue;
+            bool seen = !(p->tv && !g_deskVisible);
+            if (seen) {
+                float d[3] = {p->pose.position.x - app.headPos[0], p->pose.position.y - app.headPos[1], p->pose.position.z - app.headPos[2]};
+                const float l = sqrtf(dot3(d, d));
+                if (l > 0.05f) {
+                    const float c = dot3(d, app.headFwd) / l;
+                    // (la vista del Quest 3 es de unos 110°: se cuenta como vista con un margen y la mitad de su tamaño)
+                    const float half = atanf(0.5f * std::max(p->wm, p->hm) / l);
+                    seen = acosf(std::max(-1.f, std::min(1.f, c))) < 1.08f + half;
+                }
+            }
+            if (!seen) { if (!ids.empty()) ids += ","; ids += std::to_string(p->tv ? 0u : (uint32_t)p->id); }
+        }
+    }
+    if (ids == sent) return;
+    sent = ids;
+    sendPacket("{\"type\":\"unseen\",\"unseen\":[" + ids + "]}");
+}
+
 /// Decodificador del escritorio: se (re)crea con el tamaño que manda la Mac y su imagen va a su propia capa.
 static void updateDesk(App &app) {
     int ww = g_deskWantW, wh = g_deskWantH;
@@ -11136,7 +11170,10 @@ static void renderFrame(App &app) {
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
         } else if (app.anchor && app.roomProg) {
-            if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }   // (los lugares con foto, a resolución completa: si no, se ven borrosos)
+            if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }
+            // VRmin OS: los lugares con foto, al 90 % (a 85 % se veían borrosos; la foto tiene menos detalle que el visor):
+            // un 19 % menos de puntos para dibujar, menos batería. Las ventanas van aparte, a resolución completa.
+            else if (!showVideo) { rw = (int)(s.w * 0.90f) & ~1; rh = (int)(s.h * 0.90f) & ~1; }
             glViewport(0, 0, rw, rh);
             if (e == 0) roomT0 = nowMs();
             // (con la perilla en 0% se ve solo tu cuarto: el lugar no se dibuja, gasta mucha batería)
@@ -11277,6 +11314,7 @@ static void renderFrame(App &app) {
     if (g_nativeDesk) updateDesk(app);
     updateMon(app);
     monArrange(app);
+    seenUpdate(app);
     updateUiPanels(app);
     // Durante un juego la sala se esconde. En la transición, la TV y las ventanas aparecen (y se van) de a poco,
     // con el mismo borde que abre la sala; solo se pueden usar cuando la transición terminó.
@@ -11495,7 +11533,8 @@ static void renderFrame(App &app) {
     // (con tu cuarto a la vista, tus manos ya se ven solas: la cámara solo hace falta con una mano cerca de una ventana)
     static double overSeen = 0;
     const bool roomOnly = (g_env == 3 || g_envBlend.load() < 0.001f) && app.hasPassthrough && !g_inGameNow;
-    if (roomOnly && app.haveEye) {
+    // (también sirve para saber cuándo hacen falta las dos cámaras: una mano cerca de una ventana)
+    if (app.haveEye && (g_rh.h[0].active || g_rh.h[1].active)) {
         std::lock_guard<std::mutex> lk(g_uiLock);
         for (int sd = 0; sd < 2; sd++) {
             const RealHands::Hand &H = g_rh.h[sd];
@@ -11513,10 +11552,11 @@ static void renderFrame(App &app) {
             }
         }
     }
-    // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
-    //  se cortaba antes, donde la otra cámara sí veía)
+    // (las dos cámaras, una por ojo, cuando se nota: escribiendo en tu teclado real, con una mano cerca de una ventana o en
+    //  un juego —con una sola para los dos ojos se ven planos y la imagen se corta antes—; si no, una: gasta menos)
+    const bool bothCams = g_inGameNow || g_rh.kbShown || g_kbWant || nowMs() - overSeen < 1500;
     camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
-                 true);
+                 bothCams);
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.

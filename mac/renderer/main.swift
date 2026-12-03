@@ -3001,11 +3001,15 @@ final class DesktopCapture: NSObject, SCStreamOutput {
     var frame: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return latest }
 
     private var lastSent: UInt64 = 0
+    var streamId: UInt32 = 0   // (para saber si la estás mirando: 0 la principal)
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         let now = DispatchTime.now().uptimeNanoseconds
-        guard frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            // (quieta: igual va una imagen cada 0,25 s, así nunca queda congelada; un video cambia siempre y va completo)
+        let changed = frameChanged(sampleBuffer)
+        if changed, Unseen.shared.has(streamId), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) { lock.lock(); latest = pb; lock.unlock() }
+        guard changed, !Unseen.shared.has(streamId), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            // (quieta, o no la estás mirando: igual va una imagen cada 0,25 s, así nunca queda congelada; un video que
+            //  estás mirando cambia siempre y va completo)
             lock.lock(); let l = latest; lock.unlock()
             if let l, now - lastSent > 250_000_000 { lastSent = now; onFrame?(l) }
             return
@@ -3014,6 +3018,17 @@ final class DesktopCapture: NSObject, SCStreamOutput {
         lock.lock(); latest = pb; lock.unlock()
         onFrame?(pb)
     }
+}
+
+/// VRmin OS: las pantallas que no estás mirando en el visor (te las manda el visor): mandan su última imagen solo 4 veces
+/// por segundo, aunque tengan video; al mirarlas vuelven enseguida a ir completas. Menos wifi y menos batería del visor.
+/// (0: la pantalla principal)
+final class Unseen {
+    static let shared = Unseen()
+    private let lock = NSLock()
+    private var ids = Set<UInt32>()
+    func set(_ v: [UInt32]) { lock.lock(); ids = Set(v); lock.unlock() }
+    func has(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
 }
 
 /// VRmin OS: como ProMotion, una pantalla quieta manda muchos menos cuadros (macOS avisa si el cuadro trae algo nuevo:
@@ -3257,8 +3272,10 @@ final class WindowStream: NSObject, SCStreamOutput {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         let now = DispatchTime.now().uptimeNanoseconds
-        guard frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            if let l = lastPb, now - lastSent > 250_000_000 { lastSent = now; encoder.encode(l) }   // (quieta: 4 por segundo)
+        let changed = frameChanged(sampleBuffer)
+        if changed, Unseen.shared.has(id), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) { lastPb = pb }
+        guard changed, !Unseen.shared.has(id), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            if let l = lastPb, now - lastSent > 250_000_000 { lastSent = now; encoder.encode(l) }   // (quieta o sin mirar: 4 por segundo)
             return
         }
         lastPb = pb; lastSent = now
@@ -3873,6 +3890,7 @@ final class Lobby {
         (monCapture as? DesktopCapture)?.stop()
         let c = DesktopCapture()
         c.displayID = monitor.displayID
+        c.streamId = VirtualMonitor.streamId
         if monitor.pixels.width > 0 { c.pixelSize = monitor.pixels }
         let enc = monEncoder!
         c.onFrame = { pb in enc.encode(pb) }
@@ -4031,6 +4049,8 @@ final class Lobby {
                 MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
+        case "unseen":
+            Unseen.shared.set(m.unseen ?? [])
         case "monpos":
             monSide = m.side ?? "r"; monOff = m.off ?? 0
             arrangeMonitor()
@@ -5203,6 +5223,8 @@ struct InMsg: Decodable {
     let back: Bool?; let mon: Bool?
     /// VRmin OS: dónde está el monitor virtual en el visor, al lado de la principal («l», «r», «u», «d»; y corrido)
     let side: String?; let off: Double?
+    /// VRmin OS: las pantallas que no estás mirando (0: la principal)
+    let unseen: [UInt32]?
     /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
     let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)
@@ -5290,7 +5312,7 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
         renderQueue.async { renderer.lobby?.requestWinKey(id) }
-    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse"].contains(m.type) {
+    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "unseen"].contains(m.type) {
         renderQueue.async { renderer.lobby?.handle2D(m) }
     } else if m.type == "pose", let id = m.id, let vs = m.views {
         if Vigia.shared.on { Vigia.shared.lastPoseAt = Date() }

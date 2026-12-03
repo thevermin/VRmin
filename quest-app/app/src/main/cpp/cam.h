@@ -125,11 +125,18 @@ static bool camOpen() {
         ACameraDevice_createCaptureRequest(E.dev, TEMPLATE_PREVIEW, &E.req);
         if (!E.req) continue;
         ACaptureRequest_addTarget(E.req, E.tgt);
+        // VRmin OS: 30 imágenes por segundo (no 60): las manos y el teclado se ven casi igual y las cámaras gastan menos
+        { const int32_t fr[2] = {30, 30}; ACaptureRequest_setEntry_i32(E.req, ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, fr); }
         static ACameraCaptureSession_stateCallbacks scb{};
         scb.onClosed = camSesClosed; scb.onReady = camSesReady; scb.onActive = camSesActive;
         st = ACameraDevice_createCaptureSession(E.dev, E.cont, &scb, &E.ses);
         if (st != ACAMERA_OK || !E.ses) { snprintf(g_camStatus, sizeof g_camStatus, "no se pudo empezar la cámara %s (error %d)", id, (int)st); continue; }
         st = ACameraCaptureSession_setRepeatingRequest(E.ses, nullptr, 1, &E.req, nullptr);
+        if (st != ACAMERA_OK) {   // (si no acepta 30, como venía)
+            const int32_t fr[2] = {15, 60};
+            ACaptureRequest_setEntry_i32(E.req, ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, fr);
+            st = ACameraCaptureSession_setRepeatingRequest(E.ses, nullptr, 1, &E.req, nullptr);
+        }
         if (st != ACAMERA_OK) { snprintf(g_camStatus, sizeof g_camStatus, "la cámara %s no manda imágenes (error %d)", id, (int)st); continue; }
         E.ok = true;
         found++;
