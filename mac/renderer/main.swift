@@ -101,7 +101,12 @@ final class BuiltinDim {
             if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
                 var origins: [CGDirectDisplayID: CGPoint] = [:]
                 for d in ext { origins[d] = CGDisplayBounds(d).origin; _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, main) }
-                if CGCompleteDisplayConfiguration(cfg, .forSession) == .success { mirrored = origins; print("[pantalla] \(ext.count) monitor(es) externo(s) en espejo: sus ventanas pasan a la pantalla principal") }
+                if CGCompleteDisplayConfiguration(cfg, .forSession) == .success {
+                    mirrored = origins
+                    // (anotado: si el Host se cierra de golpe, al abrirse otra vez los saca del espejo)
+                    UserDefaults.standard.set(origins.map { "\($0.key),\(Int($0.value.x)),\(Int($0.value.y))" }, forKey: Self.mirrorKey)
+                    print("[pantalla] \(ext.count) monitor(es) externo(s) en espejo: sus ventanas pasan a la pantalla principal")
+                }
                 else { CGCancelDisplayConfiguration(cfg); print("[pantalla] macOS no aceptó poner los monitores externos en espejo") }
             }
             externalOff = true
@@ -127,21 +132,45 @@ final class BuiltinDim {
             blackTimer = tm
         } else if externalOff {
             blackTimer?.cancel(); blackTimer = nil
-            if !mirrored.isEmpty {
-                var cfg: CGDisplayConfigRef?
-                if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
-                    for (d, o) in mirrored {
-                        _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay)
-                        _ = CGConfigureDisplayOrigin(cfg, d, Int32(o.x), Int32(o.y))
-                    }
-                    if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
-                }
-                mirrored = [:]
-            }
+            if !mirrored.isEmpty { unmirror(mirrored, tries: 4) }
+            mirrored = [:]
             CGDisplayRestoreColorSyncSettings()
             externalOff = false
             print("[pantalla] Monitores externos prendidos otra vez")
         }
+    }
+
+    /// Saca del espejo los monitores y los devuelve a su lugar. Se confirma: si macOS no lo hizo (por ejemplo, porque
+    /// justo se apagó la pantalla ultrawide de la que eran espejo), se reintenta; así un monitor no queda duplicado.
+    private static let mirrorKey = "vrminMirroredDisplays"
+    private func unmirror(_ ds: [CGDirectDisplayID: CGPoint], tries: Int) {
+        var cfg: CGDisplayConfigRef?
+        if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+            for (d, o) in ds {
+                _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay)
+                _ = CGConfigureDisplayOrigin(cfg, d, Int32(o.x), Int32(o.y))
+            }
+            if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [self] in
+            let still = ds.filter { CGDisplayIsOnline($0.key) != 0 && CGDisplayMirrorsDisplay($0.key) != 0 }
+            if still.isEmpty { UserDefaults.standard.removeObject(forKey: Self.mirrorKey); return }
+            if tries > 1 { print("[pantalla] Un monitor externo seguía en espejo: otra vez"); unmirror(still, tries: tries - 1) }
+            else { print("[pantalla] macOS no sacó del espejo un monitor externo: Ajustes del Sistema → Pantallas") }
+        }
+    }
+    /// Al abrir el Host: si quedaron monitores en espejo de la vez anterior (se cerró de golpe), vuelven a ser aparte
+    func fixLeftoverMirror() {
+        guard let saved = UserDefaults.standard.array(forKey: Self.mirrorKey) as? [String], !saved.isEmpty else { return }
+        var ds: [CGDirectDisplayID: CGPoint] = [:]
+        for e in saved {
+            let p = e.split(separator: ",").compactMap { Int($0) }
+            if p.count == 3 { ds[CGDirectDisplayID(p[0])] = CGPoint(x: p[1], y: p[2]) }
+        }
+        let still = ds.filter { CGDisplayIsOnline($0.key) != 0 && CGDisplayMirrorsDisplay($0.key) != 0 }
+        if still.isEmpty { UserDefaults.standard.removeObject(forKey: Self.mirrorKey); return }
+        print("[pantalla] Habían quedado \(still.count) monitor(es) en espejo: vuelven a ser aparte")
+        unmirror(still, tries: 4)
     }
 
     private func apply(_ on: Bool) {
@@ -165,7 +194,7 @@ final class BuiltinDim {
         }
     }
 }
-_ = BuiltinDim.shared   // (si había quedado apagada, vuelve ya)
+BuiltinDim.shared.fixLeftoverMirror()   // (si había quedado apagada, o un monitor en espejo, vuelve ya)
 
 /// VRmin OS, como el mouse de la Mac en visionOS: con la pantalla de la Mac en el visor, si llevás el mouse contra el borde
 /// izquierdo, derecho o de arriba y seguís empujando, sale de la Mac y pasa a manejar las ventanas del visor (el puntero
@@ -230,8 +259,10 @@ final class MouseBridge {
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
             var p = ev.location
             // (como en visionOS, da igual cómo estén acomodadas las pantallas en la Mac: el mouse no se va solo a otra
-            //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras)
-            if !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
+            //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras. El
+            //  movimiento que lo sacaba no le llega a la Mac: si no, igual lo llevaba a la otra pantalla)
+            let outside = !b.insetBy(dx: -0.5, dy: -0.5).contains(p)
+            if outside {
                 p = CGPoint(x: min(max(p.x, b.minX), b.maxX - 1), y: min(max(p.y, b.minY), b.maxY - 1))
                 CGWarpMouseCursorPosition(p)
             }
@@ -239,10 +270,10 @@ final class MouseBridge {
             var bottom = false
             if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
             else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = true }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
-            if along == 0 { push = 0; return pass }
+            if along == 0 { push = 0; return outside ? nil : pass }
             push += along
             // (hay que seguir empujando contra el borde: así no pasa sin querer; abajo, un poco más, por si ahí está el Dock)
-            if push < (bottom ? 70 : 40) { return pass }
+            if push < (bottom ? 70 : 40) { return outside ? nil : pass }
             push = 0
             lock.lock(); inVR = true; lock.unlock()
             Self.capture(true)
@@ -2937,10 +2968,19 @@ final class DesktopCapture: NSObject, SCStreamOutput {
     var frame: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return latest }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard type == .screen, frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lock.lock(); latest = pb; lock.unlock()
         onFrame?(pb)
     }
+}
+
+/// VRmin OS: como ProMotion, una pantalla quieta no manda cuadros (macOS avisa si el cuadro trae algo nuevo: si no
+/// cambió nada, no se codifica ni se manda; el visor sigue mostrando el último). Ahorra batería en el visor y en la Mac.
+@available(macOS 13.0, *)
+func frameChanged(_ sb: CMSampleBuffer) -> Bool {
+    guard let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+          let raw = atts.first?[.status] as? Int, let st = SCFrameStatus(rawValue: raw) else { return true }
+    return st == .complete
 }
 
 /// Codificador aparte para el escritorio (la app del Quest lo muestra como una pantalla nítida)
@@ -3146,7 +3186,7 @@ final class WindowStream: NSObject, SCStreamOutput {
     func stop() { stream?.stopCapture(completionHandler: nil); stream = nil }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard type == .screen, frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         encoder.encode(pb)
     }
 }
@@ -3578,7 +3618,7 @@ final class Lobby {
     private var winScanAt: UInt64 = 0
     private var focusedWin: UInt32 = 0
     private var pendingWins: Set<UInt32> = []   // pedidas antes de tener la lista de ventanas
-    private let monitor = VirtualMonitor()
+    private let monitor = VirtualMonitor(maxW: 5120, maxAspect: 3.6)   // (también ancho y ultra ancho, como la principal)
     private var monCapture: AnyObject?
     private var monEncoder: DeskEncoder!
     private var monErr = ""

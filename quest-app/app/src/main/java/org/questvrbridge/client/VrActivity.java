@@ -77,7 +77,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLayoutFile(String path);
     static native void nativeRestorePanel(int id);
     static native void nativeSetGaze(boolean on);
-    static native void nativeSetFxDot(int id, boolean on);   // VRmin OS: el puntito de los efectos (3D y curva)   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
+    static native void nativeSetFxDot(int id, boolean on);
+    static native void nativeSetMacScreen(int id);
+    static native boolean nativeDialHeld();          // VRmin OS: el grip izquierdo de la perilla está apretado
+    static native float nativeDialStep(float d);     // (mueve la perilla; devuelve cómo quedó)
+    static native String nativePowerInfo();          // VRmin OS: qué está prendido ahora (para el registro de la batería)   // VRmin OS: el láser no toca esta pantalla de la Mac   // VRmin OS: el puntito de los efectos (3D y curva)   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
     static native void nativeSetLight(float g);
@@ -195,6 +199,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));
         nativeSetGaze(prefs().getBoolean("gazePinch", false));
+        ui.postDelayed(this::batteryLog, 30000);
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
@@ -551,6 +556,34 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         v.getViewTreeObserver().addOnGlobalLayoutListener(() -> { if (WidgetKit.light) Theme.apply(v); });
     }
 
+    /// VRmin OS: el tamaño del monitor virtual (0 = normal, 16:10; si no, ancho ÷ alto): la Mac cambia su resolución y la
+    /// ventana se vuelve a armar con esa forma (vuelve a su lugar)
+    private void setMonitorAspect(double a) {
+        prefs().edit().putFloat("monAspect", (float) a).apply();
+        double asp = a <= 0 ? 1.6 : a;
+        int h = 1000, w = (int) Math.round(h * asp);
+        Link.I.send("{\"type\":\"wsize\",\"id\":" + WindowUi.MONITOR_ID + ",\"w\":" + w + ",\"h\":" + h + "}");
+        if (!panels.containsKey(WindowUi.MONITOR_ID)) return;
+        closeFxMenu();
+        closeWindow(WindowUi.MONITOR_ID);
+        ui.postDelayed(() -> openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", Math.min(2600, w), h), 400);
+    }
+
+    /// VRmin OS: las esquinas redondas y el borde finito de vidrio de la pantalla de la Mac, en cualquier ventana con
+    /// imagen (las de la Mac, el monitor virtual y las pantallas que se agreguen)
+    private void roundCorners(int id, View v) {
+        final float r = 22 * DENSITY;
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View w, android.graphics.Outline o) { o.setRoundRect(0, 0, w.getWidth(), w.getHeight(), r); }
+        });
+        v.setClipToOutline(true);
+        android.graphics.drawable.GradientDrawable rim = new android.graphics.drawable.GradientDrawable();
+        rim.setCornerRadius(r);
+        rim.setStroke(Math.max(1, Math.round(1.2f * DENSITY)), android.graphics.Color.argb(70, 255, 255, 255));
+        v.setForeground(rim);
+        nativeSetCorner(id, r);
+    }
+
     /// Cambió el modo claro u oscuro o la transparencia: todas las ventanas abiertas, en vivo
     private void restyleAll() {
         Theme.retint();
@@ -867,12 +900,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (p == null) return;
         nativeSetClosable(id, true);
         nativeSetFxDot(id, true);   // (3D y curva)
+        if ((id & WindowUi.DISPLAY_BIT) != 0) nativeSetMacScreen(id);   // (una pantalla de la Mac: como la principal, el láser no la toca)
         p.win = new WindowUi(p.pres.getContext(), new WindowUi.Host() {
             @Override public boolean inVR() { return true; }
             @Override public void close() { closeWindow(id); }
             @Override public void onVideoRect(float x0, float y0, float x1, float y1) { nativePanelRect(id, x0, y0, x1, y1); }
         }, id, app, title, w, h);
         show(p, p.win.view());
+        roundCorners(id, p.win.videoView());
         p.win.start();
     }
 
@@ -2275,12 +2310,42 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetCurve(id, pos / 100f);
     }
 
-    /// VRmin OS (prueba): ¿le llegan a la app los botones de volumen del visor? (para usarlos con el grip en la perilla
-    /// del lugar). Solo se anota en el registro de la Mac; el volumen sigue andando como siempre.
+    /// VRmin OS: registro de la batería, cada 30 s en el registro de la Mac: el %, cuánta corriente se está gastando, la
+    /// temperatura y qué estaba prendido (así se ve qué gasta más)
+    private long lastDeskFrames = -1;
+    private void batteryLog() {
+        try {
+            android.content.Intent bi = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+            android.os.BatteryManager bm = getSystemService(android.os.BatteryManager.class);
+            int lvl = bi == null ? -1 : bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+            float temp = bi == null ? 0 : bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+            boolean plugged = bi != null && bi.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            long uA = bm == null ? 0 : Math.abs((long) bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+            String info = nativePowerInfo();
+            // (los cuadros del escritorio vienen sumados: se pasan a cuadros por segundo)
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("escritorio (\\d+) cuadros").matcher(info);
+            if (m.find()) {
+                long n = Long.parseLong(m.group(1));
+                info = m.replaceFirst("escritorio " + (lastDeskFrames < 0 ? "-" : String.valueOf((n - lastDeskFrames) / 30)) + " cuadros/s");
+                lastDeskFrames = n;
+            }
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("type", "log");
+            o.put("msg", String.format(java.util.Locale.US, "Batería: %d %%%s · %.2f A · %.1f °C · %s", lvl, plugged ? " (cargando)" : "", uA / 1e6, temp, info));
+            Link.I.send(o.toString());
+        } catch (Exception ignored) { }
+        ui.postDelayed(this::batteryLog, 30000);
+    }
+
+    /// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor mueven la perilla del lugar (de a 10 %)
+    /// en vez del volumen; sin el grip, el volumen anda como siempre
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         int k = e.getKeyCode();
-        if ((k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) && e.getAction() == android.view.KeyEvent.ACTION_DOWN)
-            Link.I.send("{\"type\":\"log\",\"msg\":\"Prueba: llegó el botón de volumen (" + (k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? "subir" : "bajar") + ")\"}");
+        boolean vol = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN;
+        if (vol && nativeDialHeld()) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) onEnvBlend(nativeDialStep(k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? 0.1f : -0.1f));
+            return true;
+        }
         return super.dispatchKeyEvent(e);
     }
 
@@ -2326,6 +2391,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             st.setProgress(strength3D(id, owner));
             st.setOnSeekBarChangeListener(seekListener(p -> setStrength3D(id, owner, p)));
             b.addView(st, new android.widget.LinearLayout.LayoutParams(-1, Ui.dp(c, 34)));
+        }
+        // el tamaño (como el Mac Virtual Display de visionOS): en la pantalla de la Mac y en el monitor virtual
+        if (id == TV_ID || id == WindowUi.MONITOR_ID) {
+            b.addView(OsScreens.section(c, I18n.t("Tamaño")));
+            double uw = id == TV_ID ? prefs().getFloat("ultrawide", 0f) : prefs().getFloat("monAspect", 0f);
+            int at = uw <= 0 ? 0 : uw < 3 ? 1 : 2;
+            b.addView(OsScreens.chips(c, new String[]{I18n.t("Normal"), I18n.t("Ancha"), I18n.t("Ultra ancha")}, at, k -> {
+                double a = k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0;
+                if (id == TV_ID) osActions.setUltrawide(a);
+                else setMonitorAspect(a);
+                if (fxOwner == id) show(m, fxMenuView(m, id, owner));
+            }), OsScreens.wrap(c, 0));
         }
         // la curva, aparte
         b.addView(OsScreens.section(c, I18n.t("Curva")));

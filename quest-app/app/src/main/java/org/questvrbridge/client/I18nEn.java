@@ -913,6 +913,9 @@ final class I18nEn {
         m.put("En la Mac", "On the Mac");
         m.put("Amanecer en el mar", "Sunrise at sea");
         m.put("Prado alpino", "Alpine meadow");
+        m.put("Bosque nevado", "Snowy forest");
+        m.put("Claustro medieval", "Medieval cloister");
+        m.put("Noche estrellada", "Starry night");
         m.put("Modo", "Mode");
         m.put("Oscuro", "Dark");
         m.put("Claro", "Light");

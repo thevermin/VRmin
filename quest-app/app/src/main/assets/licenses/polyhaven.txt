@@ -1,7 +1,13 @@
 Panoramic photos (assets/panos) from Poly Haven — https://polyhaven.com
 License: CC0 1.0 (public domain). No attribution required; credited with thanks.
-  spiaggia_di_mondello, umhlanga_sunrise, immenstadter_horn
-  (from the 16K HDRs, tonemapped to match Poly Haven's JPGs, left/right edges evened out, ASTC-compressed)
+  Spiaggia di Mondello — Andreas Mischok
+  Umhlanga Sunrise — Greg Zaal
+  Immenstädter Horn — Andreas Mischok (nearby fence posts and fallen wires removed)
+  (these three from the 16K HDRs, tonemapped to match Poly Haven's JPGs, left/right edges evened out, ASTC-compressed)
+  Snowy Forest Path 01 — Oliksiy Yakovlyev
+  Bellapais Abbey Cloister — Dimitrios Savva (photography), Jarod Guest (processing)
+  Rogland Clear Night — Greg Zaal
+  (these three from Poly Haven's 8K tonemapped JPGs)
 
 Grass detail texture (assets/panos/grass_detail.png): "Leafy Grass" from Poly Haven (CC0), converted to a grayscale
 detail map.

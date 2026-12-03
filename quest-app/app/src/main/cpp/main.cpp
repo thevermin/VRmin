@@ -1325,7 +1325,8 @@ struct UiPanel {
     bool freeResize = false;                // (ancho y alto por separado; si no, las esquinas mantienen la forma)
     double cropSentAt = 0;
     float dotK = 0;                         // el puntito: 0 quieto · 1 apuntado
-    bool fxable = false; float fxK = 0;     // VRmin OS: el puntito de los efectos, a la derecha de la barrita (0 quieto · 1 apuntado)
+    bool fxable = false; float fxK = 0;
+    bool macScreen = false;                 // VRmin OS: muestra una pantalla de la Mac (monitor virtual u otra): el láser no la toca     // VRmin OS: el puntito de los efectos, a la derecha de la barrita (0 quieto · 1 apuntado)
     float cornerK = 0;                      // las esquinas para cambiar el tamaño: 0 escondidas · 1 a la vista
     float cornerPx = 0;                     // el redondeo de su vidrio, en píxeles de su imagen (0 = no se sabe)
     bool pinned = false;                    // fijada: la píldora de abajo no la mueve (todavía no se puede fijar)
@@ -1395,7 +1396,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
-    g_envUser = e >= 0 && e <= 13 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
+    g_envUser = e >= 0 && e <= 16 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
 }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
@@ -1739,6 +1740,11 @@ Java_org_questvrbridge_client_VrActivity_nativeAttachPanel(JNIEnv *, jclass, jin
 }
 
 /// Dónde va una barra de botones: 0 arriba a la izquierda, 1 abajo a la derecha
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetMacScreen(JNIEnv *, jclass, jint id) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id) p->macScreen = true;
+}
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetFxDot(JNIEnv *, jclass, jint id, jboolean on) {
     std::lock_guard<std::mutex> lk(g_uiLock);
@@ -4101,14 +4107,17 @@ void main() {
 /// Durante un juego sin manos, las cámaras dejan de mandar imágenes (y vuelven al salir)
 static double g_camActiveSince = 0;   // desde cuándo las cámaras tienen que estar mandando imágenes
 static bool g_camActive = true;   // (las cámaras mandando imágenes; pausadas no gastan batería)
-static void camSetActive(bool on) {
-    bool &active = g_camActive;
-    if (on == active) return;
-    active = on;
-    if (on) g_camActiveSince = nowMs();
-    for (CamEye &E : g_cam) {
-        if (!E.ok || !E.ses) continue;
-        if (on) ACameraCaptureSession_setRepeatingRequest(E.ses, nullptr, 1, &E.req, nullptr);
+// (both: las dos cámaras; si no, solo la izquierda y los dos ojos la usan: con el ahorro de batería, gasta la mitad)
+static void camSetActive(bool on, bool both) {
+    static bool act[2] = {true, true};
+    if (on && !g_camActive) g_camActiveSince = nowMs();
+    g_camActive = on;
+    for (int i = 0; i < 2; i++) {
+        CamEye &E = g_cam[i];
+        const bool want = on && (i == 0 || both);
+        if (!E.ok || !E.ses || want == act[i]) continue;
+        act[i] = want;
+        if (want) ACameraCaptureSession_setRepeatingRequest(E.ses, nullptr, 1, &E.req, nullptr);
         else ACameraCaptureSession_stopRepeating(E.ses);
     }
 }
@@ -4389,7 +4398,22 @@ static XrVector2f getVec2(App &app, XrAction a, int h) {
     return {0, 0};
 }
 
+// VRmin OS: qué está gastando batería ahora (para el registro de la batería, que arma Java cada 30 s)
+static std::atomic<int> g_pwrHz{0}, g_pwrPerf{-1};
+static std::atomic<bool> g_pwrPt{false};
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
+    char m[300];
+    const float bl = g_envBlend.load();
+    snprintf(m, sizeof m, "visor %d Hz · procesador %s · lugar %s · perilla %.0f%% · passthrough %s · cámaras de manos %s · escritorio %u cuadros · juego %s",
+             g_pwrHz.load(), g_pwrPerf.load() == XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT ? "ahorro" : "normal",
+             g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, g_pwrPt.load() ? "sí" : "no",
+             !g_camActive ? "pausadas" : g_saver.load() ? "1" : "2", g_deskDecoded.load(), g_inGameNow ? "sí" : "no");
+    return env->NewStringUTF(m);
+}
+
 static void applyRefreshRate(App &app) {
+    g_pwrHz = app.appliedFps; g_pwrPerf = app.appliedPerf; g_pwrPt = app.ptRunning;
     // procesador y gráficos: con el ahorro, fuera de los juegos, se les deja bajar más (si hace falta, el visor los sube)
     {
         const int lvl = g_saver.load() && !g_inGameNow ? XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT : XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT;
@@ -8122,6 +8146,17 @@ static void watchUpdate(int activeHand, XrTime time, const XrView &head, const R
 
 /// La perilla con los controles: mantené el grip izquierdo y mové el joystick izquierdo arriba (más ambiente) o abajo
 /// (más tu cuarto). Cada 10 % el control da un toquecito. El círculo se abre hacia donde mirabas al apretar el grip.
+/// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor también la mueven (de a 10 %).
+static std::atomic<bool> g_dialHeld{false};
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeDialHeld(JNIEnv *, jclass) { return g_dialHeld.load(); }
+extern "C" JNIEXPORT jfloat JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeDialStep(JNIEnv *, jclass, jfloat d) {
+    float b = std::min(1.f, std::max(0.f, roundf((g_envBlend.load() + d) * 10.f) / 10.f));
+    g_envBlend = b;
+    uiPulse(0, 0.15f, 8);
+    return b;
+}
 static void dialInput(App &app, XrTime time, const XrView &head) {
     static XrTime last = 0;
     static bool holding = false, moved = false;
@@ -8136,6 +8171,7 @@ static void dialInput(App &app, XrTime time, const XrView &head) {
         if (l > 1e-3f) { app.dialFwd[0] = fx / l; app.dialFwd[1] = 0; app.dialFwd[2] = fz / l; }
     }
     if (!grip && holding) { holding = false; if (moved) javaEnvBlend(g_envBlend.load()); }
+    g_dialHeld = holding;
     if (!holding) return;
     float y = getVec2(app, app.aStick, 0).y;
     if (fabsf(y) < 0.2f) return;
@@ -8496,7 +8532,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             if (k == 1 && p->noTouch && !menuOnTv) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }
             // VRmin OS, como en visionOS: la pantalla de la Mac se maneja con el mouse y el teclado de la Mac; el láser no la
             // toca (su barrita, el puntito y las esquinas sí)
-            if (k == 1 && p->tv && g_deskVisible && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
+            if (k == 1 && ((p->tv && g_deskVisible) || p->macScreen) && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
             if (k && t < best) { best = t; hitPanel[h] = p->id; hitKind[h] = k; hu[h] = u; hv[h] = v; }
         }
         if (hitPanel[h] >= 0) { r.len = best; r.hit = hitKind[h] == 1; markHot(hitPanel[h]); }
@@ -10811,9 +10847,10 @@ static void renderFrame(App &app) {
         static double lastLog = 0;
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
             static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña", "aurora",
-                                          "playa (Mondello)", "amanecer en el mar", "montañas al alba", "prado alpino"};
+                                          "playa (Mondello)", "amanecer en el mar", "montañas al alba", "prado alpino",
+                                          "bosque nevado", "claustro medieval", "noche estrellada"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 13 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 16 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -11116,7 +11153,8 @@ static void renderFrame(App &app) {
             }
         }
     }
-    camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500));
+    camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
+                 !(g_saver.load() && !g_inGameNow));
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.

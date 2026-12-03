@@ -115,6 +115,8 @@ final class WindowUi implements Link.Listener {
     }
 
     View view() { return root; }
+    /** La imagen de la ventana (sin las franjas de los costados, si sobra lugar): ahí van las esquinas redondas */
+    View videoView() { return frame; }
 
     private void paintLock() { Icons.on(lockButton, locked ? "lock" : "unlock", 22); }
 
