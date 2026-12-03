@@ -3138,7 +3138,9 @@ final class VirtualMonitor {
         _ = Self.set(desc, "sizeInMillimeters", NSValue(size: mm))
         _ = Self.set(desc, "vendorID", NSNumber(value: UInt32(0x5156)))
         _ = Self.set(desc, "productID", NSNumber(value: product))
-        _ = Self.set(desc, "serialNum", NSNumber(value: UInt32(0x0001)))
+        // (el segundo monitor, otro número de serie: macOS guarda la resolución de cada pantalla por su número y le
+        //  devolvía la versión «escalada» a la mitad que le quedó guardada de antes —1866 × 800 en vez de 3732 × 1600—)
+        _ = Self.set(desc, "serialNum", NSNumber(value: UInt32(alone ? 0x0002 : 0x0001)))
         let initSel = NSSelectorFromString("initWithDescriptor:")
         guard let raw = (dispCls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
               (raw as AnyObject).responds(to: initSel),
@@ -3175,6 +3177,29 @@ final class VirtualMonitor {
         let ok = unsafeBitCast(aImp, to: Apply.self)(disp, aSel, st)
         if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)"); pixels = CGSize(width: Int(w), height: Int(h)); if alone { keepApart(tries: 6) } }
         return ok
+    }
+
+    /// Si macOS le puso otra resolución (la que tenía guardada), se elige la pedida de la lista de esa pantalla, como en
+    /// Configuración (a tamaño real, no «escalada»). Devuelve si ya la tiene.
+    @discardableResult
+    func forceMode() -> Bool {
+        let id = displayID, w = Int(pixels.width), h = Int(pixels.height)
+        guard id != 0, w > 0 else { return true }
+        if let m = CGDisplayCopyDisplayMode(id), m.pixelWidth == w, m.width == w { return true }
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        guard let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode] else { return false }
+        // (a tamaño real: los puntos iguales a los píxeles; si no hay, la de esos píxeles)
+        guard let pick = all.first(where: { $0.pixelWidth == w && $0.pixelHeight == h && $0.width == w })
+                ?? all.first(where: { $0.pixelWidth == w && $0.pixelHeight == h }) else {
+            print("[monitor] macOS no ofrece \(w)x\(h) (ofrece: \(all.map { "\($0.width)x\($0.height)" }.joined(separator: ", ")))")
+            return false
+        }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
+        _ = CGConfigureDisplayWithDisplayMode(cfg, id, pick, nil)
+        let r = CGCompleteDisplayConfiguration(cfg, .forSession)
+        print("[monitor] Resolución elegida de la lista: \(pick.width)x\(pick.height) (\(r == .success ? "lista" : "macOS no la aceptó"))")
+        return r == .success
     }
 
     /// Un monitor virtual es siempre una pantalla aparte, nunca espejo de otra: macOS a veces lo mete en un espejo al
@@ -3879,12 +3904,12 @@ final class Lobby {
         // (macOS tarda en poner la resolución pedida —un momento tiene otra, por ejemplo 1920 de ancho—: se espera a que
         //  la tenga antes de capturar; si se capturaba antes, la imagen quedaba con otra forma y se veía estirada)
         let want = Int(monitor.pixels.width), id = monitor.displayID
-        if want > 0, id != 0, let m = CGDisplayCopyDisplayMode(id), m.pixelWidth != want, tries < 20 {
-            if tries == 8 { _ = monitor.apply(aspect: monAspect) }   // (otra vez, por si macOS no la tomó)
+        if want > 0, id != 0, let m = CGDisplayCopyDisplayMode(id), m.pixelWidth != want || m.width != want, tries < 20 {
+            if tries == 4 || tries == 12 { monitor.forceMode() }   // (macOS puso otra: se elige la pedida de su lista)
             queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startMonCapture(tries: tries + 1) }
             return
         }
-        if let m = CGDisplayCopyDisplayMode(id) { print("[monitor] Se captura con la resolución que tiene: \(m.pixelWidth)x\(m.pixelHeight)\(want > 0 && m.pixelWidth != want ? " (macOS no puso la pedida)" : "")") }
+        if let m = CGDisplayCopyDisplayMode(id) { print("[monitor] Se captura con la resolución que tiene: \(m.width)x\(m.height)\(want > 0 && m.width != want ? " (macOS no puso la pedida)" : "")") }
         (monCapture as? DesktopCapture)?.stop()
         let c = DesktopCapture()
         c.displayID = monitor.displayID
@@ -4045,6 +4070,10 @@ final class Lobby {
                 MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
+        case "bye":
+            // VRmin OS: cerraste la app del visor: la Mac vuelve a la normalidad enseguida (sin esperar a que se corte)
+            print("[quest] La app del visor se cerró: la Mac vuelve a la normalidad")
+            deskOff()
         case "unseen":
             Unseen.shared.set(m.unseen ?? [])
         case "monpos":
@@ -4365,7 +4394,13 @@ final class Lobby {
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
-    func deskOff() { if desktopOn { toggleDesktop() }; if wide.displayID != 0 && !launchingGame() { setUltrawide(0) } }
+    /// (y el monitor virtual se saca: la Mac vuelve a quedar como estaba)
+    func deskOff() {
+        if desktopOn { toggleDesktop() }
+        if launchingGame() { return }
+        if wide.displayID != 0 { setUltrawide(0) }
+        if monitor.displayID != 0 { stopMonitor(); print("[monitor] El visor se fue: monitor virtual quitado") }
+    }
     /// Se está abriendo un juego desde el visor
     private func launchingGame() -> Bool { lock.lock(); defer { lock.unlock() }; return launchingQ != nil || busy }
 
@@ -5308,7 +5343,7 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
         renderQueue.async { renderer.lobby?.requestWinKey(id) }
-    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "unseen"].contains(m.type) {
+    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "unseen", "bye"].contains(m.type) {
         renderQueue.async { renderer.lobby?.handle2D(m) }
     } else if m.type == "pose", let id = m.id, let vs = m.views {
         if Vigia.shared.on { Vigia.shared.lastPoseAt = Date() }

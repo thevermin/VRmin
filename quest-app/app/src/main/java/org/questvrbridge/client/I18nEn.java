@@ -914,6 +914,9 @@ final class I18nEn {
         m.put("Amanecer en el mar", "Sunrise at sea");
         m.put("Prado alpino", "Alpine meadow");
         m.put("Abedules en la nieve", "Birches in the snow");
+        m.put("¿Cerrar la pantalla de la Mac?", "Close the Mac screen?");
+        m.put("El monitor virtual también se va a cerrar.", "The virtual display will close too.");
+        m.put("Cerrar las dos", "Close both");
         m.put("Claustro medieval", "Medieval cloister");
         m.put("Noche estrellada", "Starry night");
         m.put("Modo", "Mode");

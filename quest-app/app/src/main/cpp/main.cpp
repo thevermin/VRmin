@@ -2794,7 +2794,8 @@ static bool initXR(App &app) {
         if (app.xrCreateFoveationProfileFB && app.xrUpdateSwapchainFB) {
             for (int k = 0; k < 2; k++) {
                 XrFoveationLevelProfileCreateInfoFB lv{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
-                lv.level = k == 0 ? XR_FOVEATION_LEVEL_HIGH_FB : XR_FOVEATION_LEVEL_NONE_FB;
+                // (medio: en alto se notaba el salto de una zona a la otra; en medio la diferencia es mucho más sutil)
+                lv.level = k == 0 ? XR_FOVEATION_LEVEL_MEDIUM_FB : XR_FOVEATION_LEVEL_NONE_FB;
                 lv.verticalOffset = 0;
                 lv.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
                 XrFoveationProfileCreateInfoFB pc{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB};
@@ -7800,7 +7801,47 @@ static XrQuaternionf facingTilt(const float pos[3], const float target[3]) {
     return {cy * sx, sy * cx, -sy * sx, cy * cx};
 }
 
+// VRmin OS: el monitor virtual que se cerró recién (al cambiarlo a ancho o ultra ancho se vuelve a abrir): dónde estaba
+static XrPosef g_monLastPose{};
+static float g_monLastWm = 0;
+static double g_monLastAt = 0;
+static void axesOf(const UiPanel *p, float ax[3], float ay[3], float n[3]);
+
+/// VRmin OS: el monitor virtual nunca aparece delante de la pantalla de la Mac: al lado (a la derecha la primera vez).
+/// Si se vuelve a abrir más ancho o más angosto, el borde que da a la pantalla de la Mac queda donde estaba y crece
+/// hacia afuera (así no tapa la principal). Devuelve si lo acomodó.
+static bool placeMonitor(App &app, UiPanel *p) {
+    UiPanel *tv = nullptr;
+    for (UiPanel *q : g_ui) if (q->tv && q->placed && !q->dead) tv = q;
+    if (g_monLastWm > 0 && nowMs() - g_monLastAt < 8000) {
+        float ax[3]; const float ex[3] = {1, 0, 0};
+        rotate(g_monLastPose.orientation, ex, ax);
+        float side = 1.f;   // (de qué lado de la principal estaba: el borde de ese lado queda quieto)
+        if (tv) {
+            const float d[3] = {g_monLastPose.position.x - tv->pose.position.x, 0, g_monLastPose.position.z - tv->pose.position.z};
+            side = dot3(d, ax) >= 0 ? 1.f : -1.f;
+        }
+        const float grow = (p->wm - g_monLastWm) / 2 * side;
+        p->pose = g_monLastPose;
+        p->pose.position.x += ax[0] * grow; p->pose.position.y += ax[1] * grow; p->pose.position.z += ax[2] * grow;
+        p->placed = true;
+        return true;
+    }
+    if (!tv) return false;
+    // la primera vez: a la derecha de la principal, a la misma distancia de vos y con su centro a la misma altura
+    float ax[3], ay[3], n[3]; axesOf(tv, ax, ay, n);
+    const float gap = 0.06f, off = tv->wm / 2 + gap + p->wm / 2;
+    float pos[3] = {tv->pose.position.x + ax[0] * off, tv->pose.position.y, tv->pose.position.z + ax[2] * off};
+    // (girado hacia vos, como las demás ventanas)
+    p->pose.position = {pos[0], pos[1], pos[2]};
+    float head[3] = {app.headPos[0], pos[1], app.headPos[2]};
+    p->pose.orientation = facing(pos, head);
+    p->placed = true;
+    return true;
+}
+
 static void placePanel(App &app, UiPanel *p) {
+    if (p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
@@ -8055,7 +8096,10 @@ static void updateUiPanels(App &app) {
     for (size_t i = 0; i < g_ui.size();) {
         UiPanel *p = g_ui[i];
         if (p->closeAt > 0 && nowMs() - p->closeAt > 190) p->dead = true;
-        if (p->dead) { glFinish(); destroyPanelGL(app, p); delete p; g_ui.erase(g_ui.begin() + i); continue; }
+        if (p->dead) {
+            if (p->id == MONITOR_PANEL && p->placed) { g_monLastPose = p->pose; g_monLastWm = p->wm; g_monLastAt = nowMs(); }
+            glFinish(); destroyPanelGL(app, p); delete p; g_ui.erase(g_ui.begin() + i); continue;
+        }
         i++;
         if (p->openAt == 0 && p->ready && p->placed) p->openAt = nowMs();
         if (p->id == WRIST_MENU_ID && p->placed && g_wristFollow && g_watchNowOk) {
@@ -8826,6 +8870,11 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 float mdt = lastMove ? std::min(0.05f, (time - lastMove) * 1e-9f) : 0.011f;
                 lastMove = time;
                 hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * (1.f + stick.y * 0.02f)));
+                // (agarrada con el mouse por la píldora: la ruedita la aleja o la acerca; solo mientras la agarrás)
+                if (r.mouse && fabsf(mScroll) > 0.01f) {
+                    hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * expf(mScroll * 0.012f)));
+                    mScroll = 0;
+                }
                 float reach = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
                 hp.grabT = std::min(8.f, std::max(0.5f, hp.grabT0 * expf((reach - hp.reach0) * 3.f)));
                 float tgt[3] = {r.o[0] + r.d[0] * hp.grabT + hp.off[0], r.o[1] + r.d[1] * hp.grabT + hp.off[1], r.o[2] + r.d[2] * hp.grabT + hp.off[2]};
@@ -11721,6 +11770,9 @@ static void pollXrEvents(App &app) {
                 xrEndSession(app.session);
                 app.sessionRunning = false;
             } else if (sc->state == XR_SESSION_STATE_EXITING || sc->state == XR_SESSION_STATE_LOSS_PENDING) {
+                // VRmin OS: cerraste la app (desde el inicio de Meta): primero se avisa a la Mac, que vuelve a la normalidad
+                // (saca el monitor virtual y la pantalla ultrawide) sin esperar a que se corte la conexión
+                if (sc->state == XR_SESSION_STATE_EXITING) sendPacket("{\"type\":\"bye\"}");
                 app.exitRequested = true;
             }
         } else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {

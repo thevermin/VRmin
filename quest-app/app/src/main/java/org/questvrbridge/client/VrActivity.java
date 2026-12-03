@@ -1129,6 +1129,16 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         runOnUiThread(() -> {
             if (id == -1) { onTapOutside(); return; }
             if (id == fxOwner) closeFxMenu();
+            // (la pantalla de la Mac con el monitor virtual abierto: primero se avisa que se cierran las dos)
+            if (id == TV_ID && panels.containsKey(WindowUi.MONITOR_ID)) {
+                showAlert(3, I18n.t("¿Cerrar la pantalla de la Mac?"), I18n.t("El monitor virtual también se va a cerrar."),
+                        I18n.t("Cancelar"), I18n.t("Cerrar las dos"), () -> {
+                            rememberWin(TV_ID, false);
+                            closeWindow(WindowUi.MONITOR_ID);
+                            closeTv();
+                        });
+                return;
+            }
             if (id == TV_ID || (id >= GAMES_ID && id <= PHOTOS_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
             if (id == TV_ID) closeTv();
             else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
