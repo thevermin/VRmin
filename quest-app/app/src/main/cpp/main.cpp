@@ -2979,6 +2979,9 @@ struct RealHands {
 };
 static RealHands g_rh;
 static bool g_kbWant = false;   // VRmin OS: estás escribiendo: hace falta el passthrough para ver tu teclado
+// VRmin OS: tus manos (y el teclado) con el passthrough de Meta en vez de las cámaras de VRmin: sin límite, todo el campo
+static bool g_handsMeta = true;
+static bool g_camWanted = false;   // (tus manos se deberían ver ahora)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeTyping(JNIEnv *, jclass) { g_typingUntil = nowMs() + 2500; }
 /// El control virtual de una mano: sus gestos + lo que las macros de la otra mano aprietan en este control
@@ -11184,7 +11187,9 @@ static void renderFrame(App &app) {
         // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
         // (el passthrough de Meta para las manos, solo si las cámaras de VRmin deberían estar dando imágenes y no dan;
         //  pausadas porque no hay manos a la vista, no hace falta nada: el passthrough es de lo que más batería gasta)
-        const bool camMissing = !g_camMode && g_camActive;
+        // (VRmin OS: las manos van siempre con el passthrough de Meta —ve todo el campo del Quest, sin el límite de las
+        //  cámaras de VRmin—: hace falta cada vez que tus manos se deberían ver)
+        const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
                     || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant && !g_camMode);
@@ -11667,8 +11672,8 @@ static void renderFrame(App &app) {
     }
     // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
     //  se cortaba antes, donde la otra cámara sí veía)
-    camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
-                 true);
+    g_camWanted = g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500);
+    camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: con el passthrough de Meta, las cámaras de VRmin quedan apagadas)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.
