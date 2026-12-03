@@ -2936,6 +2936,8 @@ final class DesktopCapture: NSObject, SCStreamOutput {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private(set) var bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// VRmin OS: la resolución real de esa pantalla, si se sabe (el monitor virtual recién cambiado de tamaño)
+    var pixelSize: CGSize?
     private let queue = DispatchQueue(label: "desktop-capture", qos: .userInteractive)
     var failed: String?
     var onFrame: ((CVPixelBuffer) -> Void)?
@@ -2965,7 +2967,11 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             }
             let cfg = SCStreamConfiguration()
             // Resolución real de la pantalla (píxeles, no puntos), hasta 2560 de ancho para que el texto se lea bien
-            let pixW = Double(CGDisplayCopyDisplayMode(d.displayID)?.pixelWidth ?? d.width * 2)
+            var pixW = Double(CGDisplayCopyDisplayMode(d.displayID)?.pixelWidth ?? d.width * 2)
+            if let ps = self.pixelSize, ps.width > pixW {
+                print("[escritorio] macOS informa \(Int(pixW)) de ancho; se captura a su resolución real, \(Int(ps.width))")
+                pixW = Double(ps.width)
+            }
             let pixH = pixW * Double(d.height) / Double(max(d.width, 1))
             // VRmin OS: el límite es de píxeles (lo que entra en el ancho elegido con forma 16:10), hasta 4096 de ancho
             // (el máximo del video): así las ultrawide no quedan bajitas (antes 32:9 salía de 2560 × 720)
@@ -3098,6 +3104,8 @@ final class VirtualMonitor {
     private var modeHeight: UInt32 = 1600
     var hiDPI = true   // (VRmin OS: si macOS no acepta la ultrawide en Retina, se prueba sin)
     var alone = false  // (VRmin OS: el segundo monitor: nunca en espejo. La principal ultrawide sí tiene a la MacBook de espejo)
+    /// La resolución pedida (píxeles): justo después de cambiarla, macOS a veces informa la mitad (sus puntos)
+    private(set) var pixels = CGSize.zero
     // (VRmin OS: la pantalla principal ultrawide es otro monitor virtual, más ancho)
     private let name: String, product: UInt32, maxW: UInt32, maxH: UInt32, maxAspect: Double, mm: NSSize
     init(name: String = "QuestVRBridge", product: UInt32 = 2, maxW: UInt32 = 3840, maxH: UInt32 = 2400, height: UInt32 = 1600,
@@ -3163,7 +3171,7 @@ final class VirtualMonitor {
         _ = Self.set(st, "hiDPI", NSNumber(value: UInt32(hiDPI ? 1 : 0)))   // Retina: el texto se ve al doble de nitidez
         _ = Self.set(st, "modes", [mode])
         let ok = unsafeBitCast(aImp, to: Apply.self)(disp, aSel, st)
-        if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)"); if alone { keepApart(tries: 6) } }
+        if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)"); pixels = CGSize(width: Int(w), height: Int(h)); if alone { keepApart(tries: 6) } }
         return ok
     }
 
@@ -3865,6 +3873,7 @@ final class Lobby {
         (monCapture as? DesktopCapture)?.stop()
         let c = DesktopCapture()
         c.displayID = monitor.displayID
+        if monitor.pixels.width > 0 { c.pixelSize = monitor.pixels }
         let enc = monEncoder!
         c.onFrame = { pb in enc.encode(pb) }
         c.start()

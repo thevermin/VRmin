@@ -4132,11 +4132,11 @@ void main() {
     }
     // borde de la imagen de cada cámara: se desvanece de a poco (arriba, más ancho: ahí la cámara ve menos que vos)
     vec2 uv = cc.z > 0.001 ? cc.xy / cc.z : vec2(-1.0);
-    float w1 = cc.z > 0.001 ? smoothstep(0.0, 0.04 * lim.x, uv.x) * smoothstep(0.0, 0.07 * lim.y, uv.y)
-                            * smoothstep(lim.x, lim.x * 0.96, uv.x) * smoothstep(lim.y, lim.y * 0.93, uv.y) : 0.0;
+    float w1 = cc.z > 0.001 ? smoothstep(0.0, 0.015 * lim.x, uv.x) * smoothstep(0.0, 0.02 * lim.y, uv.y)
+                            * smoothstep(lim.x, lim.x * 0.985, uv.x) * smoothstep(lim.y, lim.y * 0.98, uv.y) : 0.0;
     vec2 uv2 = cc2.z > 0.001 ? cc2.xy / cc2.z : vec2(-1.0);
-    float w2 = (use2 > 0.5 && cc2.z > 0.001) ? smoothstep(0.0, 0.04 * lim2.x, uv2.x) * smoothstep(0.0, 0.07 * lim2.y, uv2.y)
-                            * smoothstep(lim2.x, lim2.x * 0.96, uv2.x) * smoothstep(lim2.y, lim2.y * 0.93, uv2.y) : 0.0;
+    float w2 = (use2 > 0.5 && cc2.z > 0.001) ? smoothstep(0.0, 0.015 * lim2.x, uv2.x) * smoothstep(0.0, 0.02 * lim2.y, uv2.y)
+                            * smoothstep(lim2.x, lim2.x * 0.985, uv2.x) * smoothstep(lim2.y, lim2.y * 0.98, uv2.y) : 0.0;
     float inImg = max(w1, w2);
     if (inImg <= 0.001) discard;
     vec3 dirN = normalize(wp - eye);
