@@ -3707,6 +3707,7 @@ final class Lobby {
         monErr = ""
         if monEncoder == nil { monEncoder = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, streamId: VirtualMonitor.streamId, bitrate: 20_000_000) }
         startMonCapture()
+        print("[monitor] Monitor virtual listo (\(CGDisplayPixelsWide(monitor.displayID))×\(CGDisplayPixelsHigh(monitor.displayID)))")
     }
 
     private func startMonCapture() {

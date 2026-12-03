@@ -76,7 +76,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetSpatial(int id, java.nio.ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float x0, float y0, float x1, float y1);
     static native void nativeSetLayoutFile(String path);
     static native void nativeRestorePanel(int id);
-    static native void nativeSetGaze(boolean on);   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
+    static native void nativeSetGaze(boolean on);
+    static native void nativeSetFxDot(int id, boolean on);   // VRmin OS: el puntito de los efectos (3D y curva)   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
     static native void nativeSetLight(float g);
@@ -864,6 +865,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         Panel p = createPanel(id, dw, dh, 1.6f * dw / 1300f, false);
         if (p == null) return;
         nativeSetClosable(id, true);
+        nativeSetFxDot(id, true);   // (3D y curva)
         p.win = new WindowUi(p.pres.getContext(), new WindowUi.Host() {
             @Override public boolean inVR() { return true; }
             @Override public void close() { closeWindow(id); }
@@ -885,9 +887,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private Panel ensureTv(int pxW, int pxH, boolean askShape) {
         Panel tv = panels.get(TV_ID);
         if (tv != null) return tv;
-        tv = createPanel(TV_ID, Math.round(pxW / DENSITY), Math.round(pxH / DENSITY), 1.6f, true);
+        tv = createPanel(TV_ID, Math.round(pxW / DENSITY), Math.round(pxH / DENSITY), 1.25f, true);   // (1,25 m a 1,8 m: como un monitor grande)
         if (tv == null) return null;
         nativeSetClosable(TV_ID, true);
+        nativeSetFxDot(TV_ID, true);   // (3D y curva)
+        {   // el 3D que elegiste (del menú de los efectos)
+            int m3 = prefs().getInt("3dMode", 0);
+            if (m3 > 0) {
+                nativeSet3DMode(m3);
+                nativeSet3DStrength(prefs().getInt("3dStrength", 30) / 100f * MAX_3D);
+                if (m3 == 1) Link.I.send("{\"type\":\"depth3d\",\"on\":true}");
+            }
+        }
         tv.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // (sin barras negras: ver MenuUi.reportDesk)
         tv.desk = new DeskUi(tv.pres.getContext(), new DeskUi.Host() {
             @Override public void onDeskRect(boolean vis, float x0, float y0, float x1, float y1) { tvDeskRect(vis, x0, y0, x1, y1); }
@@ -1071,6 +1082,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     void onCloseDot(int id) {
         runOnUiThread(() -> {
             if (id == -1) { onTapOutside(); return; }
+            if (id == fxOwner) closeFxMenu();
             if (id == TV_ID || (id >= GAMES_ID && id <= PHOTOS_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
             if (id == TV_ID) closeTv();
             else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
@@ -1296,6 +1308,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Tocaste en el aire (fuera de todo): como en visionOS, se cierra el centro de control, y una pregunta abierta
     /// cuenta como Cancelar (la del código de la Mac no, para no perder lo que escribiste)
     private void onTapOutside() {
+        closeFxMenu();
         if (panels.containsKey(CONTROL_ID)) { OsLog.i("Toque afuera: se cierra el centro de control"); closePanel(CONTROL_ID); }
         if (panels.containsKey(DIALOG_ID) && dialogKind >= 2 && dialogCancel != null) { OsLog.i("Toque afuera: Cancelar"); dialogCancel.run(); }
     }   // 0 ninguna · 1 el código de la Mac · 2 «la Mac no responde» · 3 otra pregunta
@@ -1697,10 +1710,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void setEnvironment(int e) { pickEnvironment(e); }
         @Override public void setOpacity(float a) { WidgetKit.opacity = a; prefs().edit().putFloat("opacity", a).apply(); restyleAll(); }
         @Override public void addDisplay() {
-            MenuUi m = mainMenu();
-            if (m != null) { OsLog.i(m.addMonitorFromBar()); return; }
-            showMacScreen();   // (lo de las pantallas va con la de la Mac: se abre primero)
-            ui.postDelayed(() -> { MenuUi mm = mainMenu(); if (mm != null) OsLog.i(mm.addMonitorFromBar()); }, 800);
+            // un monitor virtual de la Mac, en su propia ventana (los monitores conectados de verdad no: en VRmin OS
+            // se ponen en espejo con la pantalla principal mientras estás en el visor)
+            if (!Link.I.isConnected()) { OsLog.i("Agregar pantalla: sin conexión con la Mac"); return; }
+            if (panels.containsKey(WindowUi.MONITOR_ID)) { nativeResetPanel(WindowUi.MONITOR_ID); return; }   // (ya estaba: al frente)
+            openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", 1600, 1000);
+            OsLog.i("Agregar pantalla: monitor virtual");
         }
         @Override public void setUltrawide(double aspect) {
             prefs().edit().putFloat("ultrawide", (float) aspect).apply();   // (se vuelve a pedir cada vez que abrís la pantalla de la Mac)
@@ -2222,7 +2237,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private android.content.SharedPreferences prefs() { return getSharedPreferences("qvb", Context.MODE_PRIVATE); }
 
     private int mode3D(int id, Panel p) {
-        if (id == TV_ID) return p.menu != null ? p.menu.mode3D() : 0;
+        if (id == TV_ID) return p.menu != null ? p.menu.mode3D() : prefs().getInt("3dMode", 0);
         return p.d3Mode;
     }
 
@@ -2232,14 +2247,21 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private void setMode3D(int id, Panel p, int mode) {
-        if (id == TV_ID) { if (p.menu != null) p.menu.set3DModeFromBar(mode); return; }
+        if (id == TV_ID && p.menu != null) { p.menu.set3DModeFromBar(mode); return; }
+        if (id == TV_ID) {   // VRmin OS (sin el menú de VRmin): lo mismo que hacía él
+            prefs().edit().putInt("3dMode", mode).putBoolean("3d", mode > 0).apply();
+            Link.I.send("{\"type\":\"depth3d\",\"on\":" + (mode == 1) + "}");   // (solo la IA necesita que la Mac calcule la profundidad)
+            nativeSet3DMode(mode);
+            return;
+        }
         p.d3Mode = mode;
         if (p.win != null) p.win.set3D(mode == 1);   // solo la IA necesita que la Mac calcule la profundidad
         nativeSetPanel3D(id, mode, strength3D(id, p) / 100f * MAX_3D);
     }
 
     private void setStrength3D(int id, Panel p, int s) {
-        if (id == TV_ID) { if (p.menu != null) p.menu.set3DStrengthFromBar(s); return; }
+        if (id == TV_ID && p.menu != null) { p.menu.set3DStrengthFromBar(s); return; }
+        if (id == TV_ID) { prefs().edit().putInt("3dStrength", s).apply(); nativeSet3DStrength(s / 100f * MAX_3D); return; }
         p.d3Str = s;
         nativeSetPanel3D(id, p.d3Mode, s / 100f * MAX_3D);
     }
@@ -2253,6 +2275,56 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private MenuUi mainMenu() { Panel tv = panels.get(TV_ID); return tv == null ? null : tv.menu; }
+
+    // ------------------------------------------------------------------ VRmin OS: los efectos de una ventana
+    /// Un puntito a la derecha de la barrita (como el de cerrar, a la izquierda) abre un menú pegado a la ventana, no
+    /// otra ventana: el 3D (apagado, IA, lado a lado o arriba y abajo) y, aparte, la curva.
+    private static final int FX_MENU_ID = 0x2FFFFFB1;
+    private int fxOwner = -1;
+    void onFxDot(int id) { runOnUiThread(() -> { if (fxOwner == id) closeFxMenu(); else openFxMenu(id); }); }
+    private void closeFxMenu() {
+        if (fxOwner < 0) return;
+        fxOwner = -1;
+        closePanel(FX_MENU_ID);
+    }
+    private void openFxMenu(int id) {
+        closeFxMenu();
+        Panel owner = panels.get(id);
+        if (owner == null) return;
+        Panel m = createPanel(FX_MENU_ID, 340, 250, 0.30f, false);
+        if (m == null) return;
+        fxOwner = id;
+        nativeAttachPanel(FX_MENU_ID, id);
+        nativeSetDock(FX_MENU_ID, 2);
+        nativeSetCorner(FX_MENU_ID, 22 * DENSITY);
+        show(m, fxMenuView(m, id, owner));
+    }
+    private View fxMenuView(Panel m, int id, Panel owner) {
+        Context c = m.pres.getContext();
+        android.widget.LinearLayout b = new android.widget.LinearLayout(c);
+        b.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = Ui.dp(c, 16);
+        b.setPadding(pad, Ui.dp(c, 10), pad, pad);
+        b.setBackground(Ui.glass(c, 22, 235));
+        // el 3D: las formas juntas
+        b.addView(OsScreens.section(c, "3D"));
+        final int mode = mode3D(id, owner);
+        b.addView(OsScreens.chips(c, new String[]{I18n.t("Apagado"), I18n.t("IA"), "SBS", I18n.t("Arriba/abajo")}, mode,
+                k -> { setMode3D(id, owner, k); if (fxOwner == id) show(m, fxMenuView(m, id, owner)); }), OsScreens.wrap(c, 0));
+        if (mode == 1) {   // (la intensidad es solo para la IA)
+            android.widget.SeekBar st = seek(c);
+            st.setProgress(strength3D(id, owner));
+            st.setOnSeekBarChangeListener(seekListener(p -> setStrength3D(id, owner, p)));
+            b.addView(st, new android.widget.LinearLayout.LayoutParams(-1, Ui.dp(c, 34)));
+        }
+        // la curva, aparte
+        b.addView(OsScreens.section(c, I18n.t("Curva")));
+        android.widget.SeekBar cv = seek(c);
+        cv.setProgress(owner.curveP);
+        cv.setOnSeekBarChangeListener(seekListener(p -> setCurve(id, owner, p)));
+        b.addView(cv, new android.widget.LinearLayout.LayoutParams(-1, Ui.dp(c, 34)));
+        return b;
+    }
 
     /// Botón que no se puede usar en esta pantalla: gris, y al tocarlo explica por qué
     private static void grey(TextView b, Runnable why) {

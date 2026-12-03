@@ -912,7 +912,6 @@ final class I18nEn {
         m.put("En el visor", "On the headset");
         m.put("En la Mac", "On the Mac");
         m.put("Amanecer en el mar", "Sunrise at sea");
-        m.put("Montañas al alba", "Mountains at dawn");
         m.put("Prado alpino", "Alpine meadow");
         m.put("Modo", "Mode");
         m.put("Oscuro", "Dark");

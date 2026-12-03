@@ -16,10 +16,10 @@ import java.util.Map;
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
     // (fotos de 16K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
-    static final int[] ENVS = {10, 11, 12, 13};
-    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Montañas al alba", "Prado alpino"};
-    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "kiara_1_dawn", "immenstadter_horn"};
-    private static final float[] YAW = {3.14f, 0.63f, 0.31f, 0.75f};   // (qué parte de la foto queda adelante: el mar, el sol, el alba, el valle)
+    static final int[] ENVS = {10, 11, 13};
+    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino"};
+    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "immenstadter_horn"};
+    private static final float[] YAW = {3.14f, 0.63f, 0.75f};   // (qué parte de la foto queda adelante: el mar, el sol, el valle)
 
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
