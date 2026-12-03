@@ -3697,7 +3697,9 @@ final class Lobby {
     private var winScanAt: UInt64 = 0
     private var focusedWin: UInt32 = 0
     private var pendingWins: Set<UInt32> = []   // pedidas antes de tener la lista de ventanas
-    private let monitor: VirtualMonitor = { let m = VirtualMonitor(maxW: 5120, maxAspect: 3.6); m.alone = true; return m }()   // (también ancho y ultra ancho, como la principal; nunca en espejo)
+    // (también ancho y ultra ancho, como la principal; nunca en espejo; sin la variante Retina: con ella, en ancho y ultra
+    //  ancho macOS elegía la mitad —1866 × 800, 1920 × 540— y todo se veía al doble, como estirado)
+    private let monitor: VirtualMonitor = { let m = VirtualMonitor(maxW: 5120, maxAspect: 3.6); m.alone = true; m.hiDPI = false; return m }()
     private var monCapture: AnyObject?
     private var monEncoder: DeskEncoder!
     private var monErr = ""

@@ -4161,9 +4161,9 @@ void main() {
     // borde difuminado: donde la superficie se ve de costado (el contorno de la mano), se vuelve transparente
     vec3 n = normalize(wn);
     vec3 v = normalize(eye - wp);
-    // (VRmin OS: un poco más ancho que antes —el borde se veía muy duro— y nunca menos de unos 2 puntos de pantalla)
+    // (VRmin OS: apenas más suave que antes: el borde se veía muy duro)
     float ndv = abs(dot(n, v));
-    float e0 = 0.0, e1 = max(0.20 + 0.14 * soft, fwidth(ndv) * 2.5);
+    float e0 = 0.0, e1 = 0.14 + 0.14 * soft;
     float a = flatSurf > 0.5 ? alphaV * inImg
                              : smoothstep(e0, e1, ndv) * inImg;   // borde difuminado
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
@@ -9888,7 +9888,7 @@ void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
     vec3 s;
-    float tHit;
+    float tHit, dHit = 1000.0;
     if (fx > 0.5) {
         // con su profundidad, como en visionOS: el punto de la foto que ve tu ojo (corrido de donde estaba la cámara):
         // se busca el punto del rayo que está a la distancia que dice la foto en esa dirección (unas vueltas)
@@ -9899,6 +9899,10 @@ void main() {
             float dd = distAt(s);
             tHit = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
             s = normalize(e + dw * tHit);
+            dHit = dd;
+            // (lejos —el cielo, las montañas— con una vuelta alcanza: moviendo la cabeza unos centímetros, a más de
+            //  25 m el punto casi no cambia. Es más de la mitad de la foto: el lugar cuesta mucho menos)
+            if (dd > 25.0 && lay < 0.5) break;
         }
         if (lay > 0.5) {
             // ¿el punto encontrado es coherente (una vuelta más no lo mueve)? Si no, estás mirando detrás del borde de
@@ -9935,7 +9939,7 @@ void main() {
         vec2 mk = texture(msk, suv).rg;
         // plantas y árboles: un vaivén muy leve (cada zona a su ritmo, como el viento entre las hojas), solo en los
         // árboles lejanos: lo cercano (pasto, arbustos, rocas) queda quieto
-        float far = fx > 0.5 ? smoothstep(15.0, 40.0, distAt(s)) : 0.0;
+        float far = fx > 0.5 ? smoothstep(15.0, 40.0, dHit) : 0.0;
         if (mk.r * far > 0.02) {
             float ph = n2(suv * vec2(90.0, 45.0)) * 6.2831853;
             float sw = sin(time * 1.1 + ph) * 0.6 + sin(time * 2.3 + ph * 1.7) * 0.4;
@@ -11582,8 +11586,7 @@ static void renderFrame(App &app) {
     // (con tu cuarto a la vista, tus manos ya se ven solas: la cámara solo hace falta con una mano cerca de una ventana)
     static double overSeen = 0;
     const bool roomOnly = (g_env == 3 || g_envBlend.load() < 0.001f) && app.hasPassthrough && !g_inGameNow;
-    // (también sirve para saber cuándo hacen falta las dos cámaras: una mano cerca de una ventana)
-    if (app.haveEye && (g_rh.h[0].active || g_rh.h[1].active)) {
+    if (roomOnly && app.haveEye) {
         std::lock_guard<std::mutex> lk(g_uiLock);
         for (int sd = 0; sd < 2; sd++) {
             const RealHands::Hand &H = g_rh.h[sd];
@@ -11601,11 +11604,10 @@ static void renderFrame(App &app) {
             }
         }
     }
-    // (las dos cámaras, una por ojo, cuando se nota: escribiendo en tu teclado real, con una mano cerca de una ventana o en
-    //  un juego —con una sola para los dos ojos se ven planos y la imagen se corta antes—; si no, una: gasta menos)
-    const bool bothCams = g_inGameNow || g_rh.kbShown || g_kbWant || nowMs() - overSeen < 1500;
+    // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
+    //  se cortaba antes, donde la otra cámara sí veía)
     camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
-                 bothCams);
+                 true);
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.
