@@ -1353,7 +1353,7 @@ final class AppModel: ObservableObject {
 // MARK: - Estilo (el mismo de la app del Quest: grafito + ámbar)
 enum Theme {
     static let bg = Color(red: 20 / 255, green: 20 / 255, blue: 22 / 255)
-    static let card = Color.white.opacity(0.055)
+    static let card = Color.white.opacity(0.06)   // (vidrio, como las ventanas del visor)
     static let line = Color.white.opacity(0.08)
     static let text = Color(red: 243 / 255, green: 243 / 255, blue: 244 / 255)
     static let text2 = Color(red: 243 / 255, green: 243 / 255, blue: 244 / 255).opacity(0.62)
@@ -1418,10 +1418,10 @@ struct Card<Content: View>: View {
             }
             content
         }
-        .padding(18)
+        .padding(20)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.line))
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.line))
     }
 }
 
@@ -1434,7 +1434,7 @@ struct Pill: ButtonStyle {
             .font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 14).padding(.vertical, 7)
             .foregroundStyle(primary ? Theme.amberDark : Theme.text)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(primary ? Theme.amber.opacity(c.isPressed ? 0.8 : 1) : Color.white.opacity(c.isPressed ? 0.16 : 0.10)))
+            .background(Capsule(style: .continuous).fill(primary ? Theme.amber.opacity(c.isPressed ? 0.8 : 1) : Color.white.opacity(c.isPressed ? 0.16 : 0.10)))
             .opacity(enabled ? 1 : 0.4)
     }
 }
@@ -1456,56 +1456,50 @@ struct Dot: View {
 // MARK: - Vista
 struct ContentView: View {
     @EnvironmentObject var m: AppModel
-    @State private var showSettings = false
     @State private var showLog = false
     @State private var askReinstall = false
     @State private var showVigiaHelp = false
     @State private var tut: TutPresent? = nil   // tutorial o Ayuda en pantalla
     @State private var gameAdv: SteamGame? = nil   // ajustes de un juego (desde su menú)
-    @State private var tab = "inicio"   // inicio, biblioteca o tienda
+    @State private var tab = "inicio"   // inicio, biblioteca, tienda o ajustes
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                Picker("", selection: $tab) {
-                    Text(L("Inicio")).tag("inicio")
-                    Text(L("Biblioteca")).tag("biblioteca")
-                    Text(L("Tienda")).tag("tienda")
+        // Como visionOS: una barra lateral con las secciones a la izquierda y el contenido en tarjetas de vidrio
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(Theme.line).frame(width: 1)
+            VStack(spacing: 0) {
+                if m.crashNote != nil || m.memoryWarning != nil || m.askWorked != nil || needsSignIn {
+                    notices.padding(.horizontal, 24).padding(.top, 20)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 330)
-            }
-            .padding(.horizontal, 22).padding(.top, 8).padding(.bottom, 12)
-            if m.crashNote != nil || m.memoryWarning != nil || m.askWorked != nil || needsSignIn {
-                notices.padding(.horizontal, 22).padding(.bottom, 12)
-            }
-            Rectangle().fill(Theme.line).frame(height: 1)
-            switch tab {
-            case "biblioteca": LibraryView(gameAdv: $gameAdv)
-            case "tienda": StoreView()
-            default:
-                // (toda la pestaña se desplaza: así los juegos se ven enteros, sin una lista chica con su propia barra)
-                ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // (lo que está abierto ahora, primero: para cerrarlo si no responde)
-                    if !openNow.isEmpty { playingCard }
-                    HStack(alignment: .top, spacing: 16) {
-                        connectionCard
+                switch tab {
+                case "biblioteca": LibraryView(gameAdv: $gameAdv)
+                case "tienda": StoreView()
+                case "ajustes": SettingsView(inline: true)
+                default:
+                    // (toda la pestaña se desplaza: así los juegos se ven enteros, sin una lista chica con su propia barra)
+                    ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        statusCard
+                        // (lo que está abierto ahora, primero: para cerrarlo si no responde)
+                        if !openNow.isEmpty { playingCard }
                         prepCard
+                        HStack(alignment: .top, spacing: 14) {
+                            cableCard
+                            recordCard
+                        }
+                        logSection
                     }
-                    cableCard
-                    recordCard
-                    logSection
-                }
-                .padding(.horizontal, 22).padding(.bottom, 20).padding(.top, 16)
+                    .padding(24)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.bg.ignoresSafeArea())
         .foregroundStyle(Theme.text)
         .tint(Theme.amber)
-        .sheet(isPresented: $showSettings) { SettingsView().environmentObject(m) }
         .sheet(item: $tut) { p in TutorialSheet(p: p) }
         .sheet(item: $gameAdv) { g in GameSettingsSheet(game: g).environmentObject(m) }
         .sheet(item: $m.installAsk) { a in InstallWhereSheet(ask: a).environmentObject(m) }
@@ -1537,77 +1531,112 @@ struct ContentView: View {
         }
     }
 
-    // Logo, estado general y ajustes
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Logo(size: 30)
-            Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
-                .font(.caption).foregroundStyle(Theme.text2)
-                .help(L("Versión de VRmin Host"))
+    // La barra lateral: el logo, las secciones y, abajo, lo que se usa poco (actualizar, ayuda, Ko-fi)
+    private func navItem(_ id: String, _ title: String, _ icon: String) -> some View {
+        Button { tab = id } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 20)
+                Text(title).font(.system(size: 14, weight: tab == id ? .semibold : .regular))
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .foregroundStyle(tab == id ? Theme.text : Theme.text2)
+            .background(Capsule(style: .continuous).fill(tab == id ? Color.white.opacity(0.12) : .clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+    private func sideButton(_ title: String, _ icon: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 20)
+                Text(title).font(.system(size: 13))
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .foregroundStyle(Theme.text2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Logo(size: 24)
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                    .font(.caption).foregroundStyle(Theme.text2)
+                    .help(L("Versión de VRmin Host"))
+            }
+            .padding(.horizontal, 12).padding(.top, 34).padding(.bottom, 14)
+            navItem("inicio", L("Inicio"), "house")
+            navItem("biblioteca", L("Biblioteca"), "gamecontroller")
+            navItem("tienda", L("Tienda"), "bag")
+            navItem("ajustes", L("Ajustes"), "slider.horizontal.3")
             Spacer()
-            if let t = m.busyTask {
-                ProgressView().controlSize(.small)
-                Text(t).font(.callout).foregroundStyle(Theme.text2).lineLimit(1)
-            }
-            // «Lista» solo si de verdad está todo: motor, Steam instalado y abierto. Si falta algo, tocarlo lo hace.
-            let falta = !m.rosetta && !m.engineReady ? L("Falta instalar Rosetta 2") : !m.engineReady ? L("Falta instalar el motor") : !m.steamInstalled ? L("Falta instalar Steam")
-                : !m.steamRunning ? L("Falta abrir Steam") : m.steamStuck ? L("Steam se trabó") : nil
-            let fix: (() -> Void)? = !m.rosetta && !m.engineReady ? { m.run(L("Instalando Rosetta 2"), "instalar_rosetta.sh") }
-                : !m.engineReady || !m.openComposite ? { m.run(L("Instalando el motor"), "instalar_motor.sh") }
-                : !m.steamInstalled ? { m.run(L("Instalando Steam"), "instalar_steam.sh") }
-                : !m.steamRunning ? { m.run(L("Abriendo Steam"), "abrir_steam.sh") }
-                : m.steamStuck ? { m.restartSteam() } : nil
-            Button { fix?() } label: {
+            if let t = m.busyTask {   // (lo que se está haciendo, se ve en cualquier sección)
                 HStack(spacing: 8) {
-                    Dot(on: m.questConnected && falta == nil, warn: falta != nil || (m.serverRunning && !m.questConnected))
-                    Text(falta ?? (m.questConnected ? L("Quest conectado") : m.serverRunning ? L("Esperando al Quest") : L("Lista")))
-                        .font(.system(size: 13, weight: .semibold))
-                    if falta != nil { Image(systemName: "arrow.right.circle.fill").foregroundStyle(Theme.amber) }
+                    ProgressView().controlSize(.small)
+                    Text(t).font(.caption).foregroundStyle(Theme.text2).lineLimit(2)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
+                .padding(.horizontal, 12).padding(.bottom, 8)
             }
-            .buttonStyle(.plain)
-            .disabled(falta == nil || fix == nil || m.busyTask != nil)
-            .help(falta == nil ? "" : L("Tocá para hacerlo ahora"))
             if let n = m.newHost {
                 Button { m.updateHost() } label: {
                     Label(m.hostBack ? L("Volver a la %@ (estable)", n.version) : L("Actualizar a la %@", n.version),
                           systemImage: m.hostBack ? "arrow.uturn.backward.circle.fill" : "arrow.down.circle.fill")
+                        .frame(maxWidth: .infinity)
                 }
                     .buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil)
                     .help(m.hostBack ? L("Tenés una versión beta y elegiste solo versiones estables: se baja la estable, se cierra esta y se abre la otra.")
                                      : L("Hay una versión nueva de VRmin Host: se baja, se cierra esta y se abre la nueva."))
+                    .padding(.bottom, 6)
             }
+            sideButton(L("Ayuda"), "questionmark.circle") { tut = TutPresent(tut: nil) }
             // Apoyar el proyecto (VRmin es gratis)
-            Button { NSWorkspace.shared.open(URL(string: "https://ko-fi.com/thevermin")!) } label: {
-                Label(L("Apoyar en Ko-fi"), systemImage: "cup.and.saucer.fill")
-            }
-                .buttonStyle(Pill(primary: true))
+            sideButton(L("Apoyar en Ko-fi"), "cup.and.saucer") { NSWorkspace.shared.open(URL(string: "https://ko-fi.com/thevermin")!) }
                 .help(L("VRmin es gratis. Si te sirve, podés invitarme un café en Ko-fi"))
-            Button { tut = TutPresent(tut: nil) } label: { Image(systemName: "questionmark.circle") }
-                .buttonStyle(Pill())
-                .help(L("Ayuda"))
-                .accessibilityLabel(L("Ayuda"))
-            Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
-                .buttonStyle(Pill())
-                .help(L("Ajustes"))
-                .accessibilityLabel(L("Ajustes"))
         }
+        .padding(.horizontal, 10).padding(.bottom, 14)
+        .frame(width: 200)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.white.opacity(0.025))
     }
 
-    private var connectionCard: some View {
-        Card(title: L("Conexión"), icon: "visionpro") {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: m.questConnected ? "checkmark.circle.fill" : "wifi")
-                    .font(.system(size: 26)).foregroundStyle(m.questConnected ? Theme.amber : Theme.text2)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(m.questConnected ? L("El Quest está usando esta Mac") : L("Abrí VRmin en el Quest y tocá Conectar"))
-                        .font(.system(size: 17, weight: .semibold))
-                    Text(m.questConnected ? L("Se desconecta sola cuando cerrás esta app.")
-                         : L("No hace falta tocar nada acá: la Mac se prepara sola cuando el Quest se conecta."))
-                        .font(.callout).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+    /// Arriba de todo, grande: cómo está todo (el Quest, y si falta algo, el botón para hacerlo)
+    private var statusCard: some View {
+        // «Listo» solo si de verdad está todo: motor, Steam instalado y abierto. Si falta algo, el botón lo hace.
+        let falta = !m.rosetta && !m.engineReady ? L("Falta instalar Rosetta 2") : !m.engineReady ? L("Falta instalar el motor") : !m.steamInstalled ? L("Falta instalar Steam")
+            : !m.steamRunning ? L("Falta abrir Steam") : m.steamStuck ? L("Steam se trabó") : nil
+        let fix: (() -> Void)? = !m.rosetta && !m.engineReady ? { m.run(L("Instalando Rosetta 2"), "instalar_rosetta.sh") }
+            : !m.engineReady || !m.openComposite ? { m.run(L("Instalando el motor"), "instalar_motor.sh") }
+            : !m.steamInstalled ? { m.run(L("Instalando Steam"), "instalar_steam.sh") }
+            : !m.steamRunning ? { m.run(L("Abriendo Steam"), "abrir_steam.sh") }
+            : m.steamStuck ? { m.restartSteam() } : nil
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 16) {
+                ZStack {
+                    Circle().fill(m.questConnected ? Theme.amber.opacity(0.22) : Color.white.opacity(0.08))
+                    Image(systemName: m.questConnected ? "visionpro" : "wifi")
+                        .font(.system(size: 24)).foregroundStyle(m.questConnected ? Theme.amberText : Theme.text2)
                 }
+                .frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(m.questConnected ? L("Quest conectado") : m.serverRunning ? L("Esperando al Quest") : L("Lista"))
+                        .font(.system(size: 22, weight: .semibold))
+                    Text(m.questConnected ? L("El Quest está usando esta Mac") : L("Abrí VRmin en el Quest y tocá Conectar"))
+                        .font(.callout).foregroundStyle(Theme.text2)
+                }
+                Spacer()
+            }
+            if let falta {   // (lo que falta, con un solo botón para hacerlo)
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.amber)
+                    Text(falta).font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    if let fix { Button(L("Hacerlo ahora")) { fix() }.buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil) }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.amber.opacity(0.1)))
             }
             if m.cableOnly {   // (antes se elegía acá; ahora se elige en el Quest)
                 HStack {
@@ -1615,19 +1644,22 @@ struct ContentView: View {
                     Spacer()
                     Button(L("Desactivar")) { m.cableOnly = false }.buttonStyle(Pill())
                 }
-            } else {
-                Text(L("¿Solo por cable USB-C? Se elige en el Quest: Ajustes › General."))
-                    .font(.caption).foregroundStyle(Theme.text2)
             }
-            HStack(spacing: 10) {
-                if m.audioOK {
-                    Label(L("Sonido OK"), systemImage: "speaker.wave.2.fill").font(.caption).foregroundStyle(Theme.amberText)
-                }
-                if !m.statsLine.isEmpty {
-                    Text(m.statsLine).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text2).lineLimit(2)
+            if m.audioOK || !m.statsLine.isEmpty {
+                HStack(spacing: 10) {
+                    if m.audioOK {
+                        Label(L("Sonido OK"), systemImage: "speaker.wave.2.fill").font(.caption).foregroundStyle(Theme.amberText)
+                    }
+                    if !m.statsLine.isEmpty {
+                        Text(m.statsLine).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text2).lineLimit(2)
+                    }
                 }
             }
         }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Theme.line))
     }
 
     private func row<A: View>(_ title: String, _ ok: Bool, _ status: String, warn: Bool = false,
@@ -2189,6 +2221,7 @@ struct GameSettingsSheet: View {
 struct SettingsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
+    var inline = false   // (en la barra lateral, como una sección más: sin «Listo»)
     @State private var askReinstallAll = false
 
     private func group<C: View>(_ title: String, _ hint: String? = nil, @ViewBuilder _ c: () -> C) -> some View {
@@ -2248,7 +2281,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Ajustes")).font(.system(size: 22, weight: .bold))
                 Spacer()
-                Button(L("Listo")) { dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction)
+                if !inline { Button(L("Listo")) { dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction) }
             }
 
             Card(title: L("Calidad de los juegos VR"), icon: "dial.medium") {
@@ -2390,10 +2423,11 @@ struct SettingsView: View {
             Text("VRmin by thevermin · github.com/thevermin/vrmin · GPL-3.0")
                 .font(.caption).foregroundStyle(Theme.text2)
         }
-        .padding(22)
+        .padding(24)
+        .frame(maxWidth: inline ? 680 : .infinity, alignment: .leading)
         }   // (ScrollView: con «Avanzado», los ajustes no entran en una pantalla chica)
-        .frame(width: 560)
-        .frame(maxHeight: 760)
+        .frame(width: inline ? nil : 560)
+        .frame(maxWidth: .infinity, maxHeight: inline ? .infinity : 760, alignment: .topLeading)
         .onDisappear { if m.pendingRestart && m.openGames.isEmpty { m.restartServer() } }
         .background(Theme.bg)
         .foregroundStyle(Theme.text)

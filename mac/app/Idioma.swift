@@ -215,6 +215,7 @@ private let EN: [String: String] = [
     "Sin instalar": "Not installed",
     "Listo": "Done",
     "Lista": "Ready",
+    "Hacerlo ahora": "Do it now",
     "Instalado": "Installed",
     "Falta una parte (OpenComposite)": "One part is missing (OpenComposite)",
     "Completar": "Complete",
