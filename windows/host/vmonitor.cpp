@@ -7,6 +7,7 @@
 #include <urlmon.h>
 #include <bcrypt.h>
 #include <thread>
+#include <cmath>
 
 static const wchar_t *VDD_URL = L"https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip";
 static const char *VDD_SHA256 = "e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a";
@@ -40,31 +41,71 @@ uint32_t vmonDisplayId() {
     return p ? DISPLAY_BIT | (uint32_t)_wtoi(p + 7) : 0;
 }
 
-/// Lo pone en el escritorio (a la derecha de todo, 1920×1080 o lo más parecido que ofrezca) o lo saca
+static double g_aspect = 16.0 / 9;   // la forma que pidió el visor (normal, wide o ultrawide)
+static std::string g_side = "r";     // de qué lado de la pantalla principal está en el visor, y cuánto corrido
+static double g_off = 0;
+
+/// Lo pone en el escritorio o lo saca. La resolución: la que ofrezca el driver con la forma más parecida a la pedida
+/// (1920×1080 en la normal); el lugar: pegado a la pantalla principal del visor del mismo lado que en el visor
 static bool attach(const std::wstring &dev, bool on) {
     DEVMODEW dm{};
     dm.dmSize = sizeof dm;
     dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
     if (on) {
+        double aspect, off;
+        std::string side;
+        { std::lock_guard<std::mutex> g(vLock); aspect = g_aspect; side = g_side; off = g_off; }
         DWORD bw = 0, bh = 0;
+        double best = 1e9;
         DEVMODEW m{};
         m.dmSize = sizeof m;
         for (DWORD i = 0; EnumDisplaySettingsW(dev.c_str(), i, &m); i++) {
-            bool exact = m.dmPelsWidth == 1920 && m.dmPelsHeight == 1080;
-            bool better = m.dmPelsWidth <= 2560 && m.dmPelsWidth * 9 == m.dmPelsHeight * 16 && m.dmPelsWidth > bw;
-            if (exact || (bw != 1920 && better)) { bw = m.dmPelsWidth; bh = m.dmPelsHeight; }
-            if (!bw && i == 0) { bw = m.dmPelsWidth; bh = m.dmPelsHeight; }
+            if (m.dmPelsWidth > 5120 || m.dmPelsHeight < 720) continue;
+            // (la forma manda; entre las de la misma forma, la de altura más cerca de 1080)
+            double cost = std::fabs(std::log((double)m.dmPelsWidth / m.dmPelsHeight / aspect)) * 10 + std::fabs((double)m.dmPelsHeight - 1080) / 1080;
+            if (cost < best - 1e-6) { best = cost; bw = m.dmPelsWidth; bh = m.dmPelsHeight; }
         }
         dm.dmPelsWidth = bw ? bw : 1920;
         dm.dmPelsHeight = bh ? bh : 1080;
-        dm.dmPosition.x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        dm.dmPosition.y = 0;
+        const RECT mb = deskBoundsNow();
+        const long w = dm.dmPelsWidth, h = dm.dmPelsHeight, mw = mb.right - mb.left, mh = mb.bottom - mb.top;
+        long x = mb.right, y = mb.top + mh / 2 + (long)(off * mh) - h / 2;
+        if (side == "l") x = mb.left - w;
+        if (side == "u" || side == "d") { x = mb.left + mw / 2 + (long)(off * mw) - w / 2; y = side == "u" ? mb.top - h : mb.bottom; }
+        // (que se toquen aunque esté muy corrido: Windows pide que las pantallas compartan algo de borde)
+        if (side == "u" || side == "d") x = std::min(std::max(x, mb.left - w + 100), mb.right - 100);
+        else y = std::min(std::max(y, mb.top - h + 100), mb.bottom - 100);
+        dm.dmPosition.x = x;
+        dm.dmPosition.y = y;
     }
     LONG r = ChangeDisplaySettingsExW(dev.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
     if (r == DISP_CHANGE_SUCCESSFUL) r = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
     if (r != DISP_CHANGE_SUCCESSFUL) logmsg("[monitor] Windows didn't %s the virtual monitor (code %ld)", on ? "add" : "remove", r);
-    else logmsg("[monitor] Virtual monitor %s%s", on ? "added to the desktop: " : "removed from the desktop", on ? (std::to_string(dm.dmPelsWidth) + "x" + std::to_string(dm.dmPelsHeight)).c_str() : "");
+    else if (on) logmsg("[monitor] Virtual monitor on the desktop: %lux%lu at %ld,%ld", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmPosition.x, dm.dmPosition.y);
+    else logmsg("[monitor] Virtual monitor removed from the desktop");
     return r == DISP_CHANGE_SUCCESSFUL;
+}
+
+/// El visor cambió la forma del monitor (normal, wide, ultrawide): otra resolución del driver
+void vmonFit(double aspect) {
+    {
+        std::lock_guard<std::mutex> g(vLock);
+        if (std::fabs(aspect - g_aspect) < 0.01) return;
+        g_aspect = aspect;
+        if (!g_on) return;
+    }
+    attach(vddDevice(), true);
+}
+
+/// El visor movió el monitor a otro lado de la pantalla principal: en la PC también, así el mouse cruza por el mismo borde
+void vmonArrange(const std::string &side, double off) {
+    {
+        std::lock_guard<std::mutex> g(vLock);
+        if (side == g_side && std::fabs(off - g_off) < 0.02) return;
+        g_side = side; g_off = off;
+        if (!g_on) return;
+    }
+    attach(vddDevice(), true);
 }
 
 static void setOurs(bool v) {

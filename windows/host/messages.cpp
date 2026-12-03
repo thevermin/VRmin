@@ -2,6 +2,7 @@
 #include "host.h"
 #include <dxgi.h>
 #include <thread>
+#include <set>
 
 static std::atomic<bool> mode2D{false}, uiInHeadset{false}, hiddenSent{false};
 static std::string pcModel, g_gpu;
@@ -33,7 +34,13 @@ int pcVram() { return pcVramMb; }
 std::string pcGpuName() { return g_gpu.empty() ? "?" : g_gpu + " (" + std::to_string(pcVramMb) + " MB)"; }
 bool lobbyInGame() { return gameActive(); }
 
-void questOnConnect() { mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
+static std::string g_wideErr;
+static std::mutex unseenLock;
+static std::set<uint32_t> g_unseen;
+/// Esa pantalla (0: la principal) no se ve ahora en el visor: alcanza con 4 cuadros por segundo
+bool streamUnseen(uint32_t id) { std::lock_guard<std::mutex> g(unseenLock); return g_unseen.count(id) > 0; }
+
+void questOnConnect() { { std::lock_guard<std::mutex> g(unseenLock); g_unseen.clear(); } mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
 void questOnDisconnect() {}
 
 void settingsApply(const Json &m) {
@@ -130,6 +137,25 @@ void handleQuestMessage(const std::string &line) {
         else { depthSetDesktop(on); logmsg("[3D] Desktop in 3D: %s", on ? "on" : "off"); }
     } else if (t == "monitor") {
         vmonSet(m["on"].boolean(false));
+    } else if (t == "unseen") {   // (las pantallas que no se ven en el visor: se mandan a 4 por segundo)
+        std::set<uint32_t> l;
+        for (auto &x : m["unseen"].a) l.insert((uint32_t)x.num(0));
+        std::lock_guard<std::mutex> g(unseenLock);
+        g_unseen = l;
+    } else if (t == "clip") {
+        clipSet(m["text"].str());
+    } else if (t == "ultrawide") {
+        // (en la Mac la pantalla principal pasa a ultrawide con una pantalla virtual; en Windows el driver tiene una
+        // sola y la usa el monitor virtual)
+        g_wideErr = m["aspect"].num(0) > 0 ? tr("La pantalla principal ultrawide todavía no está en Windows", "The ultrawide main screen isn't available on Windows yet") : "";
+    } else if (t == "monpos") {
+        vmonArrange(m["side"].str("r"), m["off"].num(0));
+    } else if (t == "vmouse") {
+        vmouseMessage(m);
+    } else if (t == "bye") {   // (se cerró la app del visor: la pantalla y el monitor virtual se apagan)
+        logmsg("[room] The headset app closed");
+        deskSetOn(false);
+        if (vmonOn()) vmonSet(false);
     }
 }
 
@@ -181,7 +207,7 @@ static void lobbyThread() {
         Json o = Json::object();
         o.set("type", "lobby2d").set("launching", gamesLaunchingInfo(active)).set("game", active).set("gameName", active ? gamesRunningName() : std::string())
          .set("macModel", pcModel).set("busy", gamesBusy()).set("status", gamesStatus()).set("desk", deskOn()).set("deskErr", deskError())
-         .set("depth3d", depthEnabled()).set("depthStatus", depthStatus()).set("cfg", cfg).set("games", games).set("monitor", vmonOn())
+         .set("depth3d", depthEnabled()).set("depthStatus", depthStatus()).set("cfg", cfg).set("games", games).set("monitor", vmonOn()).set("ultrawideErr", g_wideErr).set("mouseErr", vmouseProblem())
          .set("monitorErr", vmonError()).set("displays", others)
          .set("mainDisplay", mainD).set("deskDisplay", (double)deskDisplayId()).set("monitorId", (double)vmonDisplayId()).set("typing", typingActive()).set("vigia", sentinelOn()).set("ll", Json::array())
          .set("perf", active ? perfSnapshot() : Json::object()).set("adv", profilesState()).set("windows", windowsListJson()).set("os", "windows")

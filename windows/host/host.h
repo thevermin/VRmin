@@ -158,6 +158,7 @@ struct DisplayCapture {
     std::function<uint32_t()> target;    // el monitor (0: el principal)
 };
 void displayCaptureLoop(const DisplayCapture &c);
+bool streamUnseen(uint32_t id);   // esa pantalla (0: la principal) no se ve en el visor: 4 cuadros por segundo
 void mouseAt(const RECT &r, float u, float v, const Json &down, float scroll);   // el mouse del Quest en ese rectángulo de la pantalla
 
 // ---------- Ventanas sueltas (windows.cpp): cada ventana o monitor de la PC en su propia pantalla del Quest ----------
@@ -168,6 +169,7 @@ void winResize(uint32_t sid, int qw, int qh);
 void winSwap(uint32_t sid, uint32_t to);
 void winSelfTest();   // (prueba: anota los monitores y ventanas que ve y si puede capturar una)
 std::vector<DisplayInfo> displaysList();      // los monitores de la PC
+RECT deskBoundsNow();                         // la pantalla que se ve en el visor (coordenadas del escritorio)
 uint32_t deskDisplayId();                     // el que se ve en la pantalla principal del Quest
 void deskSetDisplay(uint32_t id);
 void typeKeys(const Json &m);
@@ -240,6 +242,17 @@ bool depthEnabled();
 std::string depthStatus();
 void depthSelfTest();
 
+// ---------- Portapapeles compartido con el visor (clip.cpp) ----------
+void clipStart();
+void clipSet(const std::string &text);
+
+// ---------- El mouse de la PC pasa al visor por los bordes (vmouse.cpp) ----------
+void vmouseStart();
+void vmouseSetActive(bool on);
+void vmouseMessage(const Json &m);
+void vmouseCleanup();
+std::string vmouseProblem();                  // (para el visor, si no se pudo)
+
 // ---------- Monitor virtual (vmonitor.cpp, con Virtual Display Driver) ----------
 static const uint32_t VMON_SID = 0x7FFF0002;   // la ventana del Quest del monitor virtual (como en la Mac)
 void vmonStart();
@@ -249,6 +262,8 @@ bool vmonOn();
 bool vmonInstalled();
 uint32_t vmonDisplayId();                     // su número de pantalla mientras está abierto (0 si no)
 std::string vmonError();
+void vmonFit(double aspect);                  // la forma que pidió el visor (normal, wide, ultrawide)
+void vmonArrange(const std::string &side, double off);   // de qué lado de la principal está en el visor
 Json vmonState();                             // {installed, on, busy}
 bool vmonInstall();
 
