@@ -122,6 +122,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetCurve(int id, float amount);
     static native float nativeGetCurve(int id);   // VRmin OS: la curva de ahora (0–1)
     static native void nativeSetPanoBg(int env, java.nio.ByteBuffer dep, int w, int h);   // VRmin OS: la capa de atrás de un lugar
+    static native void nativeSetNativeMon(boolean on);   // VRmin OS: el monitor virtual, decodificado en el visor
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
@@ -899,7 +900,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(id) || id == TV_ID) return;
         float k = Math.min(1.0f, 1300f / Math.max(w, h));
         int dw = Math.max(400, Math.round(w * k)), dh = Math.max(300, Math.round(h * k));
-        Panel p = createPanel(id, dw, dh, 1.6f * dw / 1300f, false);
+        float meters = 1.6f * dw / 1300f;
+        // (el monitor virtual, de la misma altura que la pantalla de la Mac: se ve del mismo tamaño; ancho o ultra ancho, más ancho)
+        float th = id == WindowUi.MONITOR_ID ? nativePanelHeight(TV_ID) : 0f;
+        if (th > 0.2f) meters = th * dw / dh;
+        Panel p = createPanel(id, dw, dh, meters, false);
         if (p == null) return;
         nativeSetClosable(id, true);
         nativeSetFxDot(id, true);   // (3D y curva)
@@ -913,7 +918,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         roundCorners(id, p.win.videoView());
         p.win.start();
         // el monitor virtual ancho o ultra ancho, curvado como la pantalla de la Mac (te rodea: curva de 1,5 m de radio)
-        if (id == WindowUi.MONITOR_ID && (double) dw / dh >= 1.9) nativeSetCurve(id, Math.min(1f, 1.6f * dw / 1300f / (1.5f * 2.1f)));
+        if (id == WindowUi.MONITOR_ID && (double) dw / dh >= 1.9) nativeSetCurve(id, Math.min(1f, meters / (1.5f * 2.1f)));
     }
 
     // ------------------------------------------------------------------ widgets (VRmin OS)
@@ -1433,7 +1438,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (connectAt != at || Link.I.isConnected() || pairMac != null) return;
             connectAt = 0;
             OsLog.i("La Mac no responde: " + m.name);
-            showAlert(2, I18n.t("La Mac no responde"), I18n.t("¿Está abierto VRmin OS Host en la Mac, en la misma red?"),
+            showAlert(2, I18n.t("La Mac no responde"), I18n.t("¿Está abierto VRmin Host en la Mac, en la misma red?"),
                     I18n.t("Cancelar"), I18n.t("Reintentar"), () -> osActions.disconnect(), () -> osActions.connect(m));
         }, 10000);
     }

@@ -14,11 +14,11 @@ android {
     compileSdk 34
     defaultConfig {
         // VRmin OS (rama «os»): una app aparte, que se instala al lado de VRmin sin pisarla
-        applicationId 'com.vrmin.os'
+        applicationId 'com.vrmin.app'
         minSdk 29
         targetSdk 34   // (la tienda de Meta lo pide para las apps creadas desde marzo de 2026)
-        versionCode 105
-        versionName '1.05-os'
+        versionCode 106
+        versionName '1.06'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared' } }
         // App ID de la tienda (Developer Dashboard → Development → API). Vacío = sin verificar la compra (versiones de prueba)
@@ -51,7 +51,7 @@ android {
         release { debuggable false; minifyEnabled false; signingConfig claveTienda ? signingConfigs.tienda : (hayFija ? signingConfigs.fija : signingConfigs.debug) }
     }
     applicationVariants.all { v ->
-        v.outputs.all { outputFileName = "VRmin-OS-${v.versionName}${v.buildType.name == 'release' ? '' : '-prueba'}.apk" }
+        v.outputs.all { outputFileName = "VRmin-${v.versionName}${v.buildType.name == 'release' ? '' : '-prueba'}.apk" }
     }
     packagingOptions { jniLibs { useLegacyPackaging true } }
     // La revisión automática de Android para versiones de distribución no aplica a una app de visor (pantalla virtual, sin teléfono)

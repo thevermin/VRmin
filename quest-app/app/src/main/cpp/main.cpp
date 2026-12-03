@@ -807,6 +807,59 @@ static void receiveDesk(const uint8_t *p, size_t n) {
     if (askKey) requestDeskKey();
 }
 
+// VRmin OS: el monitor virtual, decodificado acá como la pantalla principal (antes pasaba por una vista de Android
+// dentro de la ventana, y esa vista se copiaba al visor: un par de cuadros de demora que la principal no tiene)
+static std::atomic<bool> g_nativeMon{false};
+static std::mutex g_monLock;
+static AMediaCodec *g_monCodec = nullptr;
+static AImageReader *g_monReader = nullptr;
+static int g_monW = 0, g_monH = 0;
+static std::atomic<int> g_monWantW{0}, g_monWantH{0};
+static std::atomic<bool> g_monNeedKey{true};
+static const uint32_t MON_STREAM = 0x7FFF0002u;
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetNativeMon(JNIEnv *, jclass, jboolean on) { g_nativeMon = on; if (on) g_monNeedKey = true; }
+
+static void requestMonKey() {
+    static double last = 0;
+    g_monNeedKey = true;
+    if (nowMs() - last < 300) return;
+    last = nowMs();
+    sendPacket("{\"type\":\"winkey\",\"id\":2147418114}");
+}
+
+/// [8][id u32][key u8][w u16][h u16] + H.264 Annex-B
+static void receiveMon(const uint8_t *p, size_t n) {
+    if (n < 11) return;
+    const bool key = p[5] == 1;
+    const int w = p[6] << 8 | p[7], h = p[8] << 8 | p[9];
+    if (w < 64 || h < 64 || w > 4096 || h > 4096) return;
+    g_monWantW = w; g_monWantH = h;
+    bool askKey = false;
+    {
+        std::lock_guard<std::mutex> lk(g_monLock);
+        if (!g_monCodec || w != g_monW || h != g_monH) return;
+        if (g_monNeedKey && !key) askKey = true;
+        else {
+            ssize_t idx = AMediaCodec_dequeueInputBuffer(g_monCodec, 4000);
+            if (idx < 0) askKey = true;
+            else {
+                size_t cap = 0;
+                uint8_t *buf = AMediaCodec_getInputBuffer(g_monCodec, (size_t)idx, &cap);
+                const size_t len = n - 10;
+                if (!buf || len > cap) { AMediaCodec_queueInputBuffer(g_monCodec, (size_t)idx, 0, 0, 0, 0); askKey = true; }
+                else {
+                    memcpy(buf, p + 10, len);
+                    static uint64_t ts = 0;
+                    AMediaCodec_queueInputBuffer(g_monCodec, (size_t)idx, 0, len, ++ts, 0);
+                    if (key) g_monNeedKey = false;
+                }
+            }
+        }
+    }
+    if (askKey) requestMonKey();
+}
+
 // ---------------------------------------------------------------------------
 // Puente con la parte Java (VrActivity): el menú y las ventanas de la sala son interfaz de Android
 // dibujada en pantallas virtuales; acá se muestran como paneles y se les manda el puntero.
@@ -1967,7 +2020,11 @@ static void networkLoop() {
                     if (g_nativeDesk) { receiveDesk(buf.data(), n); javaPacket(buf.data(), std::min<size_t>(n, 7)); }   // (a Java solo el tamaño)
                     else javaPacket(buf.data(), n);
                     break;
-                case 8: javaPacket(buf.data(), n); break;   // ventanas: las muestra la interfaz Java
+                case 8:   // ventanas: las muestra la interfaz Java (el monitor virtual, acá: a Java solo el tamaño)
+                    if (g_nativeMon && n > 10 && ((uint32_t)buf[1] << 24 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 8 | buf[4]) == MON_STREAM) {
+                        receiveMon(buf.data(), n); javaPacket(buf.data(), 10);
+                    } else javaPacket(buf.data(), n);
+                    break;
                 case 9: receiveDepth(buf.data(), n); break;          // profundidad para el 3D
                 case 10: javaPacket(buf.data(), n); break;           // VRmin OS: fotos de la Mac (las muestra la app Fotos)
                 case 3: {
@@ -2230,6 +2287,10 @@ struct App {
     float deskSx = 1, deskSy = 1;
     GLuint deskTex = 0;
     std::deque<Held> deskHeld;
+    bool monReady = false, monNew = false;   // VRmin OS: el monitor virtual (decodificado acá)
+    float monSx = 1, monSy = 1;
+    GLuint monTex = 0;
+    std::deque<Held> monHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
     GLint uVP = -1, uCol = -1, uRound = -1, uAspect = -1, uSoft = -1;
     GLint uSx = -1, uSy = -1, uKeepA = -1, uCorner = -1, uCRect = -1;
@@ -2467,7 +2528,7 @@ void main() {
     // "flow" (sampler2D) siempre en la unidad 1: si quedara en la 0 junto a "tex" (externa), ningún dibujo con este programa funciona
     glUseProgram(app.prog); glUniform1i(app.uFlow, 1); glUniform2f(app.uFlowK, 0.f, 0.f); glUseProgram(0);
     glGenVertexArrays(1, &app.vao);
-    for (GLuint *t : {&app.tex, &app.deskTex, &app.uiTex}) {
+    for (GLuint *t : {&app.tex, &app.deskTex, &app.uiTex, &app.monTex}) {
         glGenTextures(1, t);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, *t);
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -4054,15 +4115,28 @@ in vec3 cc2;
 in vec3 wn;
 in vec3 wp;
 out vec4 color;
+// (VRmin OS) cuánto queda de la mano dibujada en ese punto: sobre tu teclado real no se dibuja (ahí está tu mano real)
+float kbKeep() {
+    if (kbOn <= 0.0 || flatSurf > 0.5) return 1.0;
+    vec3 dv = wp - eye;
+    if (dv.y >= -0.001) return 1.0;
+    vec3 p = eye + dv * ((kbC.y - eye.y) / dv.y) - kbC;
+    vec2 q = abs(vec2(dot(p, kbR), dot(p, kbF))) - kbH + 0.12;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;
+    return 1.0 - (1.0 - smoothstep(-0.06, 0.10, sd)) * kbOn;
+}
 void main() {
-    if (depthOnly > 0.5 && depthOnly < 1.5) { color = vec4(0.0); return; }
+    if (depthOnly > 0.5 && depthOnly < 1.5) {
+        if (kbKeep() < 0.5) discard;
+        color = vec4(0.0); return;
+    }
     // borde de la imagen de cada cámara: se desvanece de a poco (arriba, más ancho: ahí la cámara ve menos que vos)
     vec2 uv = cc.z > 0.001 ? cc.xy / cc.z : vec2(-1.0);
-    float w1 = cc.z > 0.001 ? smoothstep(0.0, 0.08 * lim.x, uv.x) * smoothstep(0.0, 0.14 * lim.y, uv.y)
-                            * smoothstep(lim.x, lim.x * 0.92, uv.x) * smoothstep(lim.y, lim.y * 0.86, uv.y) : 0.0;
+    float w1 = cc.z > 0.001 ? smoothstep(0.0, 0.04 * lim.x, uv.x) * smoothstep(0.0, 0.07 * lim.y, uv.y)
+                            * smoothstep(lim.x, lim.x * 0.96, uv.x) * smoothstep(lim.y, lim.y * 0.93, uv.y) : 0.0;
     vec2 uv2 = cc2.z > 0.001 ? cc2.xy / cc2.z : vec2(-1.0);
-    float w2 = (use2 > 0.5 && cc2.z > 0.001) ? smoothstep(0.0, 0.08 * lim2.x, uv2.x) * smoothstep(0.0, 0.14 * lim2.y, uv2.y)
-                            * smoothstep(lim2.x, lim2.x * 0.92, uv2.x) * smoothstep(lim2.y, lim2.y * 0.86, uv2.y) : 0.0;
+    float w2 = (use2 > 0.5 && cc2.z > 0.001) ? smoothstep(0.0, 0.04 * lim2.x, uv2.x) * smoothstep(0.0, 0.07 * lim2.y, uv2.y)
+                            * smoothstep(lim2.x, lim2.x * 0.96, uv2.x) * smoothstep(lim2.y, lim2.y * 0.93, uv2.y) : 0.0;
     float inImg = max(w1, w2);
     if (inImg <= 0.001) discard;
     vec3 dirN = normalize(wp - eye);
@@ -4091,16 +4165,7 @@ void main() {
     float a = flatSurf > 0.5 ? alphaV * inImg
                              : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
-    if (kbOn > 0.0) {
-        // la misma forma que la abertura del teclado (donde tu vista llega al plano del teclado): ahí se ve tu mano real
-        vec3 dv = wp - eye;
-        if (dv.y < -0.001) {
-            vec3 p = eye + dv * ((kbC.y - eye.y) / dv.y) - kbC;
-            vec2 q = abs(vec2(dot(p, kbR), dot(p, kbF))) - kbH + 0.12;
-            float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;
-            a *= 1.0 - (1.0 - smoothstep(-0.06, 0.10, sd)) * kbOn;
-        }
-    }
+    a *= kbKeep();   // (la misma forma que el teclado: ahí se ve tu mano real)
     if (depthOnly > 1.5) { color = vec4(0.0, 0.0, 0.0, a); return; }
     // color: mezcla de las dos cámaras según cuánto ve cada una ese punto
     // color: una sola cámara (la de este ojo); la otra solo donde la primera no ve (así no se ve doble)
@@ -4975,6 +5040,89 @@ static void updateList(App &app) {
 static void releaseDeskImages(App &app) {
     for (auto &h : app.deskHeld) { app.destroyImage(app.display, h.egl); AImage_delete(h.img); }
     app.deskHeld.clear();
+}
+
+/// VRmin OS: el decodificador del monitor virtual (como el de la pantalla principal)
+static void updateMon(App &app) {
+    const int ww = g_monWantW, wh = g_monWantH;
+    if (!g_nativeMon) {
+        if (g_monCodec || g_monReader) {
+            glFinish();
+            for (auto &h : app.monHeld) { app.destroyImage(app.display, h.egl); AImage_delete(h.img); }
+            app.monHeld.clear();
+            std::lock_guard<std::mutex> lk(g_monLock);
+            if (g_monCodec) { AMediaCodec_stop(g_monCodec); AMediaCodec_delete(g_monCodec); g_monCodec = nullptr; }
+            if (g_monReader) { AImageReader_delete(g_monReader); g_monReader = nullptr; }
+            g_monW = g_monH = 0;
+        }
+        app.monReady = false;
+        return;
+    }
+    if (ww > 0 && (ww != g_monW || wh != g_monH)) {
+        glFinish();
+        for (auto &h : app.monHeld) { app.destroyImage(app.display, h.egl); AImage_delete(h.img); }
+        app.monHeld.clear();
+        {
+            std::lock_guard<std::mutex> lk(g_monLock);
+            if (g_monCodec) { AMediaCodec_stop(g_monCodec); AMediaCodec_delete(g_monCodec); g_monCodec = nullptr; }
+            if (g_monReader) { AImageReader_delete(g_monReader); g_monReader = nullptr; }
+            g_monW = ww; g_monH = wh;
+            if (AImageReader_newWithUsage(ww, wh, AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 6, &g_monReader) != AMEDIA_OK) {
+                g_monReader = nullptr; LOGE("Monitor virtual: no se pudo crear AImageReader");
+            } else {
+                ANativeWindow *win = nullptr;
+                AImageReader_getWindow(g_monReader, &win);
+                g_monCodec = AMediaCodec_createDecoderByType("video/avc");
+                AMediaFormat *f = AMediaFormat_new();
+                AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/avc");
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, ww);
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, wh);
+                AMediaFormat_setInt32(f, "low-latency", 1);
+                AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
+                if (!g_monCodec || AMediaCodec_configure(g_monCodec, f, win, nullptr, 0) != AMEDIA_OK ||
+                    AMediaCodec_start(g_monCodec) != AMEDIA_OK) {
+                    LOGE("Monitor virtual: no se pudo iniciar el decodificador");
+                    if (g_monCodec) AMediaCodec_delete(g_monCodec);
+                    g_monCodec = nullptr;
+                }
+                AMediaFormat_delete(f);
+            }
+        }
+        app.monReady = false;
+        sendLog("Monitor virtual en el visor: %dx%d (directo)", ww, wh);
+        requestMonKey();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_monLock);
+        if (!g_monCodec) return;
+        AMediaCodecBufferInfo info;
+        ssize_t idx;
+        while ((idx = AMediaCodec_dequeueOutputBuffer(g_monCodec, &info, 0)) >= 0) AMediaCodec_releaseOutputBuffer(g_monCodec, (size_t)idx, true);
+    }
+    if (!g_monReader) return;
+    AImage *img = nullptr;
+    if (AImageReader_acquireLatestImage(g_monReader, &img) != AMEDIA_OK || !img) return;
+    AHardwareBuffer *hb = nullptr;
+    if (AImage_getHardwareBuffer(img, &hb) != AMEDIA_OK || !hb) { AImage_delete(img); return; }
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(hb, &desc);
+    AImageCropRect crop{0, 0, g_monW, g_monH};
+    AImage_getCropRect(img, &crop);
+    const EGLint attr[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+    EGLImageKHR egl = app.createImage(app.display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, app.getClientBuffer(hb), attr);
+    if (egl == EGL_NO_IMAGE_KHR) { AImage_delete(img); return; }
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.monTex);
+    app.imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)egl);
+    app.monHeld.push_back({img, egl});
+    while (app.monHeld.size() > 3) {
+        app.destroyImage(app.display, app.monHeld.front().egl);
+        AImage_delete(app.monHeld.front().img);
+        app.monHeld.pop_front();
+    }
+    app.monSx = desc.width ? std::min(1.f, (float)std::max(1, crop.right) / (float)desc.width) : 1.f;
+    app.monSy = desc.height ? std::min(1.f, (float)std::max(1, crop.bottom) / (float)desc.height) : 1.f;
+    app.monReady = true;
+    app.monNew = true;
 }
 
 /// Decodificador del escritorio: se (re)crea con el tamaño que manda la Mac y su imagen va a su propia capa.
@@ -7912,6 +8060,8 @@ static void updateUiPanels(App &app) {
         // la pantalla de la Mac decodificada acá: cada cuadro nuevo se vuelve a armar el panel (aunque Java no cambió)
         const bool nDesk = p->tv && g_nativeDesk && g_deskVisible && app.deskReady;
         if (nDesk && app.deskNew && !p->held.empty()) redo = true;
+        const bool nMon = p->id == MONITOR_PANEL && g_nativeMon && app.monReady;
+        if (nMon && app.monNew && !p->held.empty()) redo = true;
         AImage *img = nullptr;
         if (AImageReader_acquireLatestImage(p->reader, &img) != AMEDIA_OK || !img) {
             if (!redo) continue;
@@ -7993,6 +8143,27 @@ static void updateUiPanels(App &app) {
                 glViewport(0, 0, p->w, p->h);
             }
         }
+        if (nMon) {
+            // el monitor virtual, directo del decodificador, en el lugar de su imagen dentro de la ventana
+            const int x0 = (int)lroundf(p->vrect[0] * p->w), x1 = (int)lroundf(p->vrect[2] * p->w);
+            const int y0 = (int)lroundf((1.f - p->vrect[3]) * p->h), y1 = (int)lroundf((1.f - p->vrect[1]) * p->h);
+            if (x1 - x0 > 16 && y1 - y0 > 16) {
+                const int rw = x1 - x0, rh = y1 - y0;
+                glViewport(x0, y0, rw, rh);
+                glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.monTex);
+                glUniform1f(app.uSx, app.monSx);
+                glUniform1f(app.uSy, app.monSy);
+                glUniform1f(app.uKeepA, 0.0f);
+                const float full[4] = {0, 0, 1, 1};
+                setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
+                const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform4f(app.uCRect, 0, 0, 1, 1);
+                glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glViewport(0, 0, p->w, p->h);
+            }
+        }
         glUniform2f(app.uCorner, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (p->mips > 1) {
@@ -8009,6 +8180,7 @@ static void updateUiPanels(App &app) {
         p->fresh = true;
     }
     app.deskNew = false;
+    app.monNew = false;
 }
 
 /// Las barras de botones aparecen solo mientras apuntás a su ventana (o a ellas), como en visionOS
@@ -8303,6 +8475,47 @@ static void axesOf(const UiPanel *p, float ax[3], float ay[3], float n[3]) {
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     rotate(p->pose.orientation, ex, ax); rotate(p->pose.orientation, ey, ay); rotate(p->pose.orientation, ez, n);
 }
+
+/// VRmin OS: la Mac acomoda sus pantallas como están en el visor (el monitor virtual a la izquierda, derecha, arriba o
+/// abajo de la principal, a la misma altura): así el mouse pasa de una a la otra por el mismo lado que ves. Se manda
+/// cuando cambió y la ventana ya quedó quieta (no mientras la movés).
+static void monArrange(App &app) {
+    static double last = 0, stillSince = 0;
+    static float prev[4] = {0, 0, 0, 0};
+    static std::string sent;
+    if (nowMs() - last < 250) return;
+    last = nowMs();
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    UiPanel *tv = nullptr, *mon = nullptr;
+    for (UiPanel *p : g_ui) {
+        if (p->dead || !p->placed) continue;
+        if (p->tv) tv = p;
+        if (p->id == MONITOR_PANEL) mon = p;
+    }
+    if (!tv || !mon) { sent.clear(); return; }
+    float ax[3], ay[3], n[3]; axesOf(tv, ax, ay, n);
+    const float d[3] = {mon->pose.position.x - tv->pose.position.x, mon->pose.position.y - tv->pose.position.y, mon->pose.position.z - tv->pose.position.z};
+    // (de lado: cuánto del ancho de las dos; arriba o abajo: cuánto de la altura)
+    const float dx = dot3(d, ax), dy = dot3(d, ay);
+    const float cur[4] = {dx, dy, mon->pose.position.z, tv->pose.position.z};
+    bool moving = false;
+    for (int k = 0; k < 4; k++) if (fabsf(cur[k] - prev[k]) > 0.01f) moving = true;
+    for (int k = 0; k < 4; k++) prev[k] = cur[k];
+    if (moving) { stillSince = nowMs(); return; }
+    if (nowMs() - stillSince < 600) return;
+    const float sx = fabsf(dx) / std::max(0.1f, (tv->wm + mon->wm) / 2), sy = fabsf(dy) / std::max(0.1f, (tv->hm + mon->hm) / 2);
+    char side; float off;
+    if (sx >= sy) { side = dx > 0 ? 'r' : 'l'; off = -dy / std::max(0.1f, tv->hm); }   // (en la Mac, y crece hacia abajo)
+    else { side = dy > 0 ? 'u' : 'd'; off = dx / std::max(0.1f, tv->wm); }
+    off = roundf(off * 20.f) / 20.f;
+    char msg[96];
+    snprintf(msg, sizeof msg, "{\"type\":\"monpos\",\"side\":\"%c\",\"off\":%.2f}", side, off);
+    if (sent == msg) return;
+    sent = msg;
+    sendPacket(msg);
+    sendLog("VRmin OS: la Mac acomoda el monitor virtual como en el visor (%c, %.2f)", side, off);
+}
+
 
 static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::vector<Bar> &bars) {
     std::lock_guard<std::mutex> lk(g_uiLock);
@@ -11062,6 +11275,8 @@ static void renderFrame(App &app) {
         }
     }
     if (g_nativeDesk) updateDesk(app);
+    updateMon(app);
+    monArrange(app);
     updateUiPanels(app);
     // Durante un juego la sala se esconde. En la transición, la TV y las ventanas aparecen (y se van) de a poco,
     // con el mismo borde que abre la sala; solo se pueden usar cuando la transición terminó.
@@ -11298,9 +11513,10 @@ static void renderFrame(App &app) {
             }
         }
     }
-    // (una sola cámara para los dos ojos fuera de los juegos: gasta la mitad y se ve igual)
+    // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
+    //  se cortaba antes, donde la otra cámara sí veía)
     camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
-                 g_inGameNow);
+                 true);
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.

@@ -517,7 +517,7 @@ final class PhotosApp implements Link.PhotoSink {
         if (op.equals("list")) {
             if (o.optBoolean("fav") != (filter == 1) || tab != 0) return;   // (la respuesta de otro filtro)
             mac.clear();
-            if (o.has("err")) macNote = I18n.t("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin OS Host.");
+            if (o.has("err")) macNote = I18n.t("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin Host.");
             else {
                 JSONArray a = o.optJSONArray("items");
                 if (a != null) for (int i = 0; i < a.length(); i++) {

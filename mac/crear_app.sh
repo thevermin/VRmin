@@ -1,12 +1,12 @@
 #!/bin/bash
-# VRmin OS: arma «VRmin OS Host.app», una app aparte de VRmin Host (usa los mismos datos y el mismo motor de juegos).
+# VRmin: arma «VRmin Host.app» (VRmin OS: su apodo; reemplaza al VRmin Host de antes, con los mismos datos y el mismo motor de juegos).
 # Arma «VRmin Host.app» con todo adentro (scripts, servidor, renderizador, runtime) y la abre.
 #   bash crear_app.sh            en tu Mac: firma con el certificado local fijo (macOS recuerda los permisos) y la abre
 #   bash crear_app.sh --paquete  para distribuir: firma «ad hoc» (sin llavero), no la abre, y deja «VRmin Host <versión>.zip»
 cd "$(dirname "$0")"
 PAQUETE=0; [ "$1" = "--paquete" ] && PAQUETE=1
-APP="VRmin OS Host.app"
-NUEVA="VRmin OS Host.nueva.app"
+APP="VRmin Host.app"
+NUEVA="VRmin Host.nueva.app"
 VIEJA="QuestVRBridge.app"   # nombre anterior de la app
 R="$NUEVA/Contents/Resources/qvb"
 falla() { cat "$1"; echo ""; echo ">>> Falló la compilación (detalle en $1). Abrí un Issue en GitHub con este detalle."; rm -rf "$NUEVA"; exit 1; }
@@ -102,15 +102,14 @@ if [ $PAQUETE = 1 ]; then
   # (en una carpeta aparte: la app instalada en esta Mac, con firma local, queda igual y conserva sus permisos)
   T=$(mktemp -d); mv "$NUEVA" "$T/$APP"
   V=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$T/$APP/Contents/Info.plist")
-  ditto -c -k --keepParent "$T/$APP" "VRmin OS Host $V.zip"; rm -rf "$T"
-  echo "Paquete listo: $(pwd)/VRmin OS Host $V.zip"
+  ditto -c -k --keepParent "$T/$APP" "VRmin Host $V.zip"; rm -rf "$T"
+  echo "Paquete listo: $(pwd)/VRmin Host $V.zip"
   exit 0
 fi
 # Firma local fija (sin cuenta de desarrollador) para que macOS recuerde los permisos entre compilaciones
 bash app/firmar.sh "$NUEVA" "$R/QuestRenderer"
 # Cerrar la app anterior (con cualquiera de los dos nombres) antes de reemplazarla
-osascript -e 'quit app id "local.questvrbridge.os"' >/dev/null 2>&1
-osascript -e 'quit app id "local.questvrbridge.app"' >/dev/null 2>&1; sleep 1   # (VRmin Host y VRmin OS Host no pueden estar abiertas a la vez)
+osascript -e 'quit app id "local.questvrbridge.app"' >/dev/null 2>&1; sleep 1   # (si estaba abierta, se cierra antes de reemplazarla)
 rm -rf "$APP"
 mv "$NUEVA" "$APP"
 echo "Listo: $(pwd)/$APP  (pesa $(du -sh "$APP" | cut -f1); los datos van aparte)"

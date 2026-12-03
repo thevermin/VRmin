@@ -29,7 +29,7 @@
         <intent><action android:name="org.khronos.openxr.OpenXRApiLayerService" /></intent>
     </queries>
 
-    <application android:label="VRmin OS" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:hasCode="true" android:allowBackup="false"
+    <application android:label="VRmin" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:hasCode="true" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s" />
         <!-- Al abrir la sala VR, la pantalla de carga del Quest muestra tu cuarto (no negro) si venías con passthrough -->

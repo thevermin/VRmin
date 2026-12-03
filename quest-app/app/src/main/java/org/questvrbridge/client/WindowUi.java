@@ -69,8 +69,16 @@ final class WindowUi implements Link.Listener {
             @Override public void onSize(int ww, int hh) { root.post(() -> { frame.setAspect(ww / (float) hh); hint.setVisibility(View.GONE); }); }
         };
         View view = VideoSurface.create(ctx, host.inVR(), new VideoSurface.Callback() {
-            @Override public void created(Surface s) { decoder.attach(s, dh); }
-            @Override public void destroyed() { decoder.detach(); }
+            // (el monitor virtual lo decodifica el visor directo, como la pantalla principal: acá solo su tamaño)
+            @Override public void created(Surface s) {
+                final boolean mon = WindowUi.this.id == MONITOR_ID;
+                decoder.attach(s, dh, mon);
+                if (mon) VrActivity.nativeSetNativeMon(true);
+            }
+            @Override public void destroyed() {
+                decoder.detach();
+                if (WindowUi.this.id == MONITOR_ID) VrActivity.nativeSetNativeMon(false);
+            }
         });
         frame.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         Pointer.attach(view, Pointer.OPEN, (u, v, down, scroll) -> {

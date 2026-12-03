@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<!-- VRmin OS: otra app (al lado de VRmin Host); macOS le pide sus propios permisos -->
-	<key>CFBundleIdentifier</key><string>local.questvrbridge.os</string>
-	<key>CFBundleName</key><string>VRmin OS Host</string>
-	<key>CFBundleDisplayName</key><string>VRmin OS Host</string>
+	<key>CFBundleIdentifier</key><string>local.questvrbridge.app</string>
+	<key>CFBundleName</key><string>VRmin Host</string>
+	<key>CFBundleDisplayName</key><string>VRmin Host</string>
 	<key>CFBundleExecutable</key><string>VRminHost</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>

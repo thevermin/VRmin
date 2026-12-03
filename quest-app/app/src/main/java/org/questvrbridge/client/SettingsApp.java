@@ -363,7 +363,7 @@ final class SettingsApp {
     private void about(LinearLayout b) {
         String v;
         try { v = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Exception e) { v = "?"; }
-        b.addView(OsScreens.note(c, "VRmin OS " + v + I18n.t(" · en la Mac: VRmin OS Host")));
+        b.addView(OsScreens.note(c, "VRmin OS " + v + I18n.t(" · en la Mac: VRmin Host")));
         b.addView(OsScreens.button(c, I18n.t("Ayuda"), false, x -> { if (root.getRootView() instanceof FrameLayout) Tutorials.showHelp((FrameLayout) root.getRootView()); }), OsScreens.wrap(c, 14));
         b.addView(OsScreens.button(c, I18n.t("Algo anda mal"), false, x -> h.report()), OsScreens.wrap(c, 8));
         b.addView(OsScreens.note(c, I18n.t("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).")));

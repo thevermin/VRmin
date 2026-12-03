@@ -38,7 +38,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
 
 /// VRmin OS, como visionOS: mientras ves la pantalla de la Mac en el visor, la pantalla de la MacBook se apaga (brillo en 0)
-/// y vuelve sola al brillo que tenía cuando la cerrás, cuando el visor se desconecta o cuando se cierra VRmin OS Host.
+/// y vuelve sola al brillo que tenía cuando la cerrás, cuando el visor se desconecta o cuando se cierra VRmin Host.
 /// Si se cerró de golpe con la pantalla apagada, al volver a abrirlo la pantalla vuelve como estaba.
 /// (Usa DisplayServices, lo mismo que usan las teclas de brillo; las teclas de brillo también la vuelven a prender.)
 final class BuiltinDim {
@@ -214,6 +214,12 @@ final class MouseBridge {
     // rectángulo: los límites se leen en el momento (si el monitor cambió de tamaño, se movió o se cerró, un
     // rectángulo guardado dejaba el mouse donde antes estaba el monitor)
     private var monID: CGDirectDisplayID = 0
+    /// El monitor virtual (si hay): acomodado como en el visor, el mouse pasa a él directo, como en una Mac con dos pantallas
+    var monitorDisplay: CGDirectDisplayID {
+        get { lock.lock(); defer { lock.unlock() }; return monDisp }
+        set { lock.lock(); monDisp = newValue; if newValue == 0 { monID = 0 }; lock.unlock() }
+    }
+    private var monDisp: CGDirectDisplayID = 0
     private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
@@ -237,8 +243,8 @@ final class MouseBridge {
         }
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                         eventsOfInterest: mask, callback: cb, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            problem = tr("Para pasar el mouse al visor: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → activá VRmin OS Host",
-                         "To move the mouse into the headset: System Settings → Privacy & Security → Accessibility → turn on VRmin OS Host")
+            problem = tr("Para pasar el mouse al visor: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → activá VRmin Host",
+                         "To move the mouse into the headset: System Settings → Privacy & Security → Accessibility → turn on VRmin Host")
             print("[mouse] No se pudo escuchar el mouse (falta el permiso de Accesibilidad)")
             return
         }
@@ -255,7 +261,7 @@ final class MouseBridge {
         lock.lock()
         // (el monitor virtual ya no está: el mouse vuelve a la pantalla principal)
         if monID != 0 && CGDisplayIsOnline(monID) == 0 { monID = 0 }
-        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds
+        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds, other = mon ? (mainID == 0 ? CGMainDisplayID() : mainID) : monDisp
         lock.unlock()
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
@@ -270,6 +276,13 @@ final class MouseBridge {
             //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras. El
             //  movimiento que lo sacaba no le llega a la Mac: si no, igual lo llevaba a la otra pantalla)
             let outside = !b.insetBy(dx: -0.5, dy: -0.5).contains(p)
+            // (entre la principal y el monitor virtual, que la Mac acomodó como en el visor: pasa directo, como en una Mac
+            //  con dos pantallas; contra cualquier otro borde, al visor)
+            if outside, other != 0, CGDisplayIsOnline(other) != 0, CGDisplayBounds(other).contains(p) {
+                lock.lock(); monID = mon ? 0 : other; lock.unlock()
+                push = 0
+                return pass
+            }
             if outside {
                 p = CGPoint(x: min(max(p.x, b.minX), b.maxX - 1), y: min(max(p.y, b.minY), b.maxY - 1))
                 CGWarpMouseCursorPosition(p)
@@ -348,7 +361,7 @@ final class MouseBridge {
     private typealias SuppFn = @convention(c) (Double) -> Int32
     private static let sym = { (n: String) in dlsym(UnsafeMutableRawPointer(bitPattern: -2), n) }   // (RTLD_DEFAULT)
     static func capture(_ on: Bool) {
-        // (que macOS deje esconder el puntero aunque VRmin OS Host no esté adelante)
+        // (que macOS deje esconder el puntero aunque VRmin Host no esté adelante)
         if let c = sym("_CGSDefaultConnection"), let st = sym("CGSSetConnectionProperty") {
             let conn = unsafeBitCast(c, to: ConnFn.self)()
             _ = unsafeBitCast(st, to: PropFn.self)(conn, conn, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
@@ -400,7 +413,7 @@ final class TypingWatch {
     }
 }
 
-// al cerrar VRmin OS Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
+// al cerrar VRmin Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
 var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {
     signal(sg, SIG_IGN)
@@ -3084,6 +3097,7 @@ final class VirtualMonitor {
     private(set) var displayID: CGDirectDisplayID = 0
     private var modeHeight: UInt32 = 1600
     var hiDPI = true   // (VRmin OS: si macOS no acepta la ultrawide en Retina, se prueba sin)
+    var alone = false  // (VRmin OS: el segundo monitor: nunca en espejo. La principal ultrawide sí tiene a la MacBook de espejo)
     // (VRmin OS: la pantalla principal ultrawide es otro monitor virtual, más ancho)
     private let name: String, product: UInt32, maxW: UInt32, maxH: UInt32, maxAspect: Double, mm: NSSize
     init(name: String = "QuestVRBridge", product: UInt32 = 2, maxW: UInt32 = 3840, maxH: UInt32 = 2400, height: UInt32 = 1600,
@@ -3149,8 +3163,31 @@ final class VirtualMonitor {
         _ = Self.set(st, "hiDPI", NSNumber(value: UInt32(hiDPI ? 1 : 0)))   // Retina: el texto se ve al doble de nitidez
         _ = Self.set(st, "modes", [mode])
         let ok = unsafeBitCast(aImp, to: Apply.self)(disp, aSel, st)
-        if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)") }
+        if ok { print("[monitor] Resolución del segundo monitor: \(w)x\(h)"); if alone { keepApart(tries: 6) } }
         return ok
+    }
+
+    /// Un monitor virtual es siempre una pantalla aparte, nunca espejo de otra: macOS a veces lo mete en un espejo al
+    /// crearlo o al cambiarle la resolución (recuerda cómo estaba una pantalla con el mismo nombre), y se veía la
+    /// pantalla principal duplicada. Se revisa un rato y, si está en espejo, se saca.
+    private func keepApart(tries: Int) {
+        let id = displayID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.displayID == id, id != 0, CGDisplayIsOnline(id) != 0 else { return }
+            if CGDisplayIsInMirrorSet(id) != 0 || CGDisplayMirrorsDisplay(id) != 0 {
+                var cfg: CGDisplayConfigRef?
+                if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+                    _ = CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
+                    // (y los que eran espejo de él, tampoco)
+                    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+                    CGGetOnlineDisplayList(16, &ids, &n)
+                    for d in ids.prefix(Int(n)) where CGDisplayMirrorsDisplay(d) == id { _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, kCGNullDirectDisplay) }
+                    if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
+                }
+                print("[monitor] macOS lo había puesto en espejo: vuelve a ser una pantalla aparte")
+            }
+            if tries > 1 { self.keepApart(tries: tries - 1) }
+        }
     }
 
     func destroy() {
@@ -3648,7 +3685,7 @@ final class Lobby {
     private var winScanAt: UInt64 = 0
     private var focusedWin: UInt32 = 0
     private var pendingWins: Set<UInt32> = []   // pedidas antes de tener la lista de ventanas
-    private let monitor = VirtualMonitor(maxW: 5120, maxAspect: 3.6)   // (también ancho y ultra ancho, como la principal)
+    private let monitor: VirtualMonitor = { let m = VirtualMonitor(maxW: 5120, maxAspect: 3.6); m.alone = true; return m }()   // (también ancho y ultra ancho, como la principal; nunca en espejo)
     private var monCapture: AnyObject?
     private var monEncoder: DeskEncoder!
     private var monErr = ""
@@ -3778,6 +3815,33 @@ final class Lobby {
         }
     }
 
+    /// VRmin OS: la Mac acomoda el monitor virtual como está en el visor (al lado de la principal, por el mismo lado y a
+    /// la misma altura): así el mouse pasa de una pantalla a la otra por donde lo ves, y nunca aparece del otro lado
+    private var monSide = "r", monOff = 0.0
+    private func arrangeMonitor() {
+        let id = monitor.displayID
+        MouseBridge.shared.monitorDisplay = id
+        guard id != 0, CGDisplayIsOnline(id) != 0 else { return }
+        let mainB = CGDisplayBounds(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), mb = CGDisplayBounds(id)
+        var x = mainB.maxX, y = mainB.midY + monOff * mainB.height - mb.height / 2
+        switch monSide {
+        case "l": x = mainB.minX - mb.width
+        case "u": y = mainB.minY - mb.height; x = mainB.midX + monOff * mainB.width - mb.width / 2
+        case "d": y = mainB.maxY; x = mainB.midX + monOff * mainB.width - mb.width / 2
+        default: break
+        }
+        // (que se toquen aunque esté muy corrido: macOS pide que las pantallas compartan algo de borde)
+        if monSide == "l" || monSide == "r" { y = min(max(y, mainB.minY - mb.height + 100), mainB.maxY - 100) }
+        else { x = min(max(x, mainB.minX - mb.width + 100), mainB.maxX - 100) }
+        if abs(mb.origin.x - x) < 2 && abs(mb.origin.y - y) < 2 { return }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
+        _ = CGConfigureDisplayOrigin(cfg, id, Int32(x.rounded()), Int32(y.rounded()))
+        if CGCompleteDisplayConfiguration(cfg, .forSession) == .success {
+            print("[monitor] Acomodado como en el visor: \(monSide) (\(Int(x)), \(Int(y)))")
+        } else { CGCancelDisplayConfiguration(cfg); print("[monitor] macOS no aceptó acomodarlo") }
+    }
+
     private var monStoppedAt: UInt64 = 0
     private func startMonitor() {
         guard #available(macOS 13.0, *) else { monErr = "Necesita macOS 13 o más nuevo"; return }
@@ -3793,6 +3857,7 @@ final class Lobby {
         if monEncoder == nil { monEncoder = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, streamId: VirtualMonitor.streamId, bitrate: 20_000_000) }
         startMonCapture()
         print("[monitor] Monitor virtual listo (\(CGDisplayPixelsWide(monitor.displayID))×\(CGDisplayPixelsHigh(monitor.displayID)))")
+        queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.arrangeMonitor() }
     }
 
     private func startMonCapture() {
@@ -3811,6 +3876,7 @@ final class Lobby {
         (monCapture as? DesktopCapture)?.stop(); monCapture = nil
         if monitor.displayID != 0 { monStoppedAt = DispatchTime.now().uptimeNanoseconds }
         monitor.destroy()
+        MouseBridge.shared.monitorDisplay = 0
     }
 
     /// La ventana del Quest cambió de tamaño: adaptar la ventana de la Mac (o el monitor) a esa forma
@@ -3956,6 +4022,9 @@ final class Lobby {
                 MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
+        case "monpos":
+            monSide = m.side ?? "r"; monOff = m.off ?? 0
+            arrangeMonitor()
         case "ultrawide":
             // VRmin OS: la pantalla principal de la Mac pasa a ser ultrawide (21:9 o 32:9), como en visionOS; 0 = normal
             setUltrawide(m.aspect ?? 0)
@@ -5123,6 +5192,8 @@ struct InMsg: Decodable {
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
     let back: Bool?; let mon: Bool?
+    /// VRmin OS: dónde está el monitor virtual en el visor, al lado de la principal («l», «r», «u», «d»; y corrido)
+    let side: String?; let off: Double?
     /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
     let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)

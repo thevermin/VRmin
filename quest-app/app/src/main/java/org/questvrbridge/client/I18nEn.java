@@ -322,7 +322,7 @@ final class I18nEn {
         m.put("Escribí el código de 6 números que aparece en la Mac.", "Type the 6-digit code shown on the Mac.");
         m.put("Aceptar", "OK");
         m.put("La Mac no responde", "The Mac isn't answering");
-        m.put("¿Está abierto VRmin OS Host en la Mac, en la misma red?", "Is VRmin OS Host open on the Mac, on the same network?");
+        m.put("¿Está abierto VRmin Host en la Mac, en la misma red?", "Is VRmin Host open on the Mac, on the same network?");
         m.put("¿Cerrar el juego?", "Quit the game?");
         m.put("Lo que no guardaste se pierde.", "Anything you didn't save is lost.");
         m.put("¿Olvidar esta Mac?", "Forget this Mac?");
@@ -895,7 +895,7 @@ final class I18nEn {
         m.put("Conectá la Mac para ver sus fotos.", "Connect your Mac to see its photos.");
         m.put("No hay fotos en el Quest (o falta el permiso).", "No photos on the Quest (or permission is missing).");
         m.put("Atrás", "Back");
-        m.put("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin OS Host.", "The Mac didn't allow access to its photos: open System Settings › Privacy › Photos and turn on VRmin OS Host.");
+        m.put("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin Host.", "The Mac didn't allow access to its photos: open System Settings › Privacy › Photos and turn on VRmin Host.");
         m.put("No hay fotos en la app Fotos de la Mac.", "There are no photos in the Mac's Photos app.");
         m.put("Todas", "All");
         m.put("Favoritas", "Favorites");
@@ -957,6 +957,6 @@ final class I18nEn {
         m.put("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).", "Builds a report with the logs on the Mac's Desktop (no passwords or personal data).");
         m.put("Cuando tocás un lugar para escribir en la Mac.", "When you tap a text field on the Mac.");
         m.put("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi).", "Games and screens always go through the cable (no Wi-Fi).");
-        m.put(" · en la Mac: VRmin OS Host", " · on the Mac: VRmin OS Host");
+        m.put(" · en la Mac: VRmin Host", " · on the Mac: VRmin Host");
     }
 }
