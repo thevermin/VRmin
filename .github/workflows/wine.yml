@@ -18,7 +18,7 @@ on:
 
 env:
   WINE_VERSION: '11.8'
-  GCENX_URL: https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz
+  GCENX_URL: https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz   # (antes «-osx64»: Gcenx le cambió el nombre)
   GCENX_SHA: 5c9f0984961ee6289f4f2c4fe751c27f02b6c28855154e3f99b7e2bd8108b620
 
 jobs:

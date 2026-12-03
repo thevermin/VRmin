@@ -2316,15 +2316,23 @@ final class AudioTap {
     }
 
     /// Si hay juego pero solo llega silencio, casi seguro falta el permiso de grabación de audio
+    private var lastStats: UInt64 = 0, statsChunks = 0
     private func checkSilence() {
-        guard aggID != kAudioObjectUnknown, !global else { return }
+        guard aggID != kAudioObjectUnknown else { return }
         peakLock.lock(); let p = peak; peak = 0; peakLock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
+        // (cada 30 s, en el registro: cuánto sonido se mandó y qué tan fuerte; así se ve si llega algo)
+        if now - lastStats > 30_000_000_000 {
+            print(String(format: "[audio] Últimos 30 s: %d bloques de 20 ms mandados al Quest · pico %.3f", sentChunks - statsChunks, p))
+            lastStats = now; statsChunks = sentChunks
+        }
         if p > 0.0001 { silentSince = now; warnedSilent = false; return }
         if !warnedSilent && now - silentSince > 20_000_000_000 {
             warnedSilent = true
-            print("[audio] Llevo 20 s recibiendo silencio de Wine. Si el juego debería sonar: Ajustes del Sistema >"
-                  + " Privacidad y seguridad > Grabación de pantalla y audio del sistema > activá \"VRmin Host\" y volvé a abrirlo")
+            // (macOS da silencio, sin ningún error, si falta el permiso de grabar el audio del sistema)
+            print("[audio] Llevo 20 s recibiendo silencio \(global ? "de la Mac" : "de Wine"). Si debería sonar: Ajustes del Sistema >"
+                  + " Privacidad y seguridad > Grabación de pantalla y audio del sistema > activá \"VRmin Host\" (también en"
+                  + " \"Solo grabación de audio del sistema\", si aparece) y volvé a abrirlo")
         }
     }
 }

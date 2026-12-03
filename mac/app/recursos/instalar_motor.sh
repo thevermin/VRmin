@@ -21,7 +21,8 @@ trap 'c=$?; [ $c -ne 0 ] && echo "ERROR: terminó con código $c en la línea $L
 BASE="https://github.com/Sikarugir-App"
 # wine-devel 11.8: exporta las funciones de la ventana de Mac que necesita DXMT (la 11.0 estable y la 11.18 no)
 ENGINE="gcenx wine-devel 11.8"
-ENGINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz"
+# (Gcenx le cambió el nombre al archivo el 30/11/2026 —el mismo archivo: igual SHA—; se prueban los dos nombres, por si vuelve a cambiar)
+ENGINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz"
 ENGINE_SHA="5c9f0984961ee6289f4f2c4fe751c27f02b6c28855154e3f99b7e2bd8108b620"
 ENGINE_APP="Wine Devel.app"
 TPL="Template-1.0.21"
@@ -40,14 +41,19 @@ MVK_SHA="b335b9719cf3be02fc225f733e1697ba6c8b082e03db8a31c091b366e76f488b"
 export WINEDEBUG=-all
 
 paso() { echo; say "==> $1" "==> ${2:-$1}"; }
-bajar() { # url archivo sha
+bajar() { # url (o varias, separadas por espacios: se prueba cada una) archivo sha
   # (si la conexión se corta o se queda casi quieta 30 s, sigue desde donde quedó: hasta 8 intentos)
-  local i
+  local i u ok
   rm -f "$2"
   for i in 1 2 3 4 5 6 7 8; do
-    curl -fL --progress-bar --connect-timeout 20 --speed-limit 10000 --speed-time 30 -C - -o "$2" "$1" && break
-    [ $i = 8 ] && { say "No se pudo bajar $(basename "$1"). Revisá la conexión y probá de nuevo." \
-                        "Couldn't download $(basename "$1"). Check the connection and try again."; exit 1; }
+    ok=0
+    for u in $1; do
+      curl -fL --progress-bar --connect-timeout 20 --speed-limit 10000 --speed-time 30 -C - -o "$2" "$u" && { ok=1; break; }
+      [ -s "$2" ] || rm -f "$2"   # (un 404 no deja nada a medias: se prueba el próximo nombre)
+    done
+    [ $ok = 1 ] && break
+    [ $i = 8 ] && { say "No se pudo bajar $(basename "${1%% *}"). Revisá la conexión y probá de nuevo." \
+                        "Couldn't download $(basename "${1%% *}"). Check the connection and try again."; exit 1; }
     say "La descarga se trabó: sigo desde donde quedó (intento $((i + 1)) de 8)…" \
         "The download stalled: resuming where it left off (attempt $((i + 1)) of 8)…"
     sleep 3
