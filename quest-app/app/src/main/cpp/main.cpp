@@ -4408,7 +4408,7 @@ Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
     snprintf(m, sizeof m, "visor %d Hz · procesador %s · lugar %s · perilla %.0f%% · passthrough %s · cámaras de manos %s · escritorio %u cuadros · juego %s",
              g_pwrHz.load(), g_pwrPerf.load() == XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT ? "ahorro" : "normal",
              g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, g_pwrPt.load() ? "sí" : "no",
-             !g_camActive ? "pausadas" : g_saver.load() ? "1" : "2", g_deskDecoded.load(), g_inGameNow ? "sí" : "no");
+             !g_camActive ? "pausadas" : g_inGameNow ? "2" : "1", g_deskDecoded.load(), g_inGameNow ? "sí" : "no");
     return env->NewStringUTF(m);
 }
 
@@ -8146,13 +8146,13 @@ static void watchUpdate(int activeHand, XrTime time, const XrView &head, const R
 
 /// La perilla con los controles: mantené el grip izquierdo y mové el joystick izquierdo arriba (más ambiente) o abajo
 /// (más tu cuarto). Cada 10 % el control da un toquecito. El círculo se abre hacia donde mirabas al apretar el grip.
-/// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor también la mueven (de a 10 %).
+/// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor también la mueven (de a 5 %).
 static std::atomic<bool> g_dialHeld{false};
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeDialHeld(JNIEnv *, jclass) { return g_dialHeld.load(); }
 extern "C" JNIEXPORT jfloat JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeDialStep(JNIEnv *, jclass, jfloat d) {
-    float b = std::min(1.f, std::max(0.f, roundf((g_envBlend.load() + d) * 10.f) / 10.f));
+    float b = std::min(1.f, std::max(0.f, roundf((g_envBlend.load() + d) * 20.f) / 20.f));
     g_envBlend = b;
     uiPulse(0, 0.15f, 8);
     return b;
@@ -9270,6 +9270,7 @@ static GLuint g_stTex = 0;             // la textura nueva (mientras se sube)
 static int g_stLevel = 0, g_stRow = 0, g_stN = 0, g_stEnv = -1;
 static size_t g_stOff = 0;
 static GLenum g_stFmt = 0;
+static uint32_t g_stBpb = 16;   // (bytes por bloque: ASTC 16, ETC2 8)
 static bool g_stDone = false;
 static float g_stYaw = 0;
 static void panoTexParams() {
@@ -9313,12 +9314,16 @@ static void panoUploadStep(App &app) {
         if (g_panoH >= 20) memcpy(hd, b, 20);
         const uint32_t n = hd[4], B = hd[2];
         if (!g_stTex || g_stEnv != g_panoEnvNew) {   // empieza: una textura nueva, con lugar para todos los niveles
-            const bool ok = memcmp(b, "VRPA", 4) == 0 && (B == 6 || B == 8) && hd[3] == B && n > 0 && n < 20 && 20 + (size_t)n * 12 <= (size_t)g_panoH;
+            // («VRPA»: ASTC de 6×6 u 8×8; «VRPE»: ETC2 de 4×4, 8 bytes por bloque)
+            const bool etc = memcmp(b, "VRPE", 4) == 0;
+            const bool ok = ((memcmp(b, "VRPA", 4) == 0 && (B == 6 || B == 8)) || (etc && B == 4)) && hd[3] == B && n > 0 && n < 20 && 20 + (size_t)n * 12 <= (size_t)g_panoH;
             if (!ok) { sendLog("Lugar: la foto comprimida no es válida"); release(); return; }
             if (g_stTex) glDeleteTextures(1, &g_stTex);
             uint32_t lv0[3]; memcpy(lv0, b + 20, 12);
-            g_stFmt = B == 8 ? (app.srgb ? 0x93D7 /* SRGB8_ALPHA8_ASTC_8x8 */ : 0x93B7 /* RGBA_ASTC_8x8 */)
+            g_stFmt = etc ? (app.srgb ? 0x9275 /* SRGB8_ETC2 */ : 0x9274 /* RGB8_ETC2 */)
+                    : B == 8 ? (app.srgb ? 0x93D7 /* SRGB8_ALPHA8_ASTC_8x8 */ : 0x93B7 /* RGBA_ASTC_8x8 */)
                              : (app.srgb ? 0x93D4 /* SRGB8_ALPHA8_ASTC_6x6 */ : 0x93B4 /* RGBA_ASTC_6x6 */);
+            g_stBpb = etc ? 8 : 16;
             glGenTextures(1, &g_stTex);
             glBindTexture(GL_TEXTURE_2D, g_stTex);
             while (glGetError() != GL_NO_ERROR) { }
@@ -9332,7 +9337,7 @@ static void panoUploadStep(App &app) {
         glBindTexture(GL_TEXTURE_2D, g_stTex);
         while (!g_stDone && budget > 0) {
             uint32_t lv[3]; memcpy(lv, b + 20 + g_stLevel * 12, 12);
-            const uint32_t bw = (lv[0] + B - 1) / B, bh = (lv[1] + B - 1) / B, rowBytes = bw * 16;
+            const uint32_t bw = (lv[0] + B - 1) / B, bh = (lv[1] + B - 1) / B, rowBytes = bw * g_stBpb;
             uint32_t rows = std::max<uint32_t>(1, std::min<uint32_t>(bh - g_stRow, (uint32_t)(budget / rowBytes)));
             const size_t at = g_stOff + (size_t)g_stRow * rowBytes;
             if (at + (size_t)rows * rowBytes > (size_t)g_panoH) { sendLog("Lugar: la foto comprimida está cortada"); g_stDone = true; break; }
@@ -10698,8 +10703,11 @@ static void renderFrame(App &app) {
     if (app.hasPassthrough) {
         // El cuarto real hace falta durante la transición, y en la sala para ver tus manos reales (y en un juego, con
         // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
-        const bool gameHandsPt = g_inGameNow && g_gameHands && !g_camMode;
-        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) || (g_env == 3 && !showVideo)
+        // (el passthrough de Meta para las manos, solo si las cámaras de VRmin deberían estar dando imágenes y no dan;
+        //  pausadas porque no hay manos a la vista, no hace falta nada: el passthrough es de lo que más batería gasta)
+        const bool camMissing = !g_camMode && g_camActive;
+        const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
+        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
                     || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant);
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
@@ -11153,8 +11161,9 @@ static void renderFrame(App &app) {
             }
         }
     }
+    // (una sola cámara para los dos ojos fuera de los juegos: gasta la mitad y se ve igual)
     camSetActive(g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500),
-                 !(g_saver.load() && !g_inGameNow));
+                 g_inGameNow);
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // Sala passthrough: tus manos y controles sobre las pantallas con el passthrough del propio visor (proyectado sobre
     // su forma), así calzan con tu mano real de al lado. Con la cámara de VRmin la imagen quedaba más chica y corrida.

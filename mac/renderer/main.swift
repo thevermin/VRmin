@@ -2967,15 +2967,24 @@ final class DesktopCapture: NSObject, SCStreamOutput {
 
     var frame: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return latest }
 
+    private var lastSent: UInt64 = 0
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard type == .screen else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            // (quieta: igual va una imagen cada 0,25 s, así nunca queda congelada; un video cambia siempre y va completo)
+            lock.lock(); let l = latest; lock.unlock()
+            if let l, now - lastSent > 250_000_000 { lastSent = now; onFrame?(l) }
+            return
+        }
+        lastSent = now
         lock.lock(); latest = pb; lock.unlock()
         onFrame?(pb)
     }
 }
 
-/// VRmin OS: como ProMotion, una pantalla quieta no manda cuadros (macOS avisa si el cuadro trae algo nuevo: si no
-/// cambió nada, no se codifica ni se manda; el visor sigue mostrando el último). Ahorra batería en el visor y en la Mac.
+/// VRmin OS: como ProMotion, una pantalla quieta manda muchos menos cuadros (macOS avisa si el cuadro trae algo nuevo:
+/// si no cambió nada, se repite el último solo 4 veces por segundo). Un video cambia en cada cuadro y va completo.
 @available(macOS 13.0, *)
 func frameChanged(_ sb: CMSampleBuffer) -> Bool {
     guard let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -3185,8 +3194,15 @@ final class WindowStream: NSObject, SCStreamOutput {
 
     func stop() { stream?.stopCapture(completionHandler: nil); stream = nil }
 
+    private var lastPb: CVPixelBuffer?, lastSent: UInt64 = 0
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard type == .screen else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard frameChanged(sampleBuffer), let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            if let l = lastPb, now - lastSent > 250_000_000 { lastSent = now; encoder.encode(l) }   // (quieta: 4 por segundo)
+            return
+        }
+        lastPb = pb; lastSent = now
         encoder.encode(pb)
     }
 }

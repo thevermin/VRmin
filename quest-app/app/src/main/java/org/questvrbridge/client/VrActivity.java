@@ -577,6 +577,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             @Override public void getOutline(View w, android.graphics.Outline o) { o.setRoundRect(0, 0, w.getWidth(), w.getHeight(), r); }
         });
         v.setClipToOutline(true);
+        // (lo de afuera de las esquinas queda transparente: si no, se veía el fondo negro en punta)
+        if (v.getParent() instanceof View) ((View) v.getParent()).setBackgroundColor(android.graphics.Color.TRANSPARENT);
         android.graphics.drawable.GradientDrawable rim = new android.graphics.drawable.GradientDrawable();
         rim.setCornerRadius(r);
         rim.setStroke(Math.max(1, Math.round(1.2f * DENSITY)), android.graphics.Color.argb(70, 255, 255, 255));
@@ -2337,13 +2339,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         ui.postDelayed(this::batteryLog, 30000);
     }
 
-    /// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor mueven la perilla del lugar (de a 10 %)
+    /// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor mueven la perilla del lugar (de a 5 %)
     /// en vez del volumen; sin el grip, el volumen anda como siempre
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         int k = e.getKeyCode();
         boolean vol = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN;
         if (vol && nativeDialHeld()) {
-            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) onEnvBlend(nativeDialStep(k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? 0.1f : -0.1f));
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) onEnvBlend(nativeDialStep(k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? 0.05f : -0.05f));
             return true;
         }
         return super.dispatchKeyEvent(e);
@@ -2366,7 +2368,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         closeFxMenu();
         Panel owner = panels.get(id);
         if (owner == null) return;
-        Panel m = createPanel(FX_MENU_ID, 340, 250, 0.30f, false);
+        final boolean sized = id == TV_ID || id == WindowUi.MONITOR_ID;   // (con la sección del tamaño, más alto)
+        Panel m = createPanel(FX_MENU_ID, 340, sized ? 330 : 250, 0.30f, false);
         if (m == null) return;
         fxOwner = id;
         nativeAttachPanel(FX_MENU_ID, id);

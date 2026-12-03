@@ -15,7 +15,7 @@ import java.util.Map;
  */
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
-    // (fotos de 16K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
+    // (fotos de 8K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
     static final int[] ENVS = {10, 11, 13, 14, 15, 16};
     private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Bosque nevado", "Claustro medieval", "Noche estrellada"};
     private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "immenstadter_horn", "snowy_forest_path_01", "bellapais_abbey_cloister", "rogland_clear_night"};
@@ -31,21 +31,27 @@ final class Panos {
     /** Todos los lugares, en orden: tu cuarto y las fotos. */
     static int[] all() { int[] a = new int[ENVS.length + 1]; a[0] = ROOM; System.arraycopy(ENVS, 0, a, 1, ENVS.length); return a; }
 
-    private static int loaded = -1, loading = -1;
+    private static volatile int loaded = -1, loading = -1;
+    // (de a una foto por vez, y solo la del último lugar elegido: si se eligen varios seguido, las del medio no se cargan
+    // y una que termina tarde no le gana a la que se eligió después)
+    private static final java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static volatile int wanted = -1;
 
     /** Carga la foto de ese lugar (en otro hilo) y la pasa a la parte nativa; después llama a done (en el hilo principal). */
     static void load(Context c, int env, Runnable done) {
         int i = idx(env);
+        wanted = env;
         if (i < 0 || env == loaded) { if (done != null) done.run(); return; }
         if (env == loading) return;
         loading = env;
         final Context app = c.getApplicationContext();
         final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-        new Thread(() -> {
-            // más de 8K (12K): ya comprimida para el procesador gráfico (ASTC), se pasa tal cual
+        one.execute(() -> {
+            if (wanted != env || loaded == env) { ui.post(() -> { if (loading == env) loading = -1; }); return; }
+            // ya comprimida para el procesador gráfico (ETC2 de 8K: 21 MB con todos sus niveles), se pasa tal cual
             ByteBuffer astc = null;
-            // (directo a la memoria que lee la parte nativa, sin copias de por medio: son 42 MB)
-            try (android.content.res.AssetFileDescriptor fd = app.getAssets().openFd("panos/" + FILES[i] + ".astcpack");
+            // (directo a la memoria que lee la parte nativa, sin copias de por medio)
+            try (android.content.res.AssetFileDescriptor fd = app.getAssets().openFd("panos/" + FILES[i] + ".pack");
                  java.io.FileInputStream fi = fd.createInputStream()) {
                 astc = ByteBuffer.allocateDirect((int) fd.getLength());
                 java.nio.channels.FileChannel ch = fi.getChannel();
@@ -54,10 +60,11 @@ final class Panos {
                 astc.rewind();
             } catch (java.io.IOException ignored) { }   // (no tiene: va la foto JPG)
             catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
+            if (astc != null && wanted != env) { ui.post(() -> { if (loading == env) loading = -1; }); return; }
             if (astc != null) {
                 sendFx(app, env, i);
                 VrActivity.nativeSetPanoAstc(env, astc, YAW[i]);
-                OsLog.i("Lugar: foto " + FILES[i] + " cargada (ASTC, " + (astc.capacity() >> 20) + " MB)");
+                OsLog.i("Lugar: foto " + FILES[i] + " cargada (comprimida, " + (astc.capacity() >> 20) + " MB)");
                 ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
                 return;
             }
@@ -89,7 +96,7 @@ final class Panos {
                 OsLog.i("Lugar: no se pudo cargar la foto " + FILES[i] + ": " + t);
                 ui.post(() -> { if (loading == env) loading = -1; if (done != null) done.run(); });
             }
-        }, "foto-lugar").start();
+        });
     }
 
     /** Lo que se le suma a la foto del lugar (si tiene): su profundidad (para que al mover la cabeza las cosas cercanas
