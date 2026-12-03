@@ -179,7 +179,7 @@ static void windowLoop(uint32_t sid, std::shared_ptr<WinStream> st) {
     while (d && st->run && questConnected()) {
         Settings s;
         { std::lock_guard<std::mutex> g(g_setLock); s = g_set; }
-        int fps = std::min(s.deskFps, 30);
+        int fps = streamUnseen(sid) ? 4 : std::min(s.deskFps, 30);
         uint64_t now = nowNs();
         if (now - last < 1000000000ull / (uint64_t)fps) { sleepMs(2); continue; }
         last = now;

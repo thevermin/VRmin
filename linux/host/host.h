@@ -141,6 +141,15 @@ struct DisplayCapture {
     std::function<uint32_t()> target;    // el monitor (0: el principal)
 };
 void displayCaptureLoop(const DisplayCapture &c);
+ScreenRect deskBoundsNow();                   // la pantalla que se ve en el visor (coordenadas del escritorio)
+bool streamUnseen(uint32_t id);               // esa pantalla (0: la principal) no se ve en el visor: 4 cuadros por segundo
+// El mouse de la PC pasa al visor por los bordes (vmouse.cpp) y el portapapeles compartido (clip.cpp)
+void vmouseStart();
+void vmouseSetActive(bool on);
+void vmouseMessage(const Json &m);
+std::string vmouseProblem();
+void clipStart();
+void clipSet(const std::string &text);
 void mouseAt(const ScreenRect &r, float u, float v, const Json &down, float scroll);   // el mouse del Quest en ese rectángulo de la pantalla
 std::vector<DisplayInfo> displaysList();      // los monitores de la PC
 uint32_t deskDisplayId();                     // el que se ve en la pantalla principal del Quest
