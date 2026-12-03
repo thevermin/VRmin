@@ -79,8 +79,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetGaze(boolean on);
     static native void nativeSetFxDot(int id, boolean on);
     static native void nativeSetMacScreen(int id);
-    static native boolean nativeDialHeld();          // VRmin OS: el grip izquierdo de la perilla está apretado
-    static native float nativeDialStep(float d);     // (mueve la perilla; devuelve cómo quedó)
     static native String nativePowerInfo();          // VRmin OS: qué está prendido ahora (para el registro de la batería)   // VRmin OS: el láser no toca esta pantalla de la Mac   // VRmin OS: el puntito de los efectos (3D y curva)   // VRmin OS: mirar y pellizcar   // VRmin OS: al volver a entrar, la ventana vuelve donde la dejaste
     static native void nativeSet3DStrength(float s);
     static native void nativeSetLeds(boolean on);
@@ -562,17 +560,33 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         v.getViewTreeObserver().addOnGlobalLayoutListener(() -> { if (WidgetKit.light) Theme.apply(v); });
     }
 
-    /// VRmin OS: el tamaño del monitor virtual (0 = normal, 16:10; si no, ancho ÷ alto): la Mac cambia su resolución y la
+    /// VRmin OS: la forma del monitor virtual, igual que la de la pantalla principal: normal tiene la forma de la pantalla
+    /// de la Mac; ancha, 21:9; ultra ancha, 32:9 (la Mac le pone la misma resolución que a la principal)
+    private double monitorAspect(double a) {
+        if (a > 0) return a;
+        org.json.JSONObject st = Link.I.state(), md = st == null ? null : st.optJSONObject("mainDisplay");
+        double w = md == null ? 0 : md.optDouble("w", 0), h = md == null ? 0 : md.optDouble("h", 0);
+        return w > 0 && h > 0 ? w / h : 1.6;
+    }
+    /// El tamaño de la ventana del monitor con esa forma (hasta 2600 de ancho, sin cambiar la forma: antes la ultra ancha
+    /// quedaba recortada a 2600 × 1000 y no tenía la forma de su imagen)
+    private int[] monitorWindowSize(double a) {
+        double asp = monitorAspect(a);
+        int h = 1000, w = (int) Math.round(h * asp);
+        if (w > 2600) { w = 2600; h = (int) Math.round(2600 / asp); }
+        return new int[]{w, h};
+    }
+
+    /// VRmin OS: el tamaño del monitor virtual (0 = normal; si no, ancho ÷ alto): la Mac cambia su resolución y la
     /// ventana se vuelve a armar con esa forma (vuelve a su lugar)
     private void setMonitorAspect(double a) {
         prefs().edit().putFloat("monAspect", (float) a).apply();
-        double asp = a <= 0 ? 1.6 : a;
-        int h = 1000, w = (int) Math.round(h * asp);
-        Link.I.send("{\"type\":\"wsize\",\"id\":" + WindowUi.MONITOR_ID + ",\"w\":" + w + ",\"h\":" + h + "}");
+        final int[] sz = monitorWindowSize(a);
+        Link.I.send("{\"type\":\"wsize\",\"id\":" + WindowUi.MONITOR_ID + ",\"w\":" + sz[0] + ",\"h\":" + sz[1] + ",\"shape\":" + (a <= 0 ? 0 : a < 3 ? 1 : 2) + "}");
         if (!panels.containsKey(WindowUi.MONITOR_ID)) return;
         closeFxMenu();
         closeWindow(WindowUi.MONITOR_ID);
-        ui.postDelayed(() -> openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", Math.min(2600, w), h), 400);
+        ui.postDelayed(() -> openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", sz[0], sz[1]), 400);
     }
 
     /// VRmin OS: las esquinas redondas y el borde finito de vidrio de la pantalla de la Mac, en cualquier ventana con
@@ -1783,7 +1797,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             // se ponen en espejo con la pantalla principal mientras estás en el visor)
             if (!Link.I.isConnected()) { OsLog.i("Agregar pantalla: sin conexión con la Mac"); return; }
             if (panels.containsKey(WindowUi.MONITOR_ID)) { nativeResetPanel(WindowUi.MONITOR_ID); return; }   // (ya estaba: al frente)
-            openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", 1600, 1000);
+            double ma = prefs().getFloat("monAspect", 0f);
+            int[] sz = monitorWindowSize(ma);
+            Link.I.send("{\"type\":\"wsize\",\"id\":" + WindowUi.MONITOR_ID + ",\"w\":" + sz[0] + ",\"h\":" + sz[1] + ",\"shape\":" + (ma <= 0 ? 0 : ma < 3 ? 1 : 2) + "}");
+            openWindow(WindowUi.MONITOR_ID, I18n.t("Monitor virtual"), "", sz[0], sz[1]);
             OsLog.i("Agregar pantalla: monitor virtual");
         }
         @Override public void setUltrawide(double aspect) {
@@ -1848,11 +1865,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             return;
         }
         int at = tipSteps[tipWin];
-        Panel p = createPanel(COACH_ID, Tips.BUBBLE_W, Tips.BUBBLE_H, meters(Tips.BUBBLE_W, 1.3f), false);
+        // (el alto, según su texto: con un texto largo, el botón quedaba afuera y no se podía cerrar)
+        String step = (tipWin + 1) + " / " + tipSteps.length;
+        android.view.View probe = Tips.bubble(this, at, step, () -> { });
+        float den = getResources().getDisplayMetrics().density;
+        probe.measure(android.view.View.MeasureSpec.makeMeasureSpec(Math.round(Tips.BUBBLE_W * den), android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+        int h = Math.max(Tips.BUBBLE_H, (int) Math.ceil(probe.getMeasuredHeight() / den) + 6);
+        Panel p = createPanel(COACH_ID, Tips.BUBBLE_W, h, meters(Tips.BUBBLE_W, 1.3f), false);
         if (p == null) return;
         nativeAttachPanel(COACH_ID, tipWinId);
         nativeSetDockAt(COACH_ID, at == 4 ? Tips.AT_PILL : at);
-        show(p, Tips.bubble(p.pres.getContext(), at, (tipWin + 1) + " / " + tipSteps.length, () -> { tipWin++; showWindowTip(); }));
+        show(p, Tips.bubble(p.pres.getContext(), at, step, () -> { tipWin++; showWindowTip(); }));
     }
 
     private void closeTv() {
@@ -2418,18 +2442,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             Link.I.send(o.toString());
         } catch (Exception ignored) { }
         ui.postDelayed(this::batteryLog, 30000);
-    }
-
-    /// VRmin OS: con el grip izquierdo apretado, los botones de volumen del visor mueven la perilla del lugar (de a 5 %)
-    /// en vez del volumen; sin el grip, el volumen anda como siempre
-    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
-        int k = e.getKeyCode();
-        boolean vol = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN;
-        if (vol && nativeDialHeld()) {
-            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) onEnvBlend(nativeDialStep(k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? 0.05f : -0.05f));
-            return true;
-        }
-        return super.dispatchKeyEvent(e);
     }
 
     private MenuUi mainMenu() { Panel tv = panels.get(TV_ID); return tv == null ? null : tv.menu; }

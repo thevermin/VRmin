@@ -28,7 +28,7 @@ final class Tips {
             {"Abrí el Inicio", "Mirá la palma de tu mano y juntá el pulgar con el índice. Con los controles: tocá el botón de menú izquierdo."},
             {"El centro de control", "Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más."},
             {"Todo delante tuyo", "Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú."},
-            {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick (o usá los botones de volumen): pasás de tu cuarto al lugar."},
+            {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar."},
     };
 
     static View intro(Context c, int i, Runnable next) {
@@ -174,33 +174,45 @@ final class Tips {
             line.setStrokeWidth(3.5f * u);
             float cx = w / 2, cy = h / 2;
             if (kind == A_HOME) {
-                // la mano: se da vuelta (la palma hacia vos) y el pulgar se junta con el índice; aparece el Inicio
-                float turn = ease(k(0.05f, 0.35f, t)), pinch = ease(k(0.45f, 0.6f, t)) * (1 - ease(k(0.75f, 0.85f, t)));
-                float sx = 0.25f + 0.75f * turn;   // (de canto a de frente)
-                cv.save();
-                cv.translate(cx - 20 * u, cy + 18 * u);
-                cv.scale(sx, 1);
-                fill.setColor(turn > 0.5f ? fg : dim);
-                cv.drawRoundRect(new RectF(-22 * u, -18 * u, 22 * u, 24 * u), 14 * u, 14 * u, fill);   // palma
-                for (int f = 0; f < 4; f++) {   // los dedos
-                    float x = -16 * u + f * 10.5f * u;
-                    float len = (f == 1 || f == 2 ? 34 : 28) * u;
-                    float bend = f == 0 ? pinch * 14 * u : 0;
-                    cv.drawRoundRect(new RectF(x - 4.5f * u, -18 * u - len + bend, x + 4.5f * u, -14 * u), 4.5f * u, 4.5f * u, fill);
+                // una mano con la palma hacia vos: el pulgar y el índice (en color) se juntan, un pulso donde se tocan,
+                // y aparece el Inicio. Los otros dedos, apagados, para que se note cuáles son los que importan.
+                float pinch = ease(k(0.2f, 0.4f, t)) * (1 - ease(k(0.82f, 0.95f, t)));
+                float hx = cx - 26 * u, hy = cy + 24 * u;   // (el centro de la palma)
+                fill.setColor(dim);
+                cv.drawRoundRect(new RectF(hx - 22 * u, hy - 20 * u, hx + 22 * u, hy + 26 * u), 16 * u, 16 * u, fill);   // la palma
+                line.setStrokeWidth(10 * u);
+                line.setColor(dim);
+                for (int f = 0; f < 3; f++) {   // meñique, anular y mayor (rectos)
+                    float x = hx - 16 * u + f * 11 * u, len = (f == 2 ? 40 : f == 1 ? 37 : 30) * u;
+                    cv.drawLine(x, hy - 16 * u, x, hy - 16 * u - len, line);
                 }
-                cv.restore();
-                // el pulgar y el índice: dos puntitos que se juntan
-                float gap = (1 - pinch) * 16 * u;
-                fill.setColor(ac);
-                cv.drawCircle(cx - 38 * u, cy - 26 * u + gap / 2, 5 * u, fill);
-                cv.drawCircle(cx - 38 * u, cy - 26 * u - gap / 2, 5 * u, fill);
-                // el Inicio (una grilla de íconos) aparece al pellizcar
-                float home = ease(k(0.55f, 0.7f, t)) * (1 - ease(k(0.92f, 1f, t)));
+                // el índice: se dobla hacia el pulgar; el pulgar: sube hacia el índice
+                line.setColor(ac);
+                float kx = hx + 17 * u, ky = hy - 16 * u;                         // (nudillo del índice)
+                float mx = kx + 4 * u * pinch, my = ky - 20 * u + 2 * u * pinch;  // (la mitad del dedo)
+                float meetX = kx + 16 * u, meetY = ky - 22 * u;                    // (donde se tocan)
+                float ix = kx + (meetX - kx) * pinch, iy = (ky - 36 * u) + (meetY - (ky - 36 * u)) * pinch;
+                cv.drawLine(kx, ky, mx, my, line);
+                cv.drawLine(mx, my, ix, iy, line);
+                float bx = hx + 20 * u, by = hy + 12 * u;                          // (base del pulgar)
+                float tx = (bx + 26 * u) + (meetX - (bx + 26 * u)) * pinch, ty = (by - 10 * u) + (meetY + 2 * u - (by - 10 * u)) * pinch;
+                cv.drawLine(bx, by, tx, ty, line);
+                line.setStrokeWidth(3.5f * u);
+                // el pulso donde se tocan
+                float pulse = k(0.4f, 0.65f, t);
+                if (pulse > 0 && pulse < 1) {
+                    line.setColor(ac);
+                    line.setAlpha((int) (255 * (1 - pulse)));
+                    cv.drawCircle(meetX, meetY, (6 + 16 * pulse) * u, line);
+                    line.setAlpha(255);
+                }
+                // el Inicio (una grilla de íconos) aparece al juntarlos
+                float home = ease(k(0.45f, 0.6f, t)) * (1 - ease(k(0.9f, 1f, t)));
                 if (home > 0.01f) {
                     fill.setColor(fg);
                     fill.setAlpha((int) (255 * home));
                     for (int r = 0; r < 2; r++) for (int q = 0; q < 3; q++)
-                        cv.drawCircle(cx + 22 * u + q * 17 * u, cy - 20 * u + r * 17 * u, 6.5f * u, fill);
+                        cv.drawCircle(cx + 26 * u + q * 16 * u, cy - 26 * u + r * 16 * u, 6 * u, fill);
                     fill.setAlpha(255);
                 }
             } else if (kind == A_CONTROL || kind == A_MOVE_ALL) {
@@ -233,9 +245,10 @@ final class Tips {
                     line.setAlpha(255);
                 }
             } else {
-                // el control: el gatillo de agarrar se aprieta, los botones de volumen suben la perilla
+                // el control: el gatillo de agarrar se aprieta y el joystick sube la perilla
                 float grip = ease(k(0.05f, 0.2f, t)) * (1 - ease(k(0.9f, 1f, t)));
                 float vol = ease(k(0.25f, 0.85f, t));
+                float push = k(0.25f, 0.3f, t) * (1 - k(0.85f, 0.9f, t));   // (el joystick, empujado hacia arriba)
                 line.setColor(fg);
                 cv.drawRoundRect(new RectF(cx - 60 * u, cy - 30 * u, cx - 20 * u, cy + 44 * u), 18 * u, 18 * u, line);   // el control
                 fill.setColor(grip > 0.5f ? ac : dim);
@@ -246,10 +259,9 @@ final class Tips {
                 cv.drawArc(arc, 135, 270, false, line);
                 line.setColor(ac);
                 cv.drawArc(arc, 135, 270 * (0.2f + 0.8f * vol * grip), false, line);
-                fill.setColor(fg);
-                fill.setTextSize(14 * u);
-                fill.setTextAlign(Paint.Align.CENTER);
-                cv.drawText("+", cx + 36 * u, cy + 42 * u, fill);
+                // el joystick arriba del control: se mueve hacia arriba mientras se llena
+                fill.setColor(push > 0.5f ? ac : fg);
+                cv.drawCircle(cx - 40 * u, cy - 14 * u - 7 * u * push, 7 * u, fill);
             }
             postInvalidateOnAnimation();
         }

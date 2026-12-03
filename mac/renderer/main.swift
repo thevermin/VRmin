@@ -3108,6 +3108,8 @@ final class VirtualMonitor {
     var alone = false  // (VRmin OS: el segundo monitor: nunca en espejo. La principal ultrawide sí tiene a la MacBook de espejo)
     /// La resolución pedida (píxeles): justo después de cambiarla, macOS a veces informa la mitad (sus puntos)
     private(set) var pixels = CGSize.zero
+    /// (VRmin OS: el monitor virtual pide una resolución exacta —la de la pantalla principal— en vez de una forma)
+    var fixedSize: (UInt32, UInt32)?
     // (VRmin OS: la pantalla principal ultrawide es otro monitor virtual, más ancho)
     private let name: String, product: UInt32, maxW: UInt32, maxH: UInt32, maxAspect: Double, mm: NSSize
     init(name: String = "QuestVRBridge", product: UInt32 = 2, maxW: UInt32 = 3840, maxH: UInt32 = 2400, height: UInt32 = 1600,
@@ -3163,6 +3165,7 @@ final class VirtualMonitor {
         let a = min(max(aspect, 0.5), maxAspect)
         var h = modeHeight, w = UInt32((Double(h) * a).rounded()) & ~1
         if w > maxW { w = maxW; h = UInt32((Double(w) / a).rounded()) & ~1 }
+        if let f = fixedSize { w = min(f.0, maxW); h = min(f.1, maxH) }
         typealias ModeInit = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> Unmanaged<AnyObject>
         typealias Apply = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
         let mSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
@@ -3882,6 +3885,19 @@ final class Lobby {
     }
 
     private var monStoppedAt: UInt64 = 0
+    /// VRmin OS: la resolución del monitor virtual, la misma que la de la pantalla principal en esa forma: ancha y ultra
+    /// ancha como la principal ultrawide (1440 de alto), normal con la forma de la pantalla de la Mac (1600 de alto)
+    static func monitorSize(shape: Int) -> (UInt32, UInt32) {
+        switch shape {
+        case 2: return (5120, 1440)
+        case 1: return (3360, 1440)
+        default:
+            let b = CGDisplayBounds(CGMainDisplayID())
+            let a = b.height > 0 ? min(max(Double(b.width / b.height), 1.2), 2.0) : 1.6
+            return (UInt32((1600 * a).rounded()) & ~1, 1600)
+        }
+    }
+
     private func startMonitor() {
         guard #available(macOS 13.0, *) else { monErr = "Necesita macOS 13 o más nuevo"; return }
         if monitor.displayID != 0 { monEncoder.requestKey(); return }
@@ -3891,6 +3907,7 @@ final class Lobby {
             queue.asyncAfter(deadline: .now() + (1.5 - since)) { [weak self] in self?.startMonitor() }
             return
         }
+        if monitor.fixedSize == nil { monitor.fixedSize = Self.monitorSize(shape: monAspect > 3 ? 2 : monAspect > 2 ? 1 : 0) }
         if let e = monitor.create(aspect: monAspect) { monErr = e; print("[monitor] \(e)"); return }
         monErr = ""
         if monEncoder == nil { monEncoder = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, streamId: VirtualMonitor.streamId, bitrate: 20_000_000) }
@@ -3928,13 +3945,14 @@ final class Lobby {
     }
 
     /// La ventana del Quest cambió de tamaño: adaptar la ventana de la Mac (o el monitor) a esa forma
-    private func resizeFor(_ sid: UInt32, qw: Int, qh: Int) {
+    private func resizeFor(_ sid: UInt32, qw: Int, qh: Int, shape: Int? = nil) {
         guard qw > 100, qh > 100, !Self.isDisplay(sid) else { return }
         if let l = lastResize[sid], l == (qw, qh) { return }
         lastResize[sid] = (qw, qh)
         let aspect = Double(qw) / Double(qh)
         if sid == VirtualMonitor.streamId {
             monAspect = aspect
+            monitor.fixedSize = Self.monitorSize(shape: shape ?? (aspect > 3 ? 2 : aspect > 2 ? 1 : 0))
             if monitor.displayID != 0, monitor.apply(aspect: aspect) {
                 // La captura arranca de nuevo con la resolución nueva (después de que macOS la aplique)
                 queue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -4137,7 +4155,7 @@ final class Lobby {
             if m.on == true { startMonitor() } else { stopMonitor() }
             last2D = ""
         case "wsize":
-            if let sid = m.id, let w = m.w, let h = m.h { resizeFor(sid, qw: w, qh: h) }
+            if let sid = m.id, let w = m.w, let h = m.h { resizeFor(sid, qw: w, qh: h, shape: m.shape) }
         case "win":
             guard #available(macOS 13.0, *), let sid = m.id else { return }
             if sid == VirtualMonitor.streamId { if m.on == true { startMonitor() }; return }
@@ -5256,6 +5274,7 @@ struct InMsg: Decodable {
     let side: String?; let off: Double?
     /// VRmin OS: las pantallas que no estás mirando (0: la principal)
     let unseen: [UInt32]?
+    let shape: Int?   // (VRmin OS: la forma del monitor virtual: 0 normal, 1 ancha, 2 ultra ancha)
     /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
     let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)

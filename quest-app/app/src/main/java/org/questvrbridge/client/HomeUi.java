@@ -432,11 +432,11 @@ final class HomeUi {
             e.addView(h, hl);
             e.addView(pill(c, "mountain", d.blend, 100, d.setBlend), new LinearLayout.LayoutParams(-1, dp(c, 36)));
         }
-        // el brillo del lugar y de tu cuarto, para ver una película (tus manos y las ventanas no cambian; 20 % como mínimo)
+        // el brillo del lugar y de tu cuarto, para ver una película (tus manos y las ventanas no cambian; 5 % como mínimo)
         if (d.setDim != null) {
             LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, dp(c, 36));
             dl.topMargin = dp(c, 8);
-            e.addView(pill(c, "sun", Math.max(0, d.dim - 20), 80, v -> d.setDim.accept(v + 20)), dl);
+            e.addView(pill(c, "sun", Math.max(0, d.dim - 5), 95, v -> d.setDim.accept(v + 5)), dl);
         }
         LinearLayout.LayoutParams el = new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H));
         el.leftMargin = dp(c, CC_GAP);

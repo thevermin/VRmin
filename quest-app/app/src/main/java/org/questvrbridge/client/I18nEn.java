@@ -924,7 +924,7 @@ final class I18nEn {
         m.put("Todo delante tuyo", "Everything in front of you");
         m.put("Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú.", "Look down: the pill that appears moves all windows together. Or hold the menu button.");
         m.put("La perilla", "The dial");
-        m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick (o usá los botones de volumen): pasás de tu cuarto al lugar.", "With controllers, hold the left grip and move the joystick (or use the volume buttons) to go from your room to the place.");
+        m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar.", "With controllers, hold the left grip and move the joystick to go from your room to the place.");
         m.put("Siguiente", "Next");
         m.put("Mover", "Move");
         m.put("Agarrá la píldora para mover la ventana.", "Grab the pill to move the window.");
