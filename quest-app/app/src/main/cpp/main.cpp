@@ -1677,6 +1677,8 @@ static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
 static bool g_mouseEnterReq = false;
+static bool g_mouseOnMon = false;   // VRmin OS: el mouse sale (o vuelve) por el monitor virtual, no por la pantalla de la Mac
+static const int MONITOR_PANEL = 0x7FFF0002;   // (la ventana del monitor virtual: WindowUi.MONITOR_ID)
 static float g_mouseDeskW = 1600;   // (ancho de la pantalla de la Mac en puntos: el puntero va a la misma velocidad que en la Mac)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeMouse(JNIEnv *, jclass, jint kind, jfloat a, jfloat b) {
@@ -1687,12 +1689,12 @@ Java_org_questvrbridge_client_VrActivity_nativeMouse(JNIEnv *, jclass, jint kind
     else if (kind == 3) g_mouseScroll += a;
     else if (kind == 4) { g_mouseOn = false; g_mouseBtn = 0; }   // (se cerró la pantalla de la Mac)
 }
-/// El mouse vuelve a la Mac (en u, v de su pantalla)
-static void mouseBack(float u, float v) {
+/// El mouse vuelve a la Mac (en u, v de su pantalla; o del monitor virtual, si volvió por su ventana)
+static void mouseBack(float u, float v, bool mon = false) {
     g_mouseOn = false; g_mouseBtn = 0;
-    char m[128]; snprintf(m, sizeof m, "{\"type\":\"vmouse\",\"back\":true,\"u\":%.4f,\"v\":%.4f}", u, v);
+    char m[160]; snprintf(m, sizeof m, "{\"type\":\"vmouse\",\"back\":true,\"u\":%.4f,\"v\":%.4f%s}", u, v, mon ? ",\"mon\":true" : "");
     sendPacket(m);
-    sendLog("VRmin OS: el mouse volvió a la Mac");
+    sendLog("VRmin OS: el mouse volvió a la Mac%s", mon ? " (monitor virtual)" : "");
 }
 
 /// VRmin OS: ventana de tamaño libre (como Safari en visionOS). El buffer es grande; se ve solo un rectángulo del medio
@@ -1777,6 +1779,14 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetCurve(JNIEnv *, jclass, jint id, jfloat a) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (UiPanel *p : g_ui) if (p->id == id && !p->parent && !p->hud && !(p->tv && fixedScreenEnv())) p->curveAmt = std::min(1.f, std::max(0.f, (float)a));
+}
+
+/// VRmin OS: cuánto está curvada ahora una ventana (0–1; la ancha y la ultra ancha se curvan solas): para el menú de efectos
+extern "C" JNIEXPORT jfloat JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeGetCurve(JNIEnv *, jclass, jint id) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id) return p->curveAmt;
+    return 0.f;
 }
 
 /// Volver a poner la ventana en su lugar (delante tuyo; la TV, sobre su mueble)
@@ -1996,6 +2006,7 @@ static void networkLoop() {
                         else if (t.find("\"enter\":true") != std::string::npos) {   // salió por un borde de la pantalla de la Mac
                             g_mouseU = (float)jsonNum(t, "\"u\":"); g_mouseV = (float)jsonNum(t, "\"v\":");
                             g_mouseDeskW = std::max(100.f, (float)jsonNum(t, "\"w\":"));
+                            g_mouseOnMon = t.find("\"mon\":true") != std::string::npos;
                             g_mouseEnterReq = true; g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true;
                             LOGI("VRmin OS mouse: entra u=%.3f v=%.3f w=%.0f", g_mouseU, g_mouseV, g_mouseDeskW);
                             sendLog("VRmin OS: el mouse entró al visor (u %.2f, v %.2f)", g_mouseU, g_mouseV);
@@ -8221,11 +8232,14 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         std::lock_guard<std::mutex> lk(g_mouseLock);
         if (g_mouseEnterReq) {
             g_mouseEnterReq = false; mArmed = false;
-            // empieza en el borde de la pantalla de la Mac por donde salió
+            // empieza en el borde de la pantalla de la Mac por donde salió (o del monitor virtual)
             float dir[3] = {0, 0, -1};
-            for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) {
+            bool monHere = false;
+            if (g_mouseOnMon) for (UiPanel *p : g_ui) if (p->id == MONITOR_PANEL && !p->dead && p->placed) monHere = true;
+            for (UiPanel *p : g_ui) if (monHere ? p->id == MONITOR_PANEL && !p->dead && p->placed : p->tv && !p->dead && p->placed) {
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
-                float x = g_deskRect[0] + g_mouseU * (g_deskRect[2] - g_deskRect[0]), y = g_deskRect[1] + g_mouseV * (g_deskRect[3] - g_deskRect[1]);
+                float x = monHere ? g_mouseU : g_deskRect[0] + g_mouseU * (g_deskRect[2] - g_deskRect[0]);
+                float y = monHere ? g_mouseV : g_deskRect[1] + g_mouseV * (g_deskRect[3] - g_deskRect[1]);
                 float lx = (x - 0.5f) * p->wm, ly = (0.5f - y) * p->hm;
                 if (p->curved && p->radius > 0.3f) {   // (pantalla curva, como la ultra ancha: el punto sobre la curva)
                     const float R = p->radius;
@@ -8551,8 +8565,14 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             for (UiPanel *p : g_ui) if (p->id == hitPanel[h] && p->tv) tvp = p;
             float x0 = g_deskRect[0], y0 = g_deskRect[1], x1 = g_deskRect[2], y1 = g_deskRect[3];
             bool onDesk = tvp && hitKind[h] == 1 && g_deskVisible && hu[h] > x0 && hu[h] < x1 && hv[h] > y0 && hv[h] < y1;
-            if (!onDesk) mArmed = true;
-            else if (mArmed && hp.down < 0) { mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0)); hp.hover = -1; }
+            // (o a la ventana del monitor virtual: el mouse pasa a ese monitor de la Mac, esté donde esté en la Mac)
+            const bool onMon = hitKind[h] == 1 && hitPanel[h] == MONITOR_PANEL && hu[h] > 0.002f && hu[h] < 0.998f && hv[h] > 0.002f && hv[h] < 0.998f;
+            if (!onDesk && !onMon) mArmed = true;
+            else if (mArmed && hp.down < 0) {
+                if (onMon) mouseBack(hu[h], hv[h], true);
+                else mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0));
+                hp.hover = -1;
+            }
         }
     }
     // Hover de la mano con el láser (y avisar al panel anterior que el puntero se fue)

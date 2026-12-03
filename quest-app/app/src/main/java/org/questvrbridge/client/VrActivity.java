@@ -116,6 +116,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLocomotion(int turnMode, int snapDeg, int turnSpeed, int moveMode, float moveSpeed, boolean vignette);
     static native void nativeCurvePanel(int id);
     static native void nativeSetCurve(int id, float amount);
+    static native float nativeGetCurve(int id);   // VRmin OS: la curva de ahora (0–1)
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
@@ -2274,6 +2275,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetCurve(id, pos / 100f);
     }
 
+    /// VRmin OS (prueba): ¿le llegan a la app los botones de volumen del visor? (para usarlos con el grip en la perilla
+    /// del lugar). Solo se anota en el registro de la Mac; el volumen sigue andando como siempre.
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int k = e.getKeyCode();
+        if ((k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) && e.getAction() == android.view.KeyEvent.ACTION_DOWN)
+            Link.I.send("{\"type\":\"log\",\"msg\":\"Prueba: llegó el botón de volumen (" + (k == android.view.KeyEvent.KEYCODE_VOLUME_UP ? "subir" : "bajar") + ")\"}");
+        return super.dispatchKeyEvent(e);
+    }
+
     private MenuUi mainMenu() { Panel tv = panels.get(TV_ID); return tv == null ? null : tv.menu; }
 
     // ------------------------------------------------------------------ VRmin OS: los efectos de una ventana
@@ -2320,6 +2330,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // la curva, aparte
         b.addView(OsScreens.section(c, I18n.t("Curva")));
         android.widget.SeekBar cv = seek(c);
+        owner.curveP = Math.round(nativeGetCurve(id) * 100f);   // (lo que tiene de verdad: la ancha y la ultra ancha se curvan solas)
         cv.setProgress(owner.curveP);
         cv.setOnSeekBarChangeListener(seekListener(p -> setCurve(id, owner, p)));
         b.addView(cv, new android.widget.LinearLayout.LayoutParams(-1, Ui.dp(c, 34)));

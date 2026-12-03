@@ -181,6 +181,7 @@ final class MouseBridge {
     private var push = 0.0
     private var moved = 0
     private var bounds = CGRect.zero
+    private var onMon: CGRect?   // VRmin OS: el mouse está en el monitor virtual (volvió por su ventana del visor)
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
 
@@ -218,7 +219,7 @@ final class MouseBridge {
     private func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(ev)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return pass }
-        lock.lock(); let on = active, vr = inVR, b = bounds; lock.unlock()
+        lock.lock(); let on = active, vr = inVR, b = onMon ?? bounds, mon = onMon != nil; lock.unlock()
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
@@ -227,7 +228,13 @@ final class MouseBridge {
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
-            let p = ev.location
+            var p = ev.location
+            // (como en visionOS, da igual cómo estén acomodadas las pantallas en la Mac: el mouse no se va solo a otra
+            //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras)
+            if !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
+                p = CGPoint(x: min(max(p.x, b.minX), b.maxX - 1), y: min(max(p.y, b.minY), b.maxY - 1))
+                CGWarpMouseCursorPosition(p)
+            }
             var along = 0.0
             var bottom = false
             if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
@@ -241,7 +248,7 @@ final class MouseBridge {
             Self.capture(true)
             moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
-            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f}", u, v, b.width))
+            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f%@}", u, v, b.width, mon ? ",\"mon\":true" : ""))
             print("[mouse] El mouse pasó al visor")
             return nil
         }
@@ -328,10 +335,11 @@ final class MouseBridge {
         }
     }
 
-    /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí
-    func back(u: Double, v: Double) {
+    /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí (o al monitor virtual:
+    /// `on` son sus límites)
+    func back(u: Double, v: Double, on: CGRect? = nil) {
         DispatchQueue.main.async { [self] in
-            lock.lock(); let was = inVR; inVR = false; let b = bounds; lock.unlock()
+            lock.lock(); let was = inVR; inVR = false; onMon = on; let b = on ?? bounds; lock.unlock()
             guard was else { return }
             pendX = 0; pendY = 0
             Self.capture(false)
@@ -3865,7 +3873,11 @@ final class Lobby {
             last2D = ""
         case "vmouse":
             // VRmin OS: el puntero del visor volvió a la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
-            if m.back == true { MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5)) }
+            if m.back == true {
+                // (si volvió por la ventana del monitor virtual, el mouse va a ese monitor, esté donde esté en la Mac)
+                let mon = m.mon == true && monitor.displayID != 0 ? CGDisplayBounds(monitor.displayID) : nil
+                MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: mon)
+            }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
         case "ultrawide":
             // VRmin OS: la pantalla principal de la Mac pasa a ser ultrawide (21:9 o 32:9), como en visionOS; 0 = normal
@@ -5033,7 +5045,7 @@ struct InMsg: Decodable {
     /// VRmin OS: forma de la pantalla principal ultrawide (ancho / alto; 0 = normal)
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
-    let back: Bool?
+    let back: Bool?; let mon: Bool?
     /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
     let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)
