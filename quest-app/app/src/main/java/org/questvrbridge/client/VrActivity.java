@@ -911,6 +911,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         show(p, p.win.view());
         roundCorners(id, p.win.videoView());
         p.win.start();
+        // el monitor virtual ancho o ultra ancho, curvado como la pantalla de la Mac (te rodea: curva de 1,5 m de radio)
+        if (id == WindowUi.MONITOR_ID && (double) dw / dh >= 1.9) nativeSetCurve(id, Math.min(1f, 1.6f * dw / 1300f / (1.5f * 2.1f)));
     }
 
     // ------------------------------------------------------------------ widgets (VRmin OS)
@@ -1461,6 +1463,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         float curve = a < 1.9f ? 0f : Math.min(1f, widthM / (1.5f * 2.1f));   // (las anchas te rodean: curva de 1,5 m de radio)
         tv.cropW = tv.w; tv.cropH = tv.h;
         nativeSetCrop(TV_ID, tv.w, tv.h, widthM, curve);
+        refreshFx(TV_ID);   // (el menú de efectos abierto: la curva que tiene ahora)
         OsLog.i("Pantalla de la Mac: forma " + String.format(java.util.Locale.US, "%.2f", a) + " · " + tv.w + "×" + tv.h + " px · " + widthM + " m" + (curve > 0 ? " · curva" : ""));
     }
     /// Dónde está la imagen dentro de lo que se ve de la ventana (DeskUi la mide sobre el panel entero)
@@ -2376,6 +2379,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetDock(FX_MENU_ID, 2);
         nativeSetCorner(FX_MENU_ID, 22 * DENSITY);
         show(m, fxMenuView(m, id, owner));
+    }
+    /// El menú de efectos de esa ventana, si está abierto, otra vez (por ejemplo, la curva cambió sola con el tamaño)
+    private void refreshFx(int id) {
+        if (fxOwner != id) return;
+        Panel m = panels.get(FX_MENU_ID), o = panels.get(id);
+        if (m != null && o != null) show(m, fxMenuView(m, id, o));
     }
     private View fxMenuView(Panel m, int id, Panel owner) {
         Context c = m.pres.getContext();

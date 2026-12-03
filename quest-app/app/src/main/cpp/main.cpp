@@ -3799,7 +3799,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (al esconderse, el lugar se recuerda: la próxima vez aparece ahí al toque)
         // (aparece y se va despacio, sin saltos: 0,7 s para aparecer y 1,2 s para irse)
         const bool was = g_rh.kbShown;
-        const bool want = g_kbWant && app.ptRunning && g_rh.kbInit;
+        // (con la cámara de VRmin dando imágenes, el teclado se dibuja con ella: el passthrough de Meta gasta mucha batería)
+        const bool want = g_kbWant && g_rh.kbInit && (app.ptRunning || g_camMode);
         const double tn = nowMs();
         const float dt = g_rh.kbFadeAt > 0 ? (float)std::min(0.1, (tn - g_rh.kbFadeAt) / 1000.0) : 0.f;
         g_rh.kbFadeAt = tn;
@@ -3824,6 +3825,40 @@ struct Portal {
     GLsizei n = 0;
 };
 static Portal g_portal;
+// VRmin OS: tu teclado real dibujado con la cámara de VRmin (una superficie plana sobre el teclado, con el borde muy
+// difuminado), en vez de abrir la sala y mostrar el passthrough de Meta: se ve igual y gasta mucho menos batería
+static GLuint g_kbVbo = 0, g_kbIbo = 0;
+static GLsizei g_kbN = 0;
+static void kbCamMesh() {
+    const int NX = 28, NY = 12;
+    const float yw = g_rh.kbYaw, R[3] = {cosf(yw), 0, -sinf(yw)}, F[3] = {-sinf(yw), 0, -cosf(yw)};
+    const float hx = g_rh.kbW / 2, hy = 0.14f, mx = hx + 0.10f, my = hy + 0.10f;
+    const float f0 = g_rh.kbFade, f = f0 * f0 * (3.f - 2.f * f0);
+    std::vector<float> v; v.reserve((NX + 1) * (NY + 1) * 7);
+    for (int j = 0; j <= NY; j++) for (int i = 0; i <= NX; i++) {
+        const float a = -mx + 2 * mx * i / NX, b = -my + 2 * my * j / NY;
+        // (la misma forma que la abertura de antes: rectángulo bien redondeado, borde suave sobre todo hacia afuera)
+        const float qx = fabsf(a) - hx + 0.12f, qy = fabsf(b) - hy + 0.12f;
+        const float sd = sqrtf(std::max(qx, 0.f) * std::max(qx, 0.f) + std::max(qy, 0.f) * std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - 0.12f;
+        const float t = std::min(1.f, std::max(0.f, (sd + 0.06f) / 0.16f));
+        const float al = (1.f - t * t * (3.f - 2.f * t)) * f;
+        v.insert(v.end(), {g_rh.kbPos[0] + R[0] * a + F[0] * b, g_rh.kbPos[1], g_rh.kbPos[2] + R[2] * a + F[2] * b, 0, 1, 0, al});
+    }
+    if (!g_kbVbo) {
+        glGenBuffers(1, &g_kbVbo); glGenBuffers(1, &g_kbIbo);
+        std::vector<uint32_t> idx;
+        for (int j = 0; j < NY; j++) for (int i = 0; i < NX; i++) {
+            uint32_t a = j * (NX + 1) + i, b = a + 1, c = a + NX + 1, d = c + 1;
+            idx.insert(idx.end(), {a, b, c, b, d, c});
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_kbIbo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * 4, idx.data(), GL_STATIC_DRAW);
+        g_kbN = (GLsizei)idx.size();
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, g_kbVbo);
+    glBufferData(GL_ARRAY_BUFFER, v.size() * 4, v.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
 static std::atomic<int> g_portalReq{-1};   // pedido desde el menú: 1 activar, 0 desactivar
 
 extern "C" JNIEXPORT void JNICALL
@@ -4241,8 +4276,12 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     bool any = false;
     for (int s = 0; s < 2; s++) any |= g_rh.h[s].camDraw || g_rh.h[s].ctlCamDraw || g_rh.h[s].armDraw;
     any |= g_portal.vbo && g_portal.n > 0;
+    const bool kbCam = g_rh.kbShown && g_rh.kbInit;
+    any |= kbCam;
     if (!any) return;
+    if (kbCam) kbCamMesh();
     glUseProgram(g_camProg);
+    float kbOnNow = 0;
     glUniformMatrix4fv(cVP, 1, GL_FALSE, VP);
     float C[16] = {F.M[0], F.M[4], F.M[8], 0, F.M[1], F.M[5], F.M[9], 0, F.M[2], F.M[6], F.M[10], 0, F.M[3], F.M[7], F.M[11], 1};
     glUniformMatrix4fv(cCam, 1, GL_FALSE, C);
@@ -4254,6 +4293,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cFlat, 0.f);
     {   // tu teclado real (si se ve): ahí la mano dibujada se aparta
         const float yw = g_rh.kbYaw, f = g_rh.kbShown ? g_rh.kbFade * g_rh.kbFade * (3.f - 2.f * g_rh.kbFade) : 0.f;
+        kbOnNow = f;
         glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), f);
         glUniform3f(glGetUniformLocation(g_camProg, "kbC"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
         glUniform3f(glGetUniformLocation(g_camProg, "kbR"), cosf(yw), 0, -sinf(yw));
@@ -4337,6 +4377,22 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
                 glUniform4f(cFadeP, H.armP[0], H.armP[1], H.armP[2], 0.06f); glUniform3f(cFadeD, H.armD[0], H.armD[1], H.armD[2]);
                 drawMesh(H.avbo, H.aibo, (GLsizei)((8 - 1) * 18 * 6), I);
             }
+        }
+        // Tu teclado real (como el portal: plano, con transparencia por vértice)
+        if (kbCam && g_kbN > 0) {
+            glUniform4f(cFadeP, 0, 0, 0, 1000.f); glUniform3f(cFadeD, 0, 0, 1);
+            glUniform1f(cFlat, 1.f);
+            glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), 0.f);
+            glUniformMatrix4fv(cMdl, 1, GL_FALSE, I);
+            glBindBuffer(GL_ARRAY_BUFFER, g_kbVbo);
+            glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, (void *)0);
+            glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 28, (void *)12);
+            glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 28, (void *)24);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_kbIbo);
+            glDrawElements(GL_TRIANGLES, g_kbN, GL_UNSIGNED_INT, nullptr);
+            glDisableVertexAttribArray(2); glVertexAttrib1f(2, 1.f);
+            glUniform1f(cFlat, 0.f);
+            glUniform1f(glGetUniformLocation(g_camProg, "kbOn"), kbOnNow);
         }
         // Portal: el pedazo del cuarto real que marcaste (posición, normal y transparencia por vértice)
         if (g_portal.vbo && g_portal.n > 0) {
@@ -8994,7 +9050,8 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     //  · apuntando hacia adelante sale el arco; bajá el pulgar («disparo») para ir ahí
     //  · apuntando a un costado (más de 40°), el pulgar gira la sala hacia ese lado
     const RealHands::Hand &RH = g_rh.h[1];
-    const bool handPoint = g_handMove && g_env != 3 && !g_ctlInUse && RH.active && RH.gPoint && app.hp[1].down < 0 && app.hp[1].grab < 0;   // (aunque el láser esté sobre una pantalla)
+    // (en tu cuarto y en los lugares de VRmin OS no te movés: tampoco con la mano)
+    const bool handPoint = g_handMove && g_env != 3 && g_env < 5 && !g_ctlInUse && RH.active && RH.gPoint && app.hp[1].down < 0 && app.hp[1].grab < 0;   // (aunque el láser esté sobre una pantalla)
     static bool shotPrev = false;
     const bool shot = handPoint && RH.gShot && !shotPrev;
     shotPrev = handPoint && RH.gShot;
@@ -10708,7 +10765,7 @@ static void renderFrame(App &app) {
         const bool camMissing = !g_camMode && g_camActive;
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
-                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant);
+                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant && !g_camMode);
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
@@ -10813,7 +10870,7 @@ static void renderFrame(App &app) {
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
-            if (g_rh.kbShown && app.hasPassthrough) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
+            if (g_rh.kbShown && app.hasPassthrough && !g_camMode && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));
@@ -10872,7 +10929,7 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown)) && !showVideo) {
+    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown && !g_camMode && app.ptRunning)) && !showVideo) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         if (app.hasPassthrough && app.ptLayer) {
             ptl.layerHandle = app.ptLayer;

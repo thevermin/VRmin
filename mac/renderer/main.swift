@@ -209,14 +209,18 @@ final class MouseBridge {
     private var active = false, inVR = false
     private var push = 0.0
     private var moved = 0
-    private var bounds = CGRect.zero
-    private var onMon: CGRect?   // VRmin OS: el mouse está en el monitor virtual (volvió por su ventana del visor)
+    private var mainID: CGDirectDisplayID = 0
+    // VRmin OS: el mouse está en el monitor virtual (volvió por su ventana del visor). Se guarda la pantalla, no su
+    // rectángulo: los límites se leen en el momento (si el monitor cambió de tamaño, se movió o se cerró, un
+    // rectángulo guardado dejaba el mouse donde antes estaba el monitor)
+    private var monID: CGDirectDisplayID = 0
+    private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
 
-    func setActive(_ on: Bool, bounds b: CGRect) {
+    func setActive(_ on: Bool, display: CGDirectDisplayID) {
         DispatchQueue.main.async { [self] in
-            lock.lock(); active = on; bounds = b; let wasVR = inVR; lock.unlock()
+            lock.lock(); active = on; mainID = display; let wasVR = inVR; lock.unlock()
             if !on && wasVR { back(u: 0.5, v: 0.5) }
             if on { ensureTap() }
         }
@@ -248,7 +252,11 @@ final class MouseBridge {
     private func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(ev)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return pass }
-        lock.lock(); let on = active, vr = inVR, b = onMon ?? bounds, mon = onMon != nil; lock.unlock()
+        lock.lock()
+        // (el monitor virtual ya no está: el mouse vuelve a la pantalla principal)
+        if monID != 0 && CGDisplayIsOnline(monID) == 0 { monID = 0 }
+        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds
+        lock.unlock()
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
@@ -368,9 +376,9 @@ final class MouseBridge {
 
     /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí (o al monitor virtual:
     /// `on` son sus límites)
-    func back(u: Double, v: Double, on: CGRect? = nil) {
+    func back(u: Double, v: Double, on: CGDirectDisplayID = 0) {
         DispatchQueue.main.async { [self] in
-            lock.lock(); let was = inVR; inVR = false; onMon = on; let b = on ?? bounds; lock.unlock()
+            lock.lock(); let was = inVR; inVR = false; monID = on; let b = on != 0 ? CGDisplayBounds(on) : bounds; lock.unlock()
             guard was else { return }
             pendX = 0; pendY = 0
             Self.capture(false)
@@ -2923,10 +2931,16 @@ final class DesktopCapture: NSObject, SCStreamOutput {
 
     func start() {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, err in
-            // Un monitor virtual recién creado tarda un momento en aparecer
-            if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }), tries < 8 {
+            // Un monitor virtual recién creado tarda un momento en aparecer (más si se acaba de cerrar otro)
+            if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }), tries < 30 {
                 tries += 1
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { self.start() }
+                return
+            }
+            // (una pantalla que no es la principal y no aparece: no se muestra otra en su lugar —la principal duplicada—)
+            if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }) {
+                failed = "La pantalla no apareció"
+                print("[escritorio] La pantalla \(displayID) no apareció: no se captura")
                 return
             }
             guard let content,
@@ -3764,9 +3778,16 @@ final class Lobby {
         }
     }
 
+    private var monStoppedAt: UInt64 = 0
     private func startMonitor() {
         guard #available(macOS 13.0, *) else { monErr = "Necesita macOS 13 o más nuevo"; return }
         if monitor.displayID != 0 { monEncoder.requestKey(); return }
+        // (recién cerrado: macOS todavía lo está sacando; uno nuevo enseguida a veces no aparecía)
+        let since = Double(DispatchTime.now().uptimeNanoseconds &- monStoppedAt) / 1e9
+        if monStoppedAt != 0 && since < 1.5 {
+            queue.asyncAfter(deadline: .now() + (1.5 - since)) { [weak self] in self?.startMonitor() }
+            return
+        }
         if let e = monitor.create(aspect: monAspect) { monErr = e; print("[monitor] \(e)"); return }
         monErr = ""
         if monEncoder == nil { monEncoder = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, streamId: VirtualMonitor.streamId, bitrate: 20_000_000) }
@@ -3788,6 +3809,7 @@ final class Lobby {
     func stopMonitor() {
         guard #available(macOS 13.0, *) else { return }
         (monCapture as? DesktopCapture)?.stop(); monCapture = nil
+        if monitor.displayID != 0 { monStoppedAt = DispatchTime.now().uptimeNanoseconds }
         monitor.destroy()
     }
 
@@ -3931,8 +3953,7 @@ final class Lobby {
             // VRmin OS: el puntero del visor volvió a la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
             if m.back == true {
                 // (si volvió por la ventana del monitor virtual, el mouse va a ese monitor, esté donde esté en la Mac)
-                let mon = m.mon == true && monitor.displayID != 0 ? CGDisplayBounds(monitor.displayID) : nil
-                MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: mon)
+                MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
         case "ultrawide":
@@ -4246,7 +4267,7 @@ final class Lobby {
         BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
         // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
         MouseBridge.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
-        MouseBridge.shared.setActive(desktopOn, bounds: CGDisplayBounds(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay))
+        MouseBridge.shared.setActive(desktopOn, display: deskDisplay)
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
