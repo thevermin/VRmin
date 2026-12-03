@@ -214,12 +214,6 @@ final class MouseBridge {
     // rectángulo: los límites se leen en el momento (si el monitor cambió de tamaño, se movió o se cerró, un
     // rectángulo guardado dejaba el mouse donde antes estaba el monitor)
     private var monID: CGDirectDisplayID = 0
-    /// El monitor virtual (si hay): acomodado como en el visor, el mouse pasa a él directo, como en una Mac con dos pantallas
-    var monitorDisplay: CGDirectDisplayID {
-        get { lock.lock(); defer { lock.unlock() }; return monDisp }
-        set { lock.lock(); monDisp = newValue; if newValue == 0 { monID = 0 }; lock.unlock() }
-    }
-    private var monDisp: CGDirectDisplayID = 0
     private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
@@ -261,7 +255,7 @@ final class MouseBridge {
         lock.lock()
         // (el monitor virtual ya no está: el mouse vuelve a la pantalla principal)
         if monID != 0 && CGDisplayIsOnline(monID) == 0 { monID = 0 }
-        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds, other = mon ? (mainID == 0 ? CGMainDisplayID() : mainID) : monDisp
+        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds
         lock.unlock()
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
@@ -276,13 +270,6 @@ final class MouseBridge {
             //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras. El
             //  movimiento que lo sacaba no le llega a la Mac: si no, igual lo llevaba a la otra pantalla)
             let outside = !b.insetBy(dx: -0.5, dy: -0.5).contains(p)
-            // (entre la principal y el monitor virtual, que la Mac acomodó como en el visor: pasa directo, como en una Mac
-            //  con dos pantallas; contra cualquier otro borde, al visor)
-            if outside, other != 0, CGDisplayIsOnline(other) != 0, CGDisplayBounds(other).contains(p) {
-                lock.lock(); monID = mon ? 0 : other; lock.unlock()
-                push = 0
-                return pass
-            }
             if outside {
                 p = CGPoint(x: min(max(p.x, b.minX), b.maxX - 1), y: min(max(p.y, b.minY), b.maxY - 1))
                 CGWarpMouseCursorPosition(p)
@@ -3841,11 +3828,11 @@ final class Lobby {
     }
 
     /// VRmin OS: la Mac acomoda el monitor virtual como está en el visor (al lado de la principal, por el mismo lado y a
-    /// la misma altura): así el mouse pasa de una pantalla a la otra por donde lo ves, y nunca aparece del otro lado
+    /// la misma altura): así el mouse sale de una pantalla por el mismo borde que ves, cruza el espacio entre las dos en
+    /// el visor y entra en la otra; nunca aparece del otro lado
     private var monSide = "r", monOff = 0.0
     private func arrangeMonitor() {
         let id = monitor.displayID
-        MouseBridge.shared.monitorDisplay = id
         guard id != 0, CGDisplayIsOnline(id) != 0 else { return }
         let mainB = CGDisplayBounds(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), mb = CGDisplayBounds(id)
         var x = mainB.maxX, y = mainB.midY + monOff * mainB.height - mb.height / 2
@@ -3885,13 +3872,21 @@ final class Lobby {
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.arrangeMonitor() }
     }
 
-    private func startMonCapture() {
+    private func startMonCapture(tries: Int = 0) {
         guard #available(macOS 13.0, *) else { return }
+        // (macOS tarda en poner la resolución pedida —un momento tiene otra, por ejemplo 1920 de ancho—: se espera a que
+        //  la tenga antes de capturar; si se capturaba antes, la imagen quedaba con otra forma y se veía estirada)
+        let want = Int(monitor.pixels.width), id = monitor.displayID
+        if want > 0, id != 0, let m = CGDisplayCopyDisplayMode(id), m.pixelWidth != want, tries < 20 {
+            if tries == 8 { _ = monitor.apply(aspect: monAspect) }   // (otra vez, por si macOS no la tomó)
+            queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startMonCapture(tries: tries + 1) }
+            return
+        }
+        if let m = CGDisplayCopyDisplayMode(id) { print("[monitor] Se captura con la resolución que tiene: \(m.pixelWidth)x\(m.pixelHeight)\(want > 0 && m.pixelWidth != want ? " (macOS no puso la pedida)" : "")") }
         (monCapture as? DesktopCapture)?.stop()
         let c = DesktopCapture()
         c.displayID = monitor.displayID
         c.streamId = VirtualMonitor.streamId
-        if monitor.pixels.width > 0 { c.pixelSize = monitor.pixels }
         let enc = monEncoder!
         c.onFrame = { pb in enc.encode(pb) }
         c.start()
@@ -3903,7 +3898,6 @@ final class Lobby {
         (monCapture as? DesktopCapture)?.stop(); monCapture = nil
         if monitor.displayID != 0 { monStoppedAt = DispatchTime.now().uptimeNanoseconds }
         monitor.destroy()
-        MouseBridge.shared.monitorDisplay = 0
     }
 
     /// La ventana del Quest cambió de tamaño: adaptar la ventana de la Mac (o el monitor) a esa forma

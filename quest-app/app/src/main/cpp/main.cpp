@@ -4161,9 +4161,11 @@ void main() {
     // borde difuminado: donde la superficie se ve de costado (el contorno de la mano), se vuelve transparente
     vec3 n = normalize(wn);
     vec3 v = normalize(eye - wp);
-    float e0 = 0.02, e1 = 0.10 + 0.14 * soft;   // (igual en todas las salas)
+    // (VRmin OS: un poco más ancho que antes —el borde se veía muy duro— y nunca menos de unos 2 puntos de pantalla)
+    float ndv = abs(dot(n, v));
+    float e0 = 0.0, e1 = max(0.20 + 0.14 * soft, fwidth(ndv) * 2.5);
     float a = flatSurf > 0.5 ? alphaV * inImg
-                             : smoothstep(e0, e1, abs(dot(n, v))) * inImg;   // borde finito
+                             : smoothstep(e0, e1, ndv) * inImg;   // borde difuminado
     a *= smoothstep(fadeP.w, fadeP.w - 0.03, dot(wp - fadeP.xyz, fadeD));   // final del antebrazo, difuminado
     a *= kbKeep();   // (la misma forma que el teclado: ahí se ve tu mano real)
     if (depthOnly > 1.5) { color = vec4(0.0, 0.0, 0.0, a); return; }
@@ -5123,6 +5125,46 @@ static void updateMon(App &app) {
     app.monSy = desc.height ? std::min(1.f, (float)std::max(1, crop.bottom) / (float)desc.height) : 1.f;
     app.monReady = true;
     app.monNew = true;
+}
+
+// VRmin OS: cuánto trabaja el procesador gráfico en cada parte (el lugar, las ventanas, las manos): lo que más calienta
+// y gasta batería. Se mide con consultas de tiempo de OpenGL (sin esperar: se leen cuando están listas) y va al registro.
+#define GL_TIME_ELAPSED_EXT_ 0x88BF
+struct GpuTimer {
+    GLuint q[8] = {0};
+    bool busy[8] = {false};
+    int next = 0;
+    double sumMs = 0;
+    int open = -1;
+    void begin() {
+        if (!q[0]) glGenQueries(8, q);
+        if (busy[next]) { open = -1; return; }   // (todas esperando: esta vez no se mide)
+        open = next; next = (next + 1) % 8;
+        glBeginQuery(GL_TIME_ELAPSED_EXT_, q[open]);
+    }
+    void end() { if (open < 0) return; glEndQuery(GL_TIME_ELAPSED_EXT_); busy[open] = true; open = -1; }
+    void collect() {
+        for (int i = 0; i < 8; i++) {
+            if (!busy[i]) continue;
+            GLuint ok = 0; glGetQueryObjectuiv(q[i], GL_QUERY_RESULT_AVAILABLE, &ok);
+            if (!ok) continue;
+            GLuint ns = 0; glGetQueryObjectuiv(q[i], GL_QUERY_RESULT, &ns);
+            sumMs += ns / 1e6; busy[i] = false;
+        }
+    }
+};
+static GpuTimer g_gtPlace, g_gtPanels, g_gtHands;
+static int g_panelRedraws = 0;
+static double g_panelMpx = 0;
+static void gpuReport() {
+    static double last = nowMs();
+    g_gtPlace.collect(); g_gtPanels.collect(); g_gtHands.collect();
+    const double dt = (nowMs() - last) / 1000.0;
+    if (dt < 10) return;
+    sendLog("Procesador gráfico (ms por segundo): lugar %.0f · ventanas %.0f (%d redibujadas/s, %.0f Mpx/s) · manos %.0f",
+            g_gtPlace.sumMs / dt, g_gtPanels.sumMs / dt, (int)(g_panelRedraws / dt), g_panelMpx / dt, g_gtHands.sumMs / dt);
+    g_gtPlace.sumMs = g_gtPanels.sumMs = g_gtHands.sumMs = 0; g_panelRedraws = 0; g_panelMpx = 0;
+    last = nowMs();
 }
 
 static bool windowLike(const UiPanel *p);
@@ -6610,7 +6652,9 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     mul4(P, V, VP);
     const float eye[3] = {view.pose.position.x, view.pose.position.y, view.pose.position.z};
     // Manos reales con la imagen de la cámara (borde difuminado)
+    g_gtHands.begin();
     drawCamHands(app, e, VP, eye);
+    g_gtHands.end();
     const float right[3] = {V[0], V[4], V[8]}, up[3] = {V[1], V[5], V[9]};
 
     glUseProgram(app.lineProg);
@@ -8099,6 +8143,7 @@ static void updateUiPanels(App &app) {
         AImage *img = nullptr;
         if (AImageReader_acquireLatestImage(p->reader, &img) != AMEDIA_OK || !img) {
             if (!redo) continue;
+            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6;
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.uiTex);
             app.imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)p->held.back().egl);
         } else {
@@ -8107,6 +8152,7 @@ static void updateUiPanels(App &app) {
             const EGLint attr[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
             EGLImageKHR egl = app.createImage(app.display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, app.getClientBuffer(hb), attr);
             if (egl == EGL_NO_IMAGE_KHR) { AImage_delete(img); continue; }
+            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6;
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.uiTex);
             app.imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)egl);
             p->held.push_back({img, egl});
@@ -11179,7 +11225,7 @@ static void renderFrame(App &app) {
             // (con la perilla en 0% se ve solo tu cuarto: el lugar no se dibuja, gasta mucha batería)
             const bool dialOut = g_envBlend.load() < 0.001f && app.hasPassthrough && reveal >= 1.f && cross >= 1.f;
             if (dialOut) { glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); }
-            else renderRoom(app, views[e], haveTv ? &tvInfo : nullptr);
+            else { g_gtPlace.begin(); renderRoom(app, views[e], haveTv ? &tvInfo : nullptr); g_gtPlace.end(); }
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
@@ -11315,7 +11361,10 @@ static void renderFrame(App &app) {
     updateMon(app);
     monArrange(app);
     seenUpdate(app);
+    g_gtPanels.begin();
     updateUiPanels(app);
+    g_gtPanels.end();
+    gpuReport();
     // Durante un juego la sala se esconde. En la transición, la TV y las ventanas aparecen (y se van) de a poco,
     // con el mismo borde que abre la sala; solo se pueden usar cuando la transición terminó.
     bool smoothPanels = app.hasColorScale;
