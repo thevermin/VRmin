@@ -1,5 +1,5 @@
 name: Revisar el Host (Mac)
-# Solo a mano (los minutos de Mac cuestan más): revisa que el renderizador del Host compile
+# Solo a mano (los minutos de Mac cuestan más): revisa que el renderizador y la ventana del Host compilen
 on: workflow_dispatch
 jobs:
   check:
@@ -8,3 +8,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Revisar el renderizador
         run: xcrun swiftc -typecheck -target arm64-apple-macos14.2 mac/renderer/main.swift
+      - name: Revisar la ventana de VRmin Host
+        run: cd mac && xcrun swiftc -typecheck -target arm64-apple-macos14.2 -parse-as-library app/VRminHostApp.swift app/Biblioteca.swift app/Idioma.swift app/Tutoriales.swift app/LogEn.swift
