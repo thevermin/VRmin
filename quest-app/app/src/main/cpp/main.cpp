@@ -2242,6 +2242,7 @@ struct App {
     GLuint uiTex = 0;
     bool anchor = false;
     float anc[3] = {0, 0, 0}, fwd[3] = {0, 0, -1}, eyeH = 1.5f;
+    bool anchorSettled = false;   // VRmin OS: el punto de referencia, tomado otra vez cuando ya te acomodaste
     int placedWindows = 0;
     struct HandPtr { int hover = -1; int down = -1; int grab = -1; bool trig = false; float grabT = 1, off[3] = {0, 0, 0}; int tick = 0;
                      int resize = -1; float resW0 = 0, resL0 = 0, resR0 = 0;        // VRmin OS: cambiando el tamaño desde una esquina
@@ -3800,7 +3801,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (aparece y se va despacio, sin saltos: 0,7 s para aparecer y 1,2 s para irse)
         const bool was = g_rh.kbShown;
         // (con la cámara de VRmin dando imágenes, el teclado se dibuja con ella: el passthrough de Meta gasta mucha batería)
-        const bool want = g_kbWant && g_rh.kbInit && (app.ptRunning || g_camMode);
+        // (en un juego no: como antes, el juego ocupa toda la vista)
+        const bool want = g_kbWant && g_rh.kbInit && (app.ptRunning || (g_camMode && !g_inGameNow));
         const double tn = nowMs();
         const float dt = g_rh.kbFadeAt > 0 ? (float)std::min(0.1, (tn - g_rh.kbFadeAt) / 1000.0) : 0.f;
         g_rh.kbFadeAt = tn;
@@ -9253,6 +9255,25 @@ static int g_mskW = 0, g_mskH = 0;
 static bool g_hasMask = false;   // (este lugar sabe dónde hay plantas y agua)
 static bool g_hasGround = false;   // (este lugar tiene su piso en 3D: detalle y pasto)
 static std::vector<float> g_depF;   // (la distancia, suavizada en los bordes: lista para subir)
+// VRmin OS: capas (como una foto 3D de verdad): la distancia de la capa de atrás, donde lo lejano sigue detrás de los
+// bordes de las cosas cercanas. Con capas, la distancia de adelante va sin suavizar (los bordes quedan enteros) y lo
+// que aparece detrás de un borde al mover la cabeza sale de la capa de atrás, en vez de estirar la foto.
+static jobject g_bgBuf = nullptr;
+static void *g_bgPix = nullptr;
+static int g_bgW = 0, g_bgH = 0;
+static GLuint g_bgTex = 0;
+static bool g_lay = false;                     // (hilo de dibujo) este lugar tiene capas
+static std::atomic<int> g_layEnv{-1};          // (el lugar que mandó su capa de atrás)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoBg(JNIEnv *env, jclass, jint e, jobject dep, jint w, jint h) {
+    std::lock_guard<std::mutex> lk(g_fxLock);
+    if (g_bgBuf) { env->DeleteGlobalRef(g_bgBuf); g_bgBuf = nullptr; }
+    void *pd = dep ? env->GetDirectBufferAddress(dep) : nullptr;
+    if (w <= 0 || h <= 0) pd = nullptr;
+    g_bgBuf = pd ? env->NewGlobalRef(dep) : nullptr;
+    g_bgPix = pd; g_bgW = w; g_bgH = h;
+    g_layEnv = pd ? e : -1;
+}
 
 /// VRmin OS: la distancia de la foto, suavizada donde salta (el borde de un árbol contra el cielo). Con el salto de golpe,
 /// al moverte la imagen se «doblaba» ahí (el borde se veía dos veces); suavizada, se estira apenas y no se nota. Se
@@ -9297,7 +9318,8 @@ Java_org_questvrbridge_client_VrActivity_nativeSetPanoFx(JNIEnv *env, jclass, ji
     std::vector<float> sm;   // (la distancia suavizada: acá, antes de tomar el candado y no en el cuadro, porque tarda un poco)
     {
         void *d0 = dep ? env->GetDirectBufferAddress(dep) : nullptr;
-        if (d0 && w > 0 && h > 0) smoothDepth((const uint16_t *)d0, w, h, sm);
+        // (con capas, sin suavizar: los bordes quedan enteros)
+        if (d0 && w > 0 && h > 0 && g_layEnv.load() != e) smoothDepth((const uint16_t *)d0, w, h, sm);
     }
     std::lock_guard<std::mutex> lk(g_fxLock);
     if (g_fxBuf) { env->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
@@ -9455,6 +9477,20 @@ static bool renderPano(App &app, const XrView &view) {
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
+                // la capa de atrás (si tiene): su distancia
+                g_lay = g_bgPix != nullptr;
+                if (g_lay) {
+                    const uint16_t *src = (const uint16_t *)g_bgPix;
+                    std::vector<float> f((size_t)g_bgW * g_bgH);
+                    for (size_t k = 0; k < f.size(); k++) f[k] = src[k] / 65535.f;
+                    if (!g_bgTex) glGenTextures(1, &g_bgTex);
+                    glBindTexture(GL_TEXTURE_2D, g_bgTex);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, g_bgW, g_bgH, 0, GL_RED, GL_FLOAT, f.data());
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
                 // el piso de cerca (su altura) y la textura de detalle del pasto (se repite)
                 g_hasGround = g_grPix && g_detPix;
                 if (g_hasGround) {
@@ -9492,8 +9528,9 @@ static bool renderPano(App &app, const XrView &view) {
                     glBindTexture(GL_TEXTURE_2D, 0);
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
                 }
-                g_fxPix = nullptr; g_depPix = nullptr; g_grPix = nullptr; g_detPix = nullptr; g_mskPix = nullptr;
+                g_fxPix = nullptr; g_depPix = nullptr; g_grPix = nullptr; g_detPix = nullptr; g_mskPix = nullptr; g_bgPix = nullptr;
                 JNIEnv *e = jenv();
+                if (e && g_bgBuf) { e->DeleteGlobalRef(g_bgBuf); g_bgBuf = nullptr; }
                 if (e && g_fxBuf) { e->DeleteGlobalRef(g_fxBuf); g_fxBuf = nullptr; }
                 if (e && g_depBuf) { e->DeleteGlobalRef(g_depBuf); g_depBuf = nullptr; }
                 if (e && g_grBuf) { e->DeleteGlobalRef(g_grBuf); g_grBuf = nullptr; }
@@ -9534,6 +9571,8 @@ uniform float hasMsk;
 uniform mat4 VPm;        // (para escribir la profundidad: el pasto 3D queda detrás de lo que está más cerca)
 uniform float time;
 uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
+uniform float lay;       // VRmin OS: con capas: la textura tiene la foto arriba (2/3) y la capa de atrás abajo
+uniform sampler2D bgd;   // (la distancia de la capa de atrás)
 in vec2 uv;
 out vec4 o;
 float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
@@ -9547,6 +9586,11 @@ vec2 panoUv(vec3 s) {
     return vec2(fract(az / 6.2831853 + 0.5), acos(clamp(s.y, -1.0, 1.0)) / 3.1415927);
 }
 float distAt(vec3 s) { return exp(mix(-1.2039728, 8.5171932, texture(dep, panoUv(s)).r)) * dsc; }
+float distBg(vec3 s) { return exp(mix(-1.2039728, 8.5171932, texture(bgd, panoUv(s)).r)) * dsc; }
+bool hole = false;   // (lo que se ve es de la capa de atrás)
+// dónde está ese punto de la foto en la textura (con capas: arriba la foto; abajo la capa de atrás, a la mitad)
+vec2 texUv(vec2 t) { return lay < 0.5 ? t : hole ? vec2(t.x * 0.5, 0.6666667 + t.y * 0.3333333) : vec2(t.x, t.y * 0.6666667); }
+vec2 texD(vec2 d) { return lay < 0.5 ? d : hole ? d * vec2(0.5, 0.3333333) : d * vec2(1.0, 0.6666667); }
 void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
@@ -9562,6 +9606,21 @@ void main() {
             float dd = distAt(s);
             tHit = -b + sqrt(max(b * b - ee + dd * dd, 0.0));
             s = normalize(e + dw * tHit);
+        }
+        if (lay > 0.5) {
+            // ¿el punto encontrado es coherente (una vuelta más no lo mueve)? Si no, estás mirando detrás del borde de
+            // algo cercano: ahí se ve la capa de atrás (lo lejano que sigue detrás del borde)
+            float dd = distAt(s);
+            vec3 s2 = normalize(e + dw * (-b + sqrt(max(b * b - ee + dd * dd, 0.0))));
+            if (dot(s2, s) < 0.99999) {
+                hole = true;
+                s = dw;
+                for (int i = 0; i < 3; i++) {
+                    float db = distBg(s);
+                    tHit = -b + sqrt(max(b * b - ee + db * db, 0.0));
+                    s = normalize(e + dw * tHit);
+                }
+            }
         }
     } else {
         tHit = 30.0;
@@ -9581,11 +9640,13 @@ void main() {
     vec2 suv = vec2(fract(u), v);
     if (hasMsk > 0.5) {
         vec2 mk = texture(msk, suv).rg;
-        // plantas y árboles: un vaivén muy leve (más arriba, más; cada zona a su ritmo, como el viento entre las hojas)
-        if (mk.r > 0.02) {
+        // plantas y árboles: un vaivén muy leve (cada zona a su ritmo, como el viento entre las hojas), solo en los
+        // árboles lejanos: lo cercano (pasto, arbustos, rocas) queda quieto
+        float far = fx > 0.5 ? smoothstep(15.0, 40.0, distAt(s)) : 0.0;
+        if (mk.r * far > 0.02) {
             float ph = n2(suv * vec2(90.0, 45.0)) * 6.2831853;
             float sw = sin(time * 1.1 + ph) * 0.6 + sin(time * 2.3 + ph * 1.7) * 0.4;
-            suv += vec2(0.00011, 0.00003) * sw * mk.r;
+            suv += vec2(0.00011, 0.00003) * sw * mk.r * far;
         }
         // agua: los reflejos tiemblan un poco (ondas que avanzan), sin cambiar el color
         if (mk.g > 0.02) {
@@ -9594,7 +9655,7 @@ void main() {
             suv += vec2(0.00004, 0.00016) * w * mk.g;
         }
     }
-    vec3 c = textureGrad(pano, suv, dx, dy).rgb;
+    vec3 c = textureGrad(pano, texUv(suv), texD(dx), texD(dy)).rgb;
     if (fx > 0.5) {
         // las nubes se mueven despacio (un mapa de flujo, como los cielos de visionOS): dos copias corridas que se
         // turnan, así nunca se van lejos y no se nota cuándo vuelven a empezar
@@ -9603,8 +9664,8 @@ void main() {
             vec2 q = vec2(fract(u), v);
             vec2 flow = vec2(0.006 * (0.6 + 0.8 * n2(q * vec2(6.0, 3.0))), 0.0015 * (n2(q * vec2(5.0, 4.0) + 7.0) - 0.5)) * m;
             float ph = fract(time / 22.0), ph2 = fract(ph + 0.5);
-            vec3 c1 = textureGrad(pano, vec2(fract(u - flow.x * (ph - 0.5)), v - flow.y * (ph - 0.5)), dx, dy).rgb;
-            vec3 c2 = textureGrad(pano, vec2(fract(u - flow.x * (ph2 - 0.5)), v - flow.y * (ph2 - 0.5)), dx, dy).rgb;
+            vec3 c1 = textureGrad(pano, texUv(vec2(fract(u - flow.x * (ph - 0.5)), v - flow.y * (ph - 0.5))), texD(dx), texD(dy)).rgb;
+            vec3 c2 = textureGrad(pano, texUv(vec2(fract(u - flow.x * (ph2 - 0.5)), v - flow.y * (ph2 - 0.5))), texD(dx), texD(dy)).rgb;
             float w = abs(2.0 * ph - 1.0);
             c = mix(c, c1 * (1.0 - w) + c2 * w, smoothstep(0.0, 0.3, m));
         }
@@ -9673,6 +9734,9 @@ void main() {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, fx ? g_depTex : 0);
     glUniform1f(glGetUniformLocation(P, "srgbTex"), app.srgb ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(P, "lay"), fx && g_lay && g_bgTex ? 1.f : 0.f);
+    glUniform1i(glGetUniformLocation(P, "bgd"), 6);
+    glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, fx && g_lay ? g_bgTex : 0);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
     glUniform1i(glGetUniformLocation(P, "fxm"), 1);
     glActiveTexture(GL_TEXTURE1);
@@ -10949,9 +11013,25 @@ static void renderFrame(App &app) {
         app.eyeH = std::max(1.0f, hp.position.y);
         app.anchor = true;
         app.anchorAt = nowMs();
+        app.anchorSettled = false;
         // empieza detrás tuyo y avanza hacia adelante
         app.revealFwd[0] = m[6]; app.revealFwd[1] = 0; app.revealFwd[2] = m[8];
         { float l = sqrtf(m[6] * m[6] + m[8] * m[8]); if (l > 1e-3f) { app.revealFwd[0] /= l; app.revealFwd[2] /= l; } }
+    }
+    // VRmin OS: al abrir la app, el primer cuadro suele ser mientras todavía te estás poniendo el visor: el lugar quedaba
+    // centrado donde estaba tu cabeza en ese momento y, al acomodarte unos centímetros más allá, su profundidad se veía
+    // desde otro punto (el piso desdoblado). A los 3 s se toma otra vez donde estás (y las ventanas vienen igual)
+    if (valid && app.anchor && !app.anchorSettled && nowMs() - app.anchorAt > 3000) {
+        app.anchorSettled = true;
+        const XrPosef &hp = views[0].pose;
+        float dx = hp.position.x - app.anc[0], dz = hp.position.z - app.anc[2];
+        if (dx * dx + dz * dz > 0.05f * 0.05f) {
+            app.anc[0] += dx; app.anc[2] += dz;
+            std::lock_guard<std::mutex> lk(g_uiLock);
+            for (UiPanel *p : g_ui) { p->pose.position.x += dx; p->pose.position.z += dz; }
+            sendLog("Lugar: centrado otra vez donde estás (%.2f m)", sqrtf(dx * dx + dz * dz));
+        }
+        app.eyeH = std::max(1.0f, hp.position.y);
     }
     // La transición de entrada arranca recién cuando la cámara del Quest ya muestra tu cuarto (tarda un poco en
     // encenderse: antes se ve negro) y la TV tiene imagen; si no, se veía un corte antes de empezar.

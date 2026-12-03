@@ -121,6 +121,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeCurvePanel(int id);
     static native void nativeSetCurve(int id, float amount);
     static native float nativeGetCurve(int id);   // VRmin OS: la curva de ahora (0–1)
+    static native void nativeSetPanoBg(int env, java.nio.ByteBuffer dep, int w, int h);   // VRmin OS: la capa de atrás de un lugar
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);

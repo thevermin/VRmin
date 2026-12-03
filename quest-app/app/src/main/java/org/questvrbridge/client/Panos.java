@@ -17,10 +17,10 @@ final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
     // (fotos de 8K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
     static final int[] ENVS = {10, 11, 13, 14, 15, 16};
-    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Bosque nevado", "Claustro medieval", "Noche estrellada"};
-    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "immenstadter_horn", "snowy_forest_path_01", "bellapais_abbey_cloister", "rogland_clear_night"};
-    // (qué parte de la foto queda adelante: el mar, el sol, el valle, el camino, el jardín entre los arcos, la Vía Láctea)
-    private static final float[] YAW = {3.14f, 0.63f, 0.75f, -0.69f, 0.75f, -0.19f};
+    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Abedules en la nieve", "Claustro medieval", "Noche estrellada"};
+    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "alps_field", "birchwood", "bellapais_abbey_cloister", "rogland_clear_night"};
+    // (qué parte de la foto queda adelante: el mar, el sol, las montañas, los abedules, el jardín entre los arcos, la Vía Láctea)
+    private static final float[] YAW = {3.14f, 0.63f, 0.30f, 0.13f, 0.75f, -0.19f};
 
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
@@ -103,6 +103,10 @@ final class Panos {
      *  se muevan más que las lejanas, como en visionOS) y dónde están las nubes que se mueven. Un PNG: rojo = nubes,
      *  verde y azul = la distancia (16 bits, en escala logarítmica). */
     private static void sendFx(Context app, int env, int i) {
+        // las capas (si tiene): la distancia de la capa de atrás, antes que lo demás (con capas, la de adelante va entera)
+        int[] bs = new int[2];
+        ByteBuffer bg = dep16(app, "panos/" + FILES[i] + "_bg.png", bs);
+        VrActivity.nativeSetPanoBg(env, bg, bs[0], bs[1]);
         ByteBuffer sky = null, dep = null; int fw = 0, fh = 0;
         try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_fx.png")) {
             BitmapFactory.Options o = new BitmapFactory.Options();
@@ -130,6 +134,25 @@ final class Panos {
         int[] ms = new int[2];
         ByteBuffer mask = sky == null ? null : rg(app, "panos/" + FILES[i] + "_fx2.png", ms);
         VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1], mask, ms[0], ms[1]);
+    }
+
+    /** Una distancia de 16 bits (verde el byte alto, azul el bajo), o null si no está. */
+    private static ByteBuffer dep16(Context app, String path, int[] size) {
+        try (InputStream in = app.getAssets().open(path)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPremultiplied = false;
+            o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+            Bitmap m = BitmapFactory.decodeStream(in, null, o);
+            if (m == null) return null;
+            int w = m.getWidth(), h = m.getHeight();
+            int[] px = new int[w];
+            ByteBuffer b = ByteBuffer.allocateDirect(w * h * 2).order(java.nio.ByteOrder.nativeOrder());
+            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) b.putShort((short) (((p >> 8) & 0xff) << 8 | (p & 0xff))); }
+            b.rewind();
+            m.recycle();
+            size[0] = w; size[1] = h;
+            return b;
+        } catch (Exception e) { return null; }
     }
 
     /** Rojo y verde de una imagen (dos bytes por punto), o null si no está. */
