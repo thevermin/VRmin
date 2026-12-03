@@ -918,7 +918,7 @@ final class I18nEn {
         m.put("El monitor virtual también se va a cerrar.", "The virtual display will close too.");
         m.put("Cerrar las dos", "Close both");
         m.put("Abrí el Inicio", "Open Home");
-        m.put("Mirá la palma de tu mano y juntá el pulgar con el índice. Con los controles: tocá el botón de menú izquierdo.", "Look at your palm and pinch your thumb and index finger. With controllers: tap the left menu button.");
+        m.put("Mirá la palma de tu mano y juntá el pulgar con el meñique. Con los controles: tocá el botón de menú izquierdo.", "Look at your palm and touch your thumb to your pinky. With controllers: tap the left menu button.");
         m.put("El centro de control", "Control Center");
         m.put("Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más.", "Look up: a small arrow appears. Tap it for battery, places, the dial and more.");
         m.put("Todo delante tuyo", "Everything in front of you");

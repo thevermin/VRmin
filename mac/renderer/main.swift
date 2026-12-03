@@ -381,6 +381,7 @@ final class MouseBridge {
             lock.lock(); let was = inVR; inVR = false; monID = on; let b = on != 0 ? CGDisplayBounds(on) : bounds; lock.unlock()
             guard was else { return }
             pendX = 0; pendY = 0
+            push = 0   // (lo empujado antes no cuenta: yendo y viniendo rápido, volvía a salir con un empujoncito)
             Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
             print("[mouse] El mouse volvió a la Mac")

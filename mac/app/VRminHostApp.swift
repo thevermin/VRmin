@@ -1462,8 +1462,32 @@ struct ContentView: View {
     @State private var tut: TutPresent? = nil   // tutorial o Ayuda en pantalla
     @State private var gameAdv: SteamGame? = nil   // ajustes de un juego (desde su menú)
     @State private var tab = "inicio"   // inicio, biblioteca, tienda o ajustes
+    @State private var showNews = false   // las notas de cada versión
 
     var body: some View {
+        Group {
+            if tab == "ajustes" { SettingsView(onBack: { tab = "inicio" }) }
+            else { mainView }
+        }
+        .ignoresSafeArea(.container, edges: .top)   // (sin la franja vacía arriba: el contenido llega hasta el borde)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.bg.ignoresSafeArea())
+        .foregroundStyle(Theme.text)
+        .tint(Theme.amber)
+        .sheet(item: $tut) { p in TutorialSheet(p: p) }
+        .sheet(isPresented: $showNews) { WhatsNewSheet().environmentObject(m) }
+        .sheet(item: $gameAdv) { g in GameSettingsSheet(game: g).environmentObject(m) }
+        .sheet(item: $m.installAsk) { a in InstallWhereSheet(ask: a).environmentObject(m) }
+        .onAppear {   // la bienvenida, la primera vez
+            if Tutoriales.enabled("bienvenida"), let t = Tutoriales.find("bienvenida") {
+                UserDefaults.standard.set(true, forKey: "tutNo_bienvenida")   // (una sola vez; sigue en la Ayuda)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { tut = TutPresent(tut: t, auto: true) }
+            }
+        }
+        .overlay { pairOverlay }
+    }
+
+    private var mainView: some View {
         // Como visionOS: una barra lateral con las secciones a la izquierda y el contenido en tarjetas de vidrio
         HStack(spacing: 0) {
             sidebar
@@ -1475,7 +1499,6 @@ struct ContentView: View {
                 switch tab {
                 case "biblioteca": LibraryView(gameAdv: $gameAdv)
                 case "tienda": StoreView()
-                case "ajustes": SettingsView(inline: true)
                 default:
                     // (toda la pestaña se desplaza: así los juegos se ven enteros, sin una lista chica con su propia barra)
                     ScrollView {
@@ -1484,32 +1507,20 @@ struct ContentView: View {
                         // (lo que está abierto ahora, primero: para cerrarlo si no responde)
                         if !openNow.isEmpty { playingCard }
                         prepCard
-                        HStack(alignment: .top, spacing: 14) {
-                            cableCard
-                            recordCard
-                        }
+                        cableCard
+                        recordCard
                         logSection
                     }
-                    .padding(24)
+                    .padding(24).padding(.top, 14)
                     }
                 }
             }
+            .padding(.top, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.bg.ignoresSafeArea())
-        .foregroundStyle(Theme.text)
-        .tint(Theme.amber)
-        .sheet(item: $tut) { p in TutorialSheet(p: p) }
-        .sheet(item: $gameAdv) { g in GameSettingsSheet(game: g).environmentObject(m) }
-        .sheet(item: $m.installAsk) { a in InstallWhereSheet(ask: a).environmentObject(m) }
-        .onAppear {   // la bienvenida, la primera vez
-            if Tutoriales.enabled("bienvenida"), let t = Tutoriales.find("bienvenida") {
-                UserDefaults.standard.set(true, forKey: "tutNo_bienvenida")   // (una sola vez; sigue en la Ayuda)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { tut = TutPresent(tut: t, auto: true) }
-            }
-        }
-        .overlay {
+    }
+
+    @ViewBuilder private var pairOverlay: some View {
             if let code = m.pairCode {
                 ZStack {
                     Color.black.opacity(0.55).ignoresSafeArea()
@@ -1525,10 +1536,9 @@ struct ContentView: View {
                         Button(L("Cerrar")) { m.pairCode = nil }.buttonStyle(Pill())
                     }
                     .padding(28).frame(width: 380)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
+                    .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.bg))
                 }
             }
-        }
     }
 
     // La barra lateral: el logo, las secciones y, abajo, lo que se usa poco (actualizar, ayuda, Ko-fi)
@@ -1591,6 +1601,7 @@ struct ContentView: View {
                                      : L("Hay una versión nueva de VRmin Host: se baja, se cierra esta y se abre la nueva."))
                     .padding(.bottom, 6)
             }
+            sideButton(L("Novedades"), "sparkles") { showNews = true }
             sideButton(L("Ayuda"), "questionmark.circle") { tut = TutPresent(tut: nil) }
             // Apoyar el proyecto (VRmin es gratis)
             sideButton(L("Apoyar en Ko-fi"), "cup.and.saucer") { NSWorkspace.shared.open(URL(string: "https://ko-fi.com/thevermin")!) }
@@ -2221,7 +2232,7 @@ struct GameSettingsSheet: View {
 struct SettingsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
-    var inline = false   // (en la barra lateral, como una sección más: sin «Listo»)
+    var onBack: (() -> Void)? = nil   // (VRmin OS: Ajustes ocupa toda la ventana; «Volver» lleva al Inicio)
     @State private var askReinstallAll = false
 
     private func group<C: View>(_ title: String, _ hint: String? = nil, @ViewBuilder _ c: () -> C) -> some View {
@@ -2275,15 +2286,110 @@ struct SettingsView: View {
         .onAppear { m.loadAdv() }
     }
 
-    var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text(L("Ajustes")).font(.system(size: 22, weight: .bold))
-                Spacer()
-                if !inline { Button(L("Listo")) { dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction) }
-            }
+    // Como los Ajustes del visor (y de visionOS): las categorías a la izquierda, con «atrás» arriba, y a la derecha lo de
+    // la categoría elegida
+    @State private var cat = "calidad"
+    private let cats: [(id: String, name: String, icon: String)] = [
+        ("calidad", "Calidad", "dial.medium"), ("sonido", "Sonido y micrófono", "speaker.wave.2"),
+        ("rendimiento", "Rendimiento", "speedometer"), ("general", "General", "gearshape"),
+        ("steam", "Steam", "gamecontroller"), ("acerca", "Acerca de VRmin Host", "info.circle")]
 
+    @ViewBuilder private var catContent: some View {
+        switch cat {
+        case "sonido":
+            Card(title: L("Sonido de los juegos"), icon: "speaker.wave.2") {
+                group(L("Dónde se escucha")) {
+                    Picker(L("Sonido"), selection: Binding(get: { m.audioMode }, set: { m.audioMode = $0 })) {
+                        Text(L("Visor")).tag(0); Text("Mac").tag(1); Text(L("Los dos")).tag(2)
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
+            }
+            micCard
+        case "rendimiento":
+            advancedCard
+        case "general":
+            Card(title: L("Esta Mac"), icon: "laptopcomputer") {
+                HStack {
+                    Text(m.lang == "es" ? "Idioma" : "Language")
+                    Spacer()
+                    Picker(m.lang == "es" ? "Idioma" : "Language", selection: $m.lang) {
+                        Text("English").tag("en"); Text("Español").tag("es")
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                }
+                Toggle(L("Abrir VRmin Host al iniciar la Mac"), isOn: $m.openAtLogin).toggleStyle(.switch)
+                Toggle(L("No dormir mientras el Quest la usa"), isOn: $m.keepAwake).toggleStyle(.switch)
+                Toggle(L("Recibir versiones beta"), isOn: $m.beta).toggleStyle(.switch)
+                    .help(L("Las betas traen lo nuevo antes, pero pueden fallar. Si lo apagás, VRmin Host te ofrece volver a la versión estable."))
+                HStack {
+                    Text(L("Conexión para jugar")).font(.callout)
+                    Spacer()
+                    Button(L("Revisar Wi-Fi")) { m.checkWiFi() }.buttonStyle(Pill())
+                }
+                if let w = m.wifiNote {
+                    Text(w).font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Text(m.data.path).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button(L("Mostrar datos")) { m.openData() }.buttonStyle(Pill())
+                }
+                HStack {
+                    Text(L("Quest emparejados con esta Mac")).font(.callout)
+                    Spacer()
+                    Button(L("Olvidar todos")) {
+                        try? FileManager.default.removeItem(at: m.data.appendingPathComponent("emparejados.json"))
+                        m.append(L("Se olvidaron los Quest emparejados: la próxima vez van a pedir el código"))
+                    }.buttonStyle(Pill())
+                }
+            }
+        case "steam":
+            Card(title: "Steam", icon: "gamecontroller") {
+                Text(L("Biblioteca de juegos")).font(.system(size: 13, weight: .semibold))
+                LibraryModePicker()
+                Toggle(L("Amigos y chat de Steam"), isOn: $m.steamFriends).toggleStyle(.switch)
+                Text(L("También en el visor, con SteamVR. Usan casi un núcleo de la CPU mientras Steam está abierto, así que los juegos pueden andar más lento."))
+                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                if m.steamFriendsPending {
+                    HStack {
+                        Text(L("Se aplica al reiniciar Steam (si hay un juego abierto, también se cierra)."))
+                            .font(.caption).foregroundStyle(Theme.amberText).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button(L("Reiniciar Steam")) { m.restartSteam() }.buttonStyle(Pill()).disabled(m.busyTask != nil)
+                    }
+                }
+                Toggle(L("SteamVR elige la resolución"), isOn: $m.steamVRResolution).toggleStyle(.switch)
+                Text(L("Con SteamVR real, la resolución de los juegos la elige SteamVR (en su menú: Ajustes › Video) en vez de VRmin. Vale desde el próximo juego."))
+                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Reinstalar todo")).font(.callout)
+                        Text(L("Si Steam o los juegos quedaron mal: el Windows de VRmin y el motor quedan como nuevos, sin volver a bajar los juegos."))
+                            .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button(L("Reinstalar…")) { askReinstallAll = true }.buttonStyle(Pill()).disabled(m.busyTask != nil)
+                }
+                .alert(L("¿Reinstalar todo?"), isPresented: $askReinstallAll) {
+                    Button(L("Reinstalar"), role: .destructive) { m.run(L("Reinstalando todo"), "reinstalar.sh") }
+                    Button(L("Cancelar"), role: .cancel) {}
+                } message: {
+                    Text(L("Se cierra Steam y se borra el Windows de VRmin con su motor; después se instalan de nuevo (baja varios cientos de MB). Tus juegos, las partidas que guardan en la Mac y los ajustes de VRmin se apartan y vuelven solos. Al final, abrí Steam e iniciá sesión."))
+                }
+            }
+        case "acerca":
+            Card(title: L("Acerca de VRmin Host"), icon: "info.circle") {
+                HStack {
+                    Text(L("VRmin Host %@ · en el Quest: VRmin", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                        .font(.caption).foregroundStyle(Theme.text2)
+                    Spacer()
+                    if let msg = m.updateMsg { Text(msg).font(.caption).foregroundStyle(Theme.text2) }
+                    Button(L("Buscar actualizaciones")) { m.checkUpdates(manual: true) }.buttonStyle(Pill())
+                }
+                // Crédito del proyecto original (lo exige la licencia también en las versiones modificadas)
+                Text("VRmin by thevermin · github.com/thevermin/vrmin · GPL-3.0")
+                    .font(.caption).foregroundStyle(Theme.text2)
+            }
+        default:
             Card(title: L("Calidad de los juegos VR"), icon: "dial.medium") {
                 Text(L("Elegí uno según tu Mac. También se cambia desde el Quest, en Ajustes.")).font(.caption).foregroundStyle(Theme.text2)
                 PresetPicker(selected: showCustom ? "custom" : m.currentPreset, recommended: m.recommendedPreset) { id in
@@ -2324,11 +2430,6 @@ struct SettingsView: View {
                         }.pickerStyle(.segmented).labelsHidden()
                     }
                 }
-                group(L("Sonido de los juegos")) {
-                    Picker(L("Sonido"), selection: Binding(get: { m.audioMode }, set: { m.audioMode = $0 })) {
-                        Text(L("Visor")).tag(0); Text("Mac").tag(1); Text(L("Los dos")).tag(2)
-                    }.pickerStyle(.segmented).labelsHidden()
-                }
                 HStack {
                     Button(L("Recomendado")) { showCustom = false; m.resetQuality() }.buttonStyle(Pill())
                     Spacer()
@@ -2342,93 +2443,133 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(Theme.amberText).fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            micCard
-            advancedCard
-
-            Card(title: L("Esta Mac"), icon: "laptopcomputer") {
-                HStack {
-                    Text(m.lang == "es" ? "Idioma" : "Language")
-                    Spacer()
-                    Picker(m.lang == "es" ? "Idioma" : "Language", selection: $m.lang) {
-                        Text("English").tag("en"); Text("Español").tag("es")
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
-                }
-                Toggle(L("Abrir VRmin Host al iniciar la Mac"), isOn: $m.openAtLogin).toggleStyle(.switch)
-                Toggle(L("No dormir mientras el Quest la usa"), isOn: $m.keepAwake).toggleStyle(.switch)
-                Toggle(L("Recibir versiones beta"), isOn: $m.beta).toggleStyle(.switch)
-                    .help(L("Las betas traen lo nuevo antes, pero pueden fallar. Si lo apagás, VRmin Host te ofrece volver a la versión estable."))
-                Text(L("Biblioteca de juegos")).font(.system(size: 13, weight: .semibold)).padding(.top, 4)
-                LibraryModePicker()
-                Toggle(L("Amigos y chat de Steam"), isOn: $m.steamFriends).toggleStyle(.switch)
-                Text(L("También en el visor, con SteamVR. Usan casi un núcleo de la CPU mientras Steam está abierto, así que los juegos pueden andar más lento."))
-                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-                if m.steamFriendsPending {
-                    HStack {
-                        Text(L("Se aplica al reiniciar Steam (si hay un juego abierto, también se cierra)."))
-                            .font(.caption).foregroundStyle(Theme.amberText).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button(L("Reiniciar Steam")) { m.restartSteam() }.buttonStyle(Pill()).disabled(m.busyTask != nil)
-                    }
-                }
-                Toggle(L("SteamVR elige la resolución"), isOn: $m.steamVRResolution).toggleStyle(.switch)
-                Text(L("Con SteamVR real, la resolución de los juegos la elige SteamVR (en su menú: Ajustes › Video) en vez de VRmin. Vale desde el próximo juego."))
-                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Reinstalar todo")).font(.callout)
-                        Text(L("Si Steam o los juegos quedaron mal: el Windows de VRmin y el motor quedan como nuevos, sin volver a bajar los juegos."))
-                            .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Button(L("Reinstalar…")) { askReinstallAll = true }.buttonStyle(Pill()).disabled(m.busyTask != nil)
-                }
-                .alert(L("¿Reinstalar todo?"), isPresented: $askReinstallAll) {
-                    Button(L("Reinstalar"), role: .destructive) { m.run(L("Reinstalando todo"), "reinstalar.sh") }
-                    Button(L("Cancelar"), role: .cancel) {}
-                } message: {
-                    Text(L("Se cierra Steam y se borra el Windows de VRmin con su motor; después se instalan de nuevo (baja varios cientos de MB). Tus juegos, las partidas que guardan en la Mac y los ajustes de VRmin se apartan y vuelven solos. Al final, abrí Steam e iniciá sesión."))
-                }
-                HStack {
-                    Text(L("Conexión para jugar")).font(.callout)
-                    Spacer()
-                    Button(L("Revisar Wi-Fi")) { m.checkWiFi() }.buttonStyle(Pill())
-                }
-                if let w = m.wifiNote {
-                    Text(w).font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Text(m.data.path).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button(L("Mostrar datos")) { m.openData() }.buttonStyle(Pill())
-                }
-                HStack {
-                    Text(L("Quest emparejados con esta Mac")).font(.callout)
-                    Spacer()
-                    Button(L("Olvidar todos")) {
-                        try? FileManager.default.removeItem(at: m.data.appendingPathComponent("emparejados.json"))
-                        m.append(L("Se olvidaron los Quest emparejados: la próxima vez van a pedir el código"))
-                    }.buttonStyle(Pill())
-                }
-            }
-
-            HStack {
-                Text(L("VRmin Host %@ · en el Quest: VRmin", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
-                    .font(.caption).foregroundStyle(Theme.text2)
-                Spacer()
-                if let msg = m.updateMsg { Text(msg).font(.caption).foregroundStyle(Theme.text2) }
-                Button(L("Buscar actualizaciones")) { m.checkUpdates(manual: true) }.buttonStyle(Pill())
-            }
-            // Crédito del proyecto original (lo exige la licencia también en las versiones modificadas)
-            Text("VRmin by thevermin · github.com/thevermin/vrmin · GPL-3.0")
-                .font(.caption).foregroundStyle(Theme.text2)
         }
-        .padding(24)
-        .frame(maxWidth: inline ? 680 : .infinity, alignment: .leading)
-        }   // (ScrollView: con «Avanzado», los ajustes no entran en una pantalla chica)
-        .frame(width: inline ? nil : 560)
-        .frame(maxWidth: .infinity, maxHeight: inline ? .infinity : 760, alignment: .topLeading)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Button { if let onBack { onBack() } else { dismiss() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                        Text(L("Volver")).font(.system(size: 14))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                .padding(.top, 34)
+                Text(L("Ajustes")).font(.system(size: 22, weight: .bold)).padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
+                ForEach(cats, id: \.id) { c in
+                    Button { cat = c.id } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: c.icon).frame(width: 20)
+                            Text(L(c.name)).font(.system(size: 14, weight: cat == c.id ? .semibold : .regular)).lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .foregroundStyle(cat == c.id ? Theme.text : Theme.text2)
+                        .background(Capsule(style: .continuous).fill(cat == c.id ? Color.white.opacity(0.12) : .clear))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.bottom, 14)
+            .frame(width: 230)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.white.opacity(0.025))
+            Rectangle().fill(Theme.line).frame(width: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(L(cats.first { $0.id == cat }?.name ?? "")).font(.system(size: 22, weight: .bold)).padding(.top, 10)
+                    catContent
+                }
+                .padding(24)
+                .frame(maxWidth: 680, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDisappear { if m.pendingRestart && m.openGames.isEmpty { m.restartServer() } }
+        .background(Theme.bg)
+        .foregroundStyle(Theme.text)
+        .tint(Theme.amber)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Novedades
+/// Las notas de cada versión (de la más nueva a la más vieja), hasta la que está instalada
+struct WhatsNewSheet: View {
+    @EnvironmentObject var m: AppModel
+    @Environment(\.dismiss) private var dismiss
+    private struct Entry: Decodable, Identifiable { let version: String; let date: String; let beta: Bool; let notes: String; var id: String { version } }
+
+    private static func parts(_ v: String) -> [Int] { v.split(separator: ".").map { Int($0) ?? 0 } }
+    private static func atMost(_ a: String, _ b: String) -> Bool {
+        let x = parts(a), y = parts(b)
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p < q }
+        }
+        return true
+    }
+    private var entries: [Entry] {
+        let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        guard let d = try? Data(contentsOf: m.res.appendingPathComponent("novedades.json")),
+              let all = try? JSONDecoder().decode([Entry].self, from: d) else { return [] }
+        return all.filter { Self.atMost($0.version, installed) }
+    }
+    /// Una línea de las notas: un título («### …»), un punto («- …») o un párrafo; con negritas y links
+    @ViewBuilder private func line(_ l: String) -> some View {
+        let t = l.trimmingCharacters(in: .whitespaces)
+        let md: (String) -> AttributedString = { (try? AttributedString(markdown: $0)) ?? AttributedString($0) }
+        if t.hasPrefix("### ") {
+            Text(md(String(t.dropFirst(4)))).font(.system(size: 14, weight: .semibold)).padding(.top, 6)
+        } else if t.hasPrefix("- ") || t.hasPrefix("-") && t.count > 1 {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle().fill(Theme.text2).frame(width: 4, height: 4).offset(y: -2)
+                Text(md(String(t.drop { $0 == "-" || $0 == " " }))).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+        } else if !t.isEmpty {
+            Text(md(t)).font(.callout).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(L("Novedades")).font(.system(size: 22, weight: .bold))
+                Spacer()
+                Button(L("Listo")) { dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction)
+            }
+            .padding(24)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(entries) { e in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("VRmin \(e.version)").font(.system(size: 17, weight: .semibold))
+                                if e.beta { Text("Beta").font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.amber.opacity(0.2))).foregroundStyle(Theme.amberText) }
+                                Spacer()
+                                Text(e.date).font(.caption).foregroundStyle(Theme.text2)
+                            }
+                            ForEach(Array(e.notes.components(separatedBy: "\n").enumerated()), id: \.offset) { _, l in line(l) }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card))
+                    }
+                    if entries.isEmpty { Text(L("No se encontraron las notas.")).font(.callout).foregroundStyle(Theme.text2) }
+                }
+                .padding(.horizontal, 24).padding(.bottom, 24)
+            }
+        }
+        .frame(width: 620, height: 640)
         .background(Theme.bg)
         .foregroundStyle(Theme.text)
         .tint(Theme.amber)

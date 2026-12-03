@@ -25,7 +25,7 @@ final class Tips {
     // ---------------------------------------------------------------- las tarjetas de bienvenida
     static final int A_HOME = 0, A_CONTROL = 1, A_MOVE_ALL = 2, A_DIAL = 3;
     static final String[][] INTRO = {
-            {"Abrí el Inicio", "Mirá la palma de tu mano y juntá el pulgar con el índice. Con los controles: tocá el botón de menú izquierdo."},
+            {"Abrí el Inicio", "Mirá la palma de tu mano y juntá el pulgar con el meñique. Con los controles: tocá el botón de menú izquierdo."},
             {"El centro de control", "Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más."},
             {"Todo delante tuyo", "Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú."},
             {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar."},
@@ -149,8 +149,8 @@ final class Tips {
     private static int dp(Context c, float v) { return WidgetKit.dp(c, v); }
 
     /**
-     * La animación de cada tarjeta, dibujada (liviana, sigue el modo claro u oscuro): la mano que se da vuelta y
-     * pellizca; la vista que sube y la flechita; la vista que baja y la píldora; el control con la perilla.
+     * La animación de cada tarjeta, dibujada (liviana, sigue el modo claro u oscuro): la mano que junta el pulgar y
+     * el meñique; la vista que sube y la flechita; la vista que baja y la píldora; el control con la perilla.
      */
     static final class Anim extends View {
         private final int kind;
@@ -174,28 +174,28 @@ final class Tips {
             line.setStrokeWidth(3.5f * u);
             float cx = w / 2, cy = h / 2;
             if (kind == A_HOME) {
-                // una mano con la palma hacia vos: el pulgar y el índice (en color) se juntan, un pulso donde se tocan,
-                // y aparece el Inicio. Los otros dedos, apagados, para que se note cuáles son los que importan.
+                // una mano con la palma hacia vos: el pulgar y el meñique (en color) se juntan sobre la palma, un pulso
+                // donde se tocan, y aparece el Inicio. Los otros dedos, apagados, para que se note cuáles importan.
                 float pinch = ease(k(0.2f, 0.4f, t)) * (1 - ease(k(0.82f, 0.95f, t)));
                 float hx = cx - 26 * u, hy = cy + 24 * u;   // (el centro de la palma)
                 fill.setColor(dim);
                 cv.drawRoundRect(new RectF(hx - 22 * u, hy - 20 * u, hx + 22 * u, hy + 26 * u), 16 * u, 16 * u, fill);   // la palma
                 line.setStrokeWidth(10 * u);
                 line.setColor(dim);
-                for (int f = 0; f < 3; f++) {   // meñique, anular y mayor (rectos)
-                    float x = hx - 16 * u + f * 11 * u, len = (f == 2 ? 40 : f == 1 ? 37 : 30) * u;
+                for (int f = 1; f < 4; f++) {   // anular, mayor e índice (rectos)
+                    float x = hx - 16 * u + f * 11 * u, len = (f == 2 ? 40 : 37) * u;
                     cv.drawLine(x, hy - 16 * u, x, hy - 16 * u - len, line);
                 }
-                // el índice: se dobla hacia el pulgar; el pulgar: sube hacia el índice
+                // el meñique (a la izquierda) se dobla hacia la palma; el pulgar (abajo a la derecha) la cruza hasta él
                 line.setColor(ac);
-                float kx = hx + 17 * u, ky = hy - 16 * u;                         // (nudillo del índice)
-                float mx = kx + 4 * u * pinch, my = ky - 20 * u + 2 * u * pinch;  // (la mitad del dedo)
-                float meetX = kx + 16 * u, meetY = ky - 22 * u;                    // (donde se tocan)
-                float ix = kx + (meetX - kx) * pinch, iy = (ky - 36 * u) + (meetY - (ky - 36 * u)) * pinch;
+                float meetX = hx - 9 * u, meetY = hy - 12 * u;                     // (donde se tocan)
+                float kx = hx - 16 * u, ky = hy - 16 * u;                          // (nudillo del meñique)
+                float mx = kx - 2 * u * pinch, my = ky - 16 * u + 6 * u * pinch;   // (la mitad del dedo)
+                float px = kx + (meetX - kx) * pinch, py = (ky - 30 * u) + (meetY - (ky - 30 * u)) * pinch;
                 cv.drawLine(kx, ky, mx, my, line);
-                cv.drawLine(mx, my, ix, iy, line);
+                cv.drawLine(mx, my, px, py, line);
                 float bx = hx + 20 * u, by = hy + 12 * u;                          // (base del pulgar)
-                float tx = (bx + 26 * u) + (meetX - (bx + 26 * u)) * pinch, ty = (by - 10 * u) + (meetY + 2 * u - (by - 10 * u)) * pinch;
+                float tx = (bx + 26 * u) + (meetX + 4 * u - (bx + 26 * u)) * pinch, ty = (by - 10 * u) + (meetY + 3 * u - (by - 10 * u)) * pinch;
                 cv.drawLine(bx, by, tx, ty, line);
                 line.setStrokeWidth(3.5f * u);
                 // el pulso donde se tocan

@@ -1448,9 +1448,8 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat
 static std::atomic<float> g_envBlend{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
-// VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Tus manos y las ventanas no
-// cambian: el lugar se oscurece en la imagen de la sala y tu cuarto con la opacidad de su capa de passthrough (las manos
-// van en otra capa)
+// VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Las ventanas no cambian; tus
+// manos y tu teclado bajan con el resto pero no de 20 %
 static std::atomic<float> g_envDim{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvDim(JNIEnv *, jclass, jfloat b) { g_envDim = std::min(1.f, std::max(0.05f, (float)b)); }
@@ -2342,7 +2341,7 @@ struct App {
     XrPassthroughLayerFB ptLayer = XR_NULL_HANDLE;
     PFN_xrPassthroughStartFB ptStart = nullptr;
     PFN_xrPassthroughPauseFB ptPause = nullptr;
-    PFN_xrPassthroughLayerSetStyleFB ptStyle = nullptr;   // (el brillo de tu cuarto: Centro de control)
+    PFN_xrPassthroughLayerSetStyleFB ptStyle = nullptr;   // (el brillo de tus manos: Centro de control)
     float ptDimApplied = 1.f;
     bool ptRunning = false;
     double revealStart = 0, exitStart = 0;
@@ -2508,13 +2507,14 @@ void main() {
     if (srgb > 0.5) c = pow(c, vec3(2.2));   // el video ya viene en sRGB: evitar aplicarlo dos veces
     float a = keepAlpha > 0.5 ? t4.a : 1.0;
     if (corner.x > 0.0) {
-        // como en visionOS: esquinas redondas y un borde finito más claro (más arriba, como si la luz viniera de arriba)
+        // como en visionOS: esquinas redondas y un borde finito blanco
         highp vec2 px = 1.0 / texel, p = uv * px, lo = crect.xy * px, hi = crect.zw * px;
         highp vec2 q = abs(p - (lo + hi) * 0.5) - (hi - lo) * 0.5 + corner.x;
         highp float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner.x;   // (negativo adentro)
         float inside = clamp(0.5 - d, 0.0, 1.0);
-        float top = 1.0 - clamp((p.y - lo.y) / max(1.0, hi.y - lo.y), 0.0, 1.0);
-        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * (0.16 + 0.3 * top * top);
+        // (un borde fino siempre blanco: semitransparente dejaba ver los colores del borde de la imagen —con un video a
+        //  pantalla completa se veía verde, rojo o azul— en vez de blanco)
+        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * 0.85;
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
@@ -10411,21 +10411,12 @@ static void applyDial(App &app, const XrView &view, float r) {
     glDisable(GL_BLEND);
 }
 
-/// El brillo del lugar: oscurece los colores sin tocar la transparencia (donde se ve tu cuarto, lo oscurece su capa)
-static void applyDim(App &app, float k) {
-    glUseProgram(app.maskProg);   // (cualquier programa: con este blend, lo que dibuja no importa)
-    glEnable(GL_BLEND);
-    glBlendColor(k, k, k, 1.f);
-    glBlendFunc(GL_ZERO, GL_CONSTANT_COLOR);
-    glBindVertexArray(app.vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDisable(GL_BLEND);
-}
-
 /// VRmin OS, como visionOS: la sala se abre alrededor de tu teclado real con un borde muy difuminado (se ve el
 /// passthrough que está debajo). Rectángulo redondeado sobre el plano del teclado.
 static GLuint g_kbProg = 0;
-static void applyKeyboard(App &app, const XrView &view) {
+/// dim ≥ 0: en vez de abrir la sala, oscurece todo (el lugar y tu cuarto) al brillo dim, menos tu teclado: ahí no baja
+/// de 20 %, así se sigue viendo
+static void applyKeyboard(App &app, const XrView &view, float dim = -1.f) {
     if (!g_kbProg) {
         const char *vs = R"(#version 300 es
 out vec2 uv;
@@ -10441,6 +10432,8 @@ uniform mat3 rot;
 uniform vec3 eye, kb, kr, kf;   // tu ojo; el centro del teclado y sus ejes (derecha y hacia adelante)
 uniform vec2 hsz;               // medio ancho y medio fondo
 uniform float fade;             // (0 → 1 al aparecer)
+uniform float dimOn;            // VRmin OS: la pasada del brillo (negro encima: aOut afuera, aKb sobre tu teclado)
+uniform float aOut, aKb;
 in vec2 uv;
 out vec4 o;
 void main() {
@@ -10455,7 +10448,7 @@ void main() {
         m *= fade * fade * (3.0 - 2.0 * fade);
         m = clamp(m + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 128.0, 0.0, 1.0);
     }
-    o = vec4(1.0 - m);
+    o = dimOn > 0.5 ? vec4(0.0, 0.0, 0.0, mix(aOut, aKb, m)) : vec4(1.0 - m);
 })";
         g_kbProg = glCreateProgram();
         glAttachShader(g_kbProg, compileShader(GL_VERTEX_SHADER, vs));
@@ -10472,9 +10465,14 @@ void main() {
     glUniform3f(glGetUniformLocation(g_kbProg, "kr"), cosf(yw), 0, -sinf(yw));
     glUniform3f(glGetUniformLocation(g_kbProg, "kf"), -sinf(yw), 0, -cosf(yw));
     glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2, 0.14f);
-    glUniform1f(glGetUniformLocation(g_kbProg, "fade"), g_rh.kbFade);
+    const bool dimPass = dim >= 0.f;
+    glUniform1f(glGetUniformLocation(g_kbProg, "fade"), dimPass && !g_rh.kbShown ? 0.f : g_rh.kbFade);
+    glUniform1f(glGetUniformLocation(g_kbProg, "dimOn"), dimPass ? 1.f : 0.f);
+    glUniform1f(glGetUniformLocation(g_kbProg, "aOut"), 1.f - dim);
+    glUniform1f(glGetUniformLocation(g_kbProg, "aKb"), 1.f - std::max(dim, 0.2f));
     glEnable(GL_BLEND);
-    glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    if (dimPass) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // (negro encima, con su transparencia: también oscurece tu cuarto)
+    else glBlendFunc(GL_ZERO, GL_SRC_COLOR);
     glBindVertexArray(app.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
@@ -11254,13 +11252,14 @@ static void renderFrame(App &app) {
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
                     || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant && !g_camMode);
-        // el brillo de tu cuarto (la capa de las manos es otra: no cambia)
-        const float dimNow = showVideo ? 1.f : g_envDim.load();
-        if (app.ptStyle && app.ptLayer && fabsf(dimNow - app.ptDimApplied) > 0.004f) {
+        // el brillo de tus manos (su propia capa): baja con el del lugar, pero no de 20 %. (Tu cuarto se oscurece en la
+        // imagen de la sala, con tu teclado también en 20 % como mínimo)
+        const float handsDim = showVideo ? 1.f : std::max(0.2f, g_envDim.load());
+        if (app.ptStyle && g_rh.layer && fabsf(handsDim - app.ptDimApplied) > 0.004f) {
             XrPassthroughStyleFB st{XR_TYPE_PASSTHROUGH_STYLE_FB};
-            st.textureOpacityFactor = dimNow;
+            st.textureOpacityFactor = handsDim;
             st.edgeColor = {0, 0, 0, 0};
-            if (XR_SUCCEEDED(app.ptStyle(app.ptLayer, &st))) app.ptDimApplied = dimNow;
+            if (XR_SUCCEEDED(app.ptStyle(g_rh.layer, &st))) app.ptDimApplied = handsDim;
         }
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
@@ -11354,6 +11353,7 @@ static void renderFrame(App &app) {
             // Passthrough: no se dibuja ninguna sala, se ve tu cuarto real (las ventanas y las manos van encima)
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
+            if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo de tu cuarto
         } else if (app.anchor && app.roomProg) {
             if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }
             // VRmin OS: los lugares con foto, al 90 % (a 85 % se veían borrosos; la foto tiene menos detalle que el visor):
@@ -11370,7 +11370,7 @@ static void renderFrame(App &app) {
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
             if (g_rh.kbShown && app.hasPassthrough && !g_camMode && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
-            if (g_envDim.load() < 0.999f && !dialOut) applyDim(app, g_envDim.load());
+            if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo del Centro de control
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));
@@ -11485,15 +11485,21 @@ static void renderFrame(App &app) {
         // el piso vuelve a estar a la altura real (por si estabas en otra fila del cine)
         for (UiPanel *p : g_ui) p->pose.position.y -= app.worldY;
         app.worldY = 0;
+        // (VRmin OS: entre los lugares con foto, la pantalla de la Mac y las ventanas se quedan donde estaban y del mismo
+        //  tamaño: antes la pantalla volvía a ponerse delante tuyo con el tamaño de fábrica, y todo se corría lo que te
+        //  hubieras alejado del medio. Solo las salas con la pantalla fija —el living, el cine— la acomodan)
+        static bool lastFixed = false;
+        const bool fixedNow = fixedScreenEnv(), fixedRoom = fixedNow || lastFixed;
+        lastFixed = fixedNow;
         // y volvés al medio del lugar nuevo (si no, al haberte alejado mucho aparecías afuera y no te podías mover):
-        // el lugar se ubica donde estás, y las ventanas se mueven lo mismo
+        // el lugar se ubica donde estás (en las salas fijas, las ventanas se mueven lo mismo)
         {
             float dx = app.headPos[0] - app.anc[0], dz = app.headPos[2] - app.anc[2];
             app.anc[0] += dx; app.anc[2] += dz;
-            for (UiPanel *p : g_ui) { p->pose.position.x += dx; p->pose.position.z += dz; }
+            if (fixedRoom) for (UiPanel *p : g_ui) { p->pose.position.x += dx; p->pose.position.z += dz; }
         }
-        for (UiPanel *p : g_ui) if (p->tv) {   // la TV va a su lugar en el ambiente nuevo
-            if (fixedScreenEnv()) { p->curved = false; p->radius = 0; p->curveAmt = 0; }   // y si es fija, plana
+        if (fixedRoom) for (UiPanel *p : g_ui) if (p->tv) {   // la TV va a su lugar en el ambiente nuevo
+            if (fixedNow) { p->curved = false; p->radius = 0; p->curveAmt = 0; }   // y si es fija, plana
             placePanel(app, p);
         }
     }
