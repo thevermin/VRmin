@@ -45,6 +45,7 @@ final class SettingsApp {
         void setLight(boolean on);
         void quitApp();
         void refresh();
+        void showTips();   // los consejos de bienvenida y de las ventanas, otra vez
     }
 
     private static final String[] SECTIONS = {"General", "Mac", "Juegos", "Lugares", "Manos y controles", "Movimiento", "Apariencia", "Acerca de"};
@@ -275,6 +276,7 @@ final class SettingsApp {
                 on -> h.setSaver(on));
         toggle(b, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi)."), h.prefs().getBoolean("cableOnly", false),
                 on -> { h.prefs().edit().putBoolean("cableOnly", on).apply(); h.menuHost().setCableOnly(on); });
+        b.addView(OsScreens.button(c, I18n.t("Ver los consejos otra vez"), false, x -> h.showTips()), OsScreens.wrap(c, 14));
     }
 
     private void mac(LinearLayout b) {

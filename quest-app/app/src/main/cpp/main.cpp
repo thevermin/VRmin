@@ -1346,6 +1346,7 @@ struct UiPanel {
     double hotUntil = 0;         // hasta cuándo se ve su barra de botones (aparece al apuntarle)
     float baseW = 0, baseH = 0;  // tamaño original de una barra de botones (crece con la distancia para que se pueda usar)
     int dock = 0;                // barra de botones: 0 arriba a la izquierda (por fuera), 1 abajo a la derecha
+    int dockAt = 0;              // VRmin OS (dock 3, los consejos): debajo de 0 la píldora, 1 cerrar, 2 los efectos, 3 la esquina
     float growK = 0, growAt[3] = {0, 0, 0};   // cuánto creció la barra y dónde estaba su ventana (no cambia al mover la cabeza)
     bool noTouch = false;        // el láser no toca esta pantalla (los botones de su barra sí)
     int lastImg = -1;            // la imagen más nueva del swapchain (para el 3D)
@@ -1807,6 +1808,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetDock(JNIEnv *, jclass, jint id, jint dock) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (UiPanel *p : g_ui) if (p->id == id) p->dock = dock;
+}
+/// VRmin OS: un consejo pegado a una ventana: qué parte señala (0 la píldora, 1 cerrar, 2 los efectos, 3 la esquina)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetDockAt(JNIEnv *, jclass, jint id, jint at) {
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for (UiPanel *p : g_ui) if (p->id == id) { p->dock = 3; p->dockAt = at; }
 }
 
 /// El láser toca (hace clic en) esta pantalla o no; los botones de su barra siempre se pueden usar
@@ -7880,7 +7887,7 @@ static void placePanel(App &app, UiPanel *p) {
             p->placed = true;
             return;
         }
-        if (n >= 0x82 && n <= 0x87) {
+        if (n >= 0x82 && n <= 0x88) {   // (0x88: los consejos de bienvenida)
             // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
             float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};
             float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
@@ -8018,6 +8025,7 @@ static void placePanel(App &app, UiPanel *p) {
 // ---------------------------------------------------------------- VRmin OS: las ventanas no se tapan
 static float dotXOf(const UiPanel *p);   // (el puntito de cerrar, a la izquierda de la barrita; el de los efectos, a la derecha)
 static float barYOf(const UiPanel *p);
+static float chromeK(const UiPanel *p);
 /// Lo que cuenta como ventana para acomodar: apps, la pantalla de la Mac, las ventanas de la Mac y el grupo de widgets
 static bool windowLike(const UiPanel *p) {
     if (p->parent || p->hud || p->dead || p->closeAt > 0) return false;
@@ -8139,7 +8147,11 @@ static void updateUiPanels(App &app) {
                 float ax[3], ay[3], an[3];
                 rotate(q->pose.orientation, ex, ax); rotate(q->pose.orientation, ey, ay); rotate(q->pose.orientation, ez, an);
                 float ox = -q->wm / 2 + p->wm / 2, oy = q->hm / 2 + p->hm / 2 + 0.03f;
-                if (p->dock == 2) {   // VRmin OS: el menú de los efectos: debajo de su puntito (a la derecha de la barrita)
+                if (p->dock == 3) {   // VRmin OS: un consejo que señala una parte de la ventana (con su flechita arriba)
+                    const float below = barYOf(q) - 0.035f * chromeK(q) - p->hm / 2;
+                    if (p->dockAt == 3) { ox = q->wm / 2 - p->wm / 2 + 0.02f; oy = -q->hm / 2 - 0.035f - p->hm / 2; }
+                    else { ox = p->dockAt == 1 ? -dotXOf(q) : p->dockAt == 2 ? dotXOf(q) : 0.f; oy = below; }
+                } else if (p->dock == 2) {   // VRmin OS: el menú de los efectos: debajo de su puntito (a la derecha de la barrita)
                     ox = dotXOf(q) + p->wm / 2 - 0.04f;
                     oy = barYOf(q) - 0.025f - p->hm / 2;
                 } else if (p->dock == 1) {   // abajo a la derecha (si no entra al lado de la barrita para mover, va más abajo)
@@ -8330,7 +8342,7 @@ static bool hiddenByLoading(const UiPanel *p) {
 }
 
 static bool panelShown(const UiPanel *p) {
-    if (!p->parent || p->dock == 2) return true;   // (el menú de los efectos queda abierto hasta que lo cerrás)
+    if (!p->parent || p->dock == 2 || p->dock == 3) return true;   // (el menú de los efectos queda abierto hasta que lo cerrás)
     for (UiPanel *q : g_ui) if (q->id == p->parent) return nowMs() < q->hotUntil;
     return false;
 }

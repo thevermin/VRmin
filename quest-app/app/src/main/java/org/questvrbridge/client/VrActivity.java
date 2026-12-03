@@ -122,7 +122,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetCurve(int id, float amount);
     static native float nativeGetCurve(int id);   // VRmin OS: la curva de ahora (0–1)
     static native void nativeSetPanoBg(int env, java.nio.ByteBuffer dep, int w, int h);   // VRmin OS: la capa de atrás de un lugar
-    static native void nativeSetNativeMon(boolean on);   // VRmin OS: el monitor virtual, decodificado en el visor
+    static native void nativeSetNativeMon(boolean on);
+    static native void nativeSetDockAt(int id, int at);   // VRmin OS: un consejo pegado a una parte de una ventana   // VRmin OS: el monitor virtual, decodificado en el visor
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
@@ -224,6 +225,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
         // (como en visionOS: vuelven las ventanas que tenías abiertas, donde las dejaste; si no había ninguna, se entra al inicio)
         ui.postDelayed(() -> { if (!restoreWins() && !panels.containsKey(HOME_ID)) toggleHome(); }, 800);
+        ui.postDelayed(this::introTipsMaybe, 2500);   // (VRmin OS: los consejos de bienvenida, la primera vez)
         askCamera();
         nativeSetGameHands(prefs().getBoolean("gameHands", false));
         nativeSetHandGestures(prefs().getBoolean("handGestures", true));
@@ -952,6 +954,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
         show(tv, tv.desk.view());
         tv.desk.start();
+        ui.postDelayed(() -> windowTipsMaybe(TV_ID), 2500);   // (VRmin OS: qué es cada parte de la ventana, la primera vez)
         // la forma que elegiste (al cerrar la pantalla, la Mac vuelve a la normal; al abrirla, se pide de nuevo)
         float uw = prefs().getFloat("ultrawide", 0f);
         if (askShape && uw > 0) Link.I.send("{\"type\":\"ultrawide\",\"aspect\":" + String.format(java.util.Locale.US, "%.4f", uw) + "}");
@@ -1568,6 +1571,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void report() { if (Link.I.state() != null) Link.I.send("{\"type\":\"report\"}"); }
         @Override public void quitApp() { VrActivity.this.quitApp(); }
         @Override public void refresh() { if (settingsApp != null) { settingsApp.dispose(); settingsApp = null; } renderApp(SETTINGS_ID); }
+        @Override public void showTips() {
+            prefs().edit().putBoolean("tipsIntro", false).putBoolean("tipsWindow", false).apply();
+            closePanel(SETTINGS_ID);
+            introTipsMaybe();
+        }
     };
 
     /// Una ventana de tamaño libre: su contenido ocupa el rectángulo del medio que se ve (y se acomoda cuando lo cambiás)
@@ -1781,6 +1789,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     };
 
     private void closePanel(int id) {
+        if (id == tipWinId && id != COACH_ID) { tipWinId = 0; tipWin = -1; closePanel(COACH_ID); }
         if (id == DIALOG_ID) { dialogKind = 0; dialogCancel = null; }
         if (id == BROWSER_ID && browser != null) { prefs().edit().putString("browserUrl", browser.url() == null ? "" : browser.url()).apply(); browser.destroy(); browser = null; }
         if (id == BROWSER_ID) mediaChanged();
@@ -1794,7 +1803,56 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     /// Cerrar la pantalla de la Mac (deja de mandarse; «Ver pantalla» la vuelve a abrir)
+    // ---------------------------------------------------------------- consejos (VRmin OS)
+    private static final int TIP_ID = Widgets.BASE_ID + 0x88, COACH_ID = Widgets.BASE_ID + 0x89;
+    private int tipIntro = -1, tipWin = -1, tipWinId = 0;
+    private int[] tipSteps;
+
+    /// La primera vez: las tarjetas de bienvenida, una por vez (Inicio, centro de control, todo delante, la perilla)
+    private void introTipsMaybe() {
+        if (prefs().getBoolean("tipsIntro", false) || tipIntro >= 0) return;
+        if (loading.active() || awayAt > 0) { ui.postDelayed(this::introTipsMaybe, 3000); return; }   // (cargando o en un juego: después)
+        tipIntro = 0;
+        showIntroTip();
+    }
+    private void showIntroTip() {
+        closePanel(TIP_ID);
+        if (tipIntro >= Tips.INTRO.length) {
+            prefs().edit().putBoolean("tipsIntro", true).apply();
+            tipIntro = -1;
+            if (panels.containsKey(TV_ID)) windowTipsMaybe(TV_ID);
+            return;
+        }
+        Panel p = createPanel(TIP_ID, Tips.INTRO_W, Tips.INTRO_H, meters(Tips.INTRO_W, 1.0f), false);
+        if (p == null) return;
+        show(p, Tips.intro(p.pres.getContext(), tipIntro, () -> { tipIntro++; showIntroTip(); }));
+    }
+
+    /// La primera ventana de la Mac: globitos debajo de cada parte (la píldora, cerrar, los efectos, la esquina y el mouse)
+    private void windowTipsMaybe(int winId) {
+        if (prefs().getBoolean("tipsWindow", false) || tipWin >= 0 || tipIntro >= 0 || !panels.containsKey(winId)) return;
+        tipWinId = winId;
+        tipSteps = new int[]{Tips.AT_PILL, Tips.AT_CLOSE, Tips.AT_FX, Tips.AT_CORNER, 4};
+        tipWin = 0;
+        showWindowTip();
+    }
+    private void showWindowTip() {
+        closePanel(COACH_ID);
+        if (tipWin < 0 || tipWin >= tipSteps.length || !panels.containsKey(tipWinId)) {
+            prefs().edit().putBoolean("tipsWindow", true).apply();
+            tipWin = -1; tipWinId = 0;
+            return;
+        }
+        int at = tipSteps[tipWin];
+        Panel p = createPanel(COACH_ID, Tips.BUBBLE_W, Tips.BUBBLE_H, meters(Tips.BUBBLE_W, 1.3f), false);
+        if (p == null) return;
+        nativeAttachPanel(COACH_ID, tipWinId);
+        nativeSetDockAt(COACH_ID, at == 4 ? Tips.AT_PILL : at);
+        show(p, Tips.bubble(p.pres.getContext(), at, (tipWin + 1) + " / " + tipSteps.length, () -> { tipWin++; showWindowTip(); }));
+    }
+
     private void closeTv() {
+        if (tipWinId == TV_ID) { tipWinId = 0; tipWin = -1; closePanel(COACH_ID); }
         tvAspectNow = 0;
         nativeMouse(4, 0, 0);   // (el mouse de la Mac vuelve a la Mac: el Host lo suelta al apagarse la pantalla)
         Link.I.send("{\"type\":\"desk\",\"on\":false}");
