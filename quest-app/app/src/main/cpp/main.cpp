@@ -1448,6 +1448,12 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat
 static std::atomic<float> g_envBlend{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
+// VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Tus manos y las ventanas no
+// cambian: el lugar se oscurece en la imagen de la sala y tu cuarto con la opacidad de su capa de passthrough (las manos
+// van en otra capa)
+static std::atomic<float> g_envDim{1.f};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetEnvDim(JNIEnv *, jclass, jfloat b) { g_envDim = std::min(1.f, std::max(0.2f, (float)b)); }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
     g_envUser = e >= 0 && e <= 16 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
@@ -2336,6 +2342,8 @@ struct App {
     XrPassthroughLayerFB ptLayer = XR_NULL_HANDLE;
     PFN_xrPassthroughStartFB ptStart = nullptr;
     PFN_xrPassthroughPauseFB ptPause = nullptr;
+    PFN_xrPassthroughLayerSetStyleFB ptStyle = nullptr;   // (el brillo de tu cuarto: Centro de control)
+    float ptDimApplied = 1.f;
     bool ptRunning = false;
     double revealStart = 0, exitStart = 0;
     double envSwitchStart = 0;   // cambio de sala: la nueva aparece sobre la vieja con el borde de la transición
@@ -2476,6 +2484,11 @@ void main() {
     if (sgsr) {
         highp vec2 halfTexel = vec2(0.25, 0.5) / sgsrSize;
         tc = clamp(tc, vec2(off, 0.0) + halfTexel, vec2(off + sx, sy) - halfTexel);
+    } else if (!stereo) {
+        // (el búfer del decodificador es más grande que la imagen —se redondea a múltiplos de 16— y lo que sobra es
+        //  verde: en el último píxel de la imagen, el filtro mezclaba la mitad de esa fila verde y se veía un borde)
+        highp vec2 h = 0.5 / vec2(textureSize(tex, 0));
+        tc = clamp(tc, vec2(off, 0.0) + h, vec2(off + sx, sy) - h);
     }
     vec4 t4 = videoSample(tc);
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
@@ -2561,7 +2574,15 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
-    if (roundShape > 2.5) {
+    if (roundShape > 3.5) {
+        // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
+        // radio y soft el medio grosor
+        vec2 q = uv * 2.0 - 1.0;
+        float d = (q.x >= 0.0 && q.y <= 0.0) ? abs(length(q) - aspect) : min(length(q - vec2(0.0, -aspect)), length(q - vec2(aspect, 0.0)));
+        d -= soft;
+        float w = max(fwidth(d), 1e-4);
+        a *= 1.0 - smoothstep(-w, w * 0.5, d);
+    } else if (roundShape > 2.5) {
         // VRmin OS: una píldora de bordes limpios (como la barrita, el puntito y las esquinas de visionOS)
         vec2 p = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
         float d = length(vec2(max(abs(p.x) - (aspect - 1.0), 0.0), p.y)) - 1.0;
@@ -2745,6 +2766,7 @@ static bool initXR(App &app) {
         xrGetInstanceProcAddr(app.instance, "xrCreatePassthroughLayerFB", (PFN_xrVoidFunction *)&cpl);
         xrGetInstanceProcAddr(app.instance, "xrPassthroughStartFB", (PFN_xrVoidFunction *)&app.ptStart);
         xrGetInstanceProcAddr(app.instance, "xrPassthroughPauseFB", (PFN_xrVoidFunction *)&app.ptPause);
+        xrGetInstanceProcAddr(app.instance, "xrPassthroughLayerSetStyleFB", (PFN_xrVoidFunction *)&app.ptStyle);
         XrPassthroughCreateInfoFB pci{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
         pci.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
         if (!cpt || XR_FAILED(cpt(app.session, &pci, &app.pt))) app.hasPassthrough = false;
@@ -2931,6 +2953,7 @@ struct RealHands {
         float edge[3] = {0, 0, 0}, edgeDir[3] = {0, 0, 0};
         float palmN[3] = {0, 1, 0};                   // normal de la palma (el signo no importa)
         bool tipOk = false; float tip[3] = {0, 0, 0}; // punta del índice (para dibujar el portal)
+        float lastWrist[3] = {0, 0, 0}; XrTime lastWristT = 0; float speed = 0;   // (qué tan rápido se mueve la mano, m/s)
         // Gestos como control (para los juegos): valores de 0 a 1 y botones
         float gTrig = 0, gGrip = 0, gPinchMid = 0, gPinchRing = 0, gPinchLittle = 0;
         bool gStickClick = false, gStickOn = false;
@@ -3767,7 +3790,22 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                     XrResult rb = g_rh.beginVB(H.mesh, &vc);
                     if (XR_FAILED(rb)) g_rhErr = (int)rb;
                     else {
-                        bool okSkin = XR_SUCCEEDED(g_rh.getVB(H.mesh, &vb)) && vb && vc == H.basePos.size() && skinHand(H, use, 0.0015f, vb, nullptr);
+                        // (el seguimiento de las manos llega un poco después que la imagen del passthrough: con la mano
+                        //  moviéndose rápido, la forma queda atrás y corta los dedos. Se agranda según la velocidad —quieta,
+                        //  como siempre; a 1 m/s, 1,4 cm más— así la mano real queda adentro mientras se mueve)
+                        const XrHandJointLocationEXT &wj = use[XR_HAND_JOINT_WRIST_EXT];
+                        if (wj.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
+                            const float *wp = &wj.pose.position.x;
+                            if (H.lastWristT && t > H.lastWristT) {
+                                const float dt = (float)((t - H.lastWristT) * 1e-9), dx = wp[0] - H.lastWrist[0], dy = wp[1] - H.lastWrist[1], dz = wp[2] - H.lastWrist[2];
+                                const float v = std::min(3.f, sqrtf(dx * dx + dy * dy + dz * dz) / std::max(dt, 0.005f));
+                                H.speed = v > H.speed ? v : H.speed * 0.85f + v * 0.15f;   // (sube enseguida, baja despacio)
+                            }
+                            for (int k = 0; k < 3; k++) H.lastWrist[k] = wp[k];
+                            H.lastWristT = t;
+                        }
+                        const float grow = 0.0015f + std::min(0.025f, H.speed * 0.014f);
+                        bool okSkin = XR_SUCCEEDED(g_rh.getVB(H.mesh, &vb)) && vb && vc == H.basePos.size() && skinHand(H, use, grow, vb, nullptr);
                         g_rh.endVB(H.mesh);
                         if (okSkin) {
                             XrPosef id{}; id.orientation.w = 1;
@@ -5319,7 +5357,8 @@ static void drawQuad(App &app, const float v[20]) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; float soft = 0.f; bool pill = false; };
+struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; float soft = 0.f; bool pill = false;
+             bool arc = false; float arcR = 0, arcT = 0; };   // (arc: un cuarto de círculo de radio arcR y medio grosor arcT, en fracción de hw)
 
 // ---------------------------------------------------------------------------
 // Manos: cada control se ve como un objeto (control remoto, celular, banana o lápiz), armado con cajitas.
@@ -6734,7 +6773,11 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             for (int a = 0; a < 3; a++) q[j * 5 + a] = b.c[a] + b.ax[a] * cr[j][0] * b.hw + b.ay[a] * cr[j][1] * b.hh;
             q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
         }
-        if (b.pill) {   // VRmin OS: píldora nítida (el largo y el alto, para que las puntas sean redondas de verdad)
+        if (b.arc) {
+            glUniform1f(app.uRound, 4);
+            glUniform1f(app.uAspect, b.arcR);
+            glUniform1f(app.uSoft, b.arcT);
+        } else if (b.pill) {   // VRmin OS: píldora nítida (el largo y el alto, para que las puntas sean redondas de verdad)
             glUniform1f(app.uRound, 3);
             glUniform1f(app.uAspect, std::max(1.f, b.hw / std::max(1e-5f, b.hh)));
             glUniform1f(app.uSoft, b.soft);
@@ -8666,6 +8709,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     // VRmin OS: el mouse de la Mac (gira un rayo que sale de tu cabeza)
     static float mYaw = 0, mPitch = 0;
     static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
+    static float mTravel = 0;     // (cuánto se movió el mouse desde que entró al visor, en puntos de la Mac)
     static float mRad = 0.0008f;  // (cuánto gira el puntero por cada punto que se mueve el mouse)
     static float mDist = 1.3f;    // (a qué distancia se ve el puntero cuando no toca nada: la de la ventana más cercana)
     float mScroll = 0;
@@ -8677,15 +8721,19 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     if (g_mouseOn) {
         std::lock_guard<std::mutex> lk(g_mouseLock);
         if (g_mouseEnterReq) {
-            g_mouseEnterReq = false; mArmed = false;
+            g_mouseEnterReq = false; mArmed = false; mTravel = 0;
             // empieza en el borde de la pantalla de la Mac por donde salió (o del monitor virtual)
             float dir[3] = {0, 0, -1};
             bool monHere = false;
             if (g_mouseOnMon) for (UiPanel *p : g_ui) if (p->id == MONITOR_PANEL && !p->dead && p->placed) monHere = true;
             for (UiPanel *p : g_ui) if (monHere ? p->id == MONITOR_PANEL && !p->dead && p->placed : p->tv && !p->dead && p->placed) {
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
-                float x = monHere ? g_mouseU : g_deskRect[0] + g_mouseU * (g_deskRect[2] - g_deskRect[0]);
-                float y = monHere ? g_mouseV : g_deskRect[1] + g_mouseV * (g_deskRect[3] - g_deskRect[1]);
+                // (un poco afuera del borde por donde salió: justo en el borde, cualquier movimiento chico de la cabeza lo
+                //  volvía a apoyar sobre esa pantalla y el mouse volvía a la Mac enseguida)
+                const float out = 0.015f;
+                const float eu = g_mouseU <= 0.01f ? -out : g_mouseU >= 0.99f ? out : 0.f, ev = g_mouseV <= 0.01f ? -out : g_mouseV >= 0.99f ? out : 0.f;
+                float x = monHere ? g_mouseU + eu : g_deskRect[0] + (g_mouseU + eu) * (g_deskRect[2] - g_deskRect[0]);
+                float y = monHere ? g_mouseV + ev : g_deskRect[1] + (g_mouseV + ev) * (g_deskRect[3] - g_deskRect[1]);
                 float lx = (x - 0.5f) * p->wm, ly = (0.5f - y) * p->hm;
                 if (p->curved && p->radius > 0.3f) {   // (pantalla curva, como la ultra ancha: el punto sobre la curva)
                     const float R = p->radius;
@@ -8709,6 +8757,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 sumX = sumY = 0;
             }
         }
+        mTravel += fabsf(g_mouseDX) + fabsf(g_mouseDY);
         mYaw += g_mouseDX * mRad; mPitch -= g_mouseDY * mRad;
         mPitch = std::max(-1.2f, std::min(1.2f, mPitch));
         mYaw = remainderf(mYaw, 6.2831853f);
@@ -8887,7 +8936,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * (1.f + stick.y * 0.02f)));
                 // (agarrada con el mouse por la píldora: la ruedita la aleja o la acerca; solo mientras la agarrás)
                 if (r.mouse && fabsf(mScroll) > 0.01f) {
-                    hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * expf(mScroll * 0.012f)));
+                    hp.grabT0 = std::min(8.f, std::max(0.5f, hp.grabT0 * expf(-mScroll * 0.012f)));
                     mScroll = 0;
                 }
                 float reach = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
@@ -9018,7 +9067,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             bool onDesk = tvp && hitKind[h] == 1 && g_deskVisible && hu[h] > x0 && hu[h] < x1 && hv[h] > y0 && hv[h] < y1;
             // (o a la ventana del monitor virtual: el mouse pasa a ese monitor de la Mac, esté donde esté en la Mac)
             const bool onMon = hitKind[h] == 1 && hitPanel[h] == MONITOR_PANEL && hu[h] > 0.002f && hu[h] < 0.998f && hv[h] > 0.002f && hv[h] < 0.998f;
-            if (!onDesk && !onMon) mArmed = true;
+            // (recién afuera de verdad —fuera de las dos y con el mouse ya movido un poco— puede volver a la Mac)
+            if (!onDesk && !onMon && mTravel > 30.f) mArmed = true;
             else if (mArmed && hp.down < 0) {
                 if (onMon) mouseBack(hu[h], hv[h], true);
                 else mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0));
@@ -9076,35 +9126,26 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 bool ch = (hitPanel[0] == p->id && hitKind[0] == 4) || (hitPanel[1] == p->id && hitKind[1] == 4) || app.hp[0].resize == p->id || app.hp[1].resize == p->id;
                 const float rc = std::min(cornerM(p), std::min(p->wm, p->hm) * 0.3f), R = rc + 0.012f * K, th = (ch ? 0.0084f : 0.0072f) * K;   // (tan gruesa como la barrita)
                 const float ccx = sd * (p->wm / 2 - rc), ccy = -(p->hm / 2 - rc);   // (el centro de la curva de la esquina)
-                const int N = 6;
-                float px[N + 1], py[N + 1];
-                for (int i = 0; i <= N; i++) {   // de abajo (-90°) hacia el costado (0° o 180°)
-                    float an = (float)M_PI * (-0.5f + (sd > 0 ? 0.5f : -0.5f) * i / N);
-                    px[i] = ccx + R * cosf(an); py[i] = ccy + R * sinf(an);
-                }
-                // (en una ventana curva, cada punto va sobre la curva)
+                // (de una sola pieza: antes eran 6 pedacitos que se encimaban y, como es semitransparente, en cada unión se
+                //  veía un puntito más blanco)
                 const float ex[3] = {1, 0, 0}, ez[3] = {0, 0, 1};
                 float AX[3], NZ[3]; rotate(p->pose.orientation, ex, AX); rotate(p->pose.orientation, ez, NZ);
-                auto world = [&](float x, float y, float out[3]) {
-                    if (p->curved && p->radius > 0.3f) {
-                        float a = x / p->radius, Rr = p->radius;
-                        for (int k = 0; k < 3; k++) out[k] = (&p->pose.position.x)[k] + NZ[k] * Rr + AX[k] * Rr * sinf(a) - NZ[k] * Rr * cosf(a) + b.ay[k] * y;
-                    } else for (int k = 0; k < 3; k++) out[k] = (&p->pose.position.x)[k] + AX[k] * x + b.ay[k] * y;
-                };
-                for (int i = 0; i < N; i++) {
-                    float w0[3], w1[3];
-                    world(px[i], py[i], w0); world(px[i + 1], py[i + 1], w1);
-                    float dv[3] = {w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]}, dl = sqrtf(dot3(dv, dv));
-                    if (dl < 1e-5f) continue;
-                    Bar cb = b;
-                    cb.pill = true; cb.soft = 0; cb.col = 0.96f;
-                    for (int k = 0; k < 3; k++) { cb.c[k] = (w0[k] + w1[k]) / 2; cb.ax[k] = dv[k] / dl; }
-                    float n2[3] = {NZ[1] * cb.ax[2] - NZ[2] * cb.ax[1], NZ[2] * cb.ax[0] - NZ[0] * cb.ax[2], NZ[0] * cb.ax[1] - NZ[1] * cb.ax[0]};
-                    for (int k = 0; k < 3; k++) cb.ay[k] = n2[k];
-                    cb.hw = dl / 2 + th / 2; cb.hh = th / 2;
-                    cb.a = p->cornerK * (ch ? 0.95f : 0.6f);
-                    bars.push_back(cb);
-                }
+                Bar cb = b;
+                cb.arc = true; cb.pill = false; cb.soft = 0; cb.col = 0.96f;
+                float tx[3];   // (hacia el costado de la esquina; en una ventana curva, sobre la curva)
+                if (p->curved && p->radius > 0.3f) {
+                    const float a = ccx / p->radius, Rr = p->radius;
+                    for (int k = 0; k < 3; k++) {
+                        cb.c[k] = (&p->pose.position.x)[k] + NZ[k] * Rr + AX[k] * Rr * sinf(a) - NZ[k] * Rr * cosf(a) + b.ay[k] * ccy;
+                        tx[k] = AX[k] * cosf(a) + NZ[k] * sinf(a);
+                    }
+                } else for (int k = 0; k < 3; k++) { cb.c[k] = (&p->pose.position.x)[k] + AX[k] * ccx + b.ay[k] * ccy; tx[k] = AX[k]; }
+                const float S = R + th;
+                for (int k = 0; k < 3; k++) cb.ax[k] = tx[k] * (float)sd;
+                cb.hw = cb.hh = S;
+                cb.arcR = R / S; cb.arcT = th / 2 / S;
+                cb.a = p->cornerK * (ch ? 0.95f : 0.6f);
+                bars.push_back(cb);
             }
         }
         if (p->closable && !grabbed) {
@@ -10361,6 +10402,17 @@ static void applyDial(App &app, const XrView &view, float r) {
     glDisable(GL_BLEND);
 }
 
+/// El brillo del lugar: oscurece los colores sin tocar la transparencia (donde se ve tu cuarto, lo oscurece su capa)
+static void applyDim(App &app, float k) {
+    glUseProgram(app.maskProg);   // (cualquier programa: con este blend, lo que dibuja no importa)
+    glEnable(GL_BLEND);
+    glBlendColor(k, k, k, 1.f);
+    glBlendFunc(GL_ZERO, GL_CONSTANT_COLOR);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+}
+
 /// VRmin OS, como visionOS: la sala se abre alrededor de tu teclado real con un borde muy difuminado (se ve el
 /// passthrough que está debajo). Rectángulo redondeado sobre el plano del teclado.
 static GLuint g_kbProg = 0;
@@ -11193,6 +11245,14 @@ static void renderFrame(App &app) {
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
                     || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant && !g_camMode);
+        // el brillo de tu cuarto (la capa de las manos es otra: no cambia)
+        const float dimNow = showVideo ? 1.f : g_envDim.load();
+        if (app.ptStyle && app.ptLayer && fabsf(dimNow - app.ptDimApplied) > 0.004f) {
+            XrPassthroughStyleFB st{XR_TYPE_PASSTHROUGH_STYLE_FB};
+            st.textureOpacityFactor = dimNow;
+            st.edgeColor = {0, 0, 0, 0};
+            if (XR_SUCCEEDED(app.ptStyle(app.ptLayer, &st))) app.ptDimApplied = dimNow;
+        }
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
@@ -11301,6 +11361,7 @@ static void renderFrame(App &app) {
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
             if (g_rh.kbShown && app.hasPassthrough && !g_camMode && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
+            if (g_envDim.load() < 0.999f && !dialOut) applyDim(app, g_envDim.load());
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
             float k = 0.04f + 0.03f * (float)(0.5 + 0.5 * sin(nowMs() / 400.0));

@@ -308,6 +308,7 @@ final class HomeUi {
         BrowserApp.Media np; Runnable npToggle, npNext, npPrev, npDetach;   // (lo que suena; null = nada)
         String game; android.graphics.Bitmap gameArt; Runnable gameBack, gameQuit;   // (el juego abierto; null = ninguno)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; Runnable nextEnv;
+        int dim = 100; java.util.function.IntConsumer setDim;   // el brillo del lugar y del cuarto (para ver una película)
         Runnable close;
     }
 
@@ -421,13 +422,21 @@ final class HomeUi {
         e.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
         if (d.envIsRoom) {
             TextView h = text(c, I18n.t("Tocá la montaña para elegir un lugar."), 13, false, true);
-            e.addView(h);
+            LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-2, -2);
+            hl.bottomMargin = dp(c, 8);
+            e.addView(h, hl);
         } else {
             TextView h = text(c, I18n.t("Grip izquierdo + joystick: perilla"), 12, false, true);
             LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-2, -2);
             hl.bottomMargin = dp(c, 8);
             e.addView(h, hl);
             e.addView(pill(c, "mountain", d.blend, 100, d.setBlend), new LinearLayout.LayoutParams(-1, dp(c, 36)));
+        }
+        // el brillo del lugar y de tu cuarto, para ver una película (tus manos y las ventanas no cambian; 20 % como mínimo)
+        if (d.setDim != null) {
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, dp(c, 36));
+            dl.topMargin = dp(c, 8);
+            e.addView(pill(c, "sun", Math.max(0, d.dim - 20), 80, v -> d.setDim.accept(v + 20)), dl);
         }
         LinearLayout.LayoutParams el = new LinearLayout.LayoutParams(dp(c, CC_CARD_W), dp(c, CC_CARD_H));
         el.leftMargin = dp(c, CC_GAP);

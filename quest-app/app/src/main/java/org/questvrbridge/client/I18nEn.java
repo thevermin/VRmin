@@ -927,15 +927,15 @@ final class I18nEn {
         m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick (o usá los botones de volumen): pasás de tu cuarto al lugar.", "With controllers, hold the left grip and move the joystick (or use the volume buttons) to go from your room to the place.");
         m.put("Siguiente", "Next");
         m.put("Mover", "Move");
-        m.put("Agarrá la píldora para mover la ventana. Con el mouse, la ruedita la acerca o la aleja.", "Grab the pill to move the window. With the mouse, the scroll wheel brings it closer or farther.");
+        m.put("Agarrá la píldora para mover la ventana.", "Grab the pill to move the window.");
         m.put("Cerrar", "Close");
         m.put("Este puntito cierra la ventana.", "This dot closes the window.");
-        m.put("3D, curva y tamaño", "3D, curve and size");
+        m.put("3D, curva y forma", "3D, curve and shape");
         m.put("Este puntito abre los efectos de la pantalla: 3D, curva y forma (normal, ancha, ultra ancha).", "This dot opens the screen effects: 3D, curve and shape (normal, wide, ultrawide).");
         m.put("Tamaño", "Size");
         m.put("Agarrá una esquina para agrandar o achicar la ventana.", "Grab a corner to make the window bigger or smaller.");
         m.put("Tu mouse", "Your mouse");
-        m.put("Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas.", "Move the mouse past the edge of the screen: it keeps going in space and reaches your other windows.");
+        m.put("Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas. Agarrando la píldora con el mouse, la ruedita la acerca o la aleja.", "Move the mouse past the edge of the screen: it keeps going in space and reaches your other windows. While you hold the pill with the mouse, the scroll wheel brings it closer or farther.");
         m.put("Ver los consejos otra vez", "Show tips again");
         m.put("Claustro medieval", "Medieval cloister");
         m.put("Noche estrellada", "Starry night");

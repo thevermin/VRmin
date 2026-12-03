@@ -321,6 +321,13 @@ final class Icons {
                     p.moveTo(8, 7); p.lineTo(9.5f, 4.5f); p.lineTo(14.5f, 4.5f); p.lineTo(16, 7); c.drawPath(p, stroke);
                     c.drawCircle(12, 13, 3.5f, stroke);
                     break;
+                case "sun":   // el brillo: un círculo con rayos
+                    c.drawCircle(12, 12, 4.2f, stroke);
+                    for (int k = 0; k < 8; k++) {
+                        double a = k * Math.PI / 4;
+                        line(c, 12 + 7f * (float) Math.cos(a), 12 + 7f * (float) Math.sin(a), 12 + 9.5f * (float) Math.cos(a), 12 + 9.5f * (float) Math.sin(a));
+                    }
+                    break;
                 case "bulb":   // un consejo
                     p.moveTo(9, 16); p.cubicTo(9, 13.5f, 6, 12.5f, 6, 9); p.cubicTo(6, 2, 18, 2, 18, 9); p.cubicTo(18, 12.5f, 15, 13.5f, 15, 16); p.close();
                     c.drawPath(p, stroke);

@@ -128,6 +128,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEnvBlend(float b);
+    static native void nativeSetEnvDim(float b);
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetPanoFx(int env, java.nio.ByteBuffer sky, java.nio.ByteBuffer depth, int w, int h,
                                        java.nio.ByteBuffer ground, int gw, int gh, java.nio.ByteBuffer detail, int dw, int dh,
@@ -207,6 +208,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
+        nativeSetEnvDim(prefs().getInt("envDim", 100) / 100f);   // (el brillo del lugar y del cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
         Link.vkey = o -> {
@@ -1282,6 +1284,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         d.envImage = Panos.thumb(this, env, HomeUi.CC_CARD_W / (float) HomeUi.CC_CARD_H);
         d.blend = prefs().getInt("envBlend", 100);
         d.setBlend = v -> { prefs().edit().putInt("envBlend", v).apply(); nativeSetEnvBlend(v / 100f); };
+        d.dim = prefs().getInt("envDim", 100);
+        d.setDim = v -> { prefs().edit().putInt("envDim", v).apply(); nativeSetEnvDim(v / 100f); };
         d.nextEnv = () -> {
             int[] all = Panos.all();
             int i = 0;

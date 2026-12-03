@@ -50,11 +50,11 @@ final class Tips {
     // ---------------------------------------------------------------- los globitos de cada ventana
     static final int AT_PILL = 0, AT_CLOSE = 1, AT_FX = 2, AT_CORNER = 3;
     static final String[][] WINDOW = {
-            {"Mover", "Agarrá la píldora para mover la ventana. Con el mouse, la ruedita la acerca o la aleja."},
+            {"Mover", "Agarrá la píldora para mover la ventana."},
             {"Cerrar", "Este puntito cierra la ventana."},
-            {"3D, curva y tamaño", "Este puntito abre los efectos de la pantalla: 3D, curva y forma (normal, ancha, ultra ancha)."},
+            {"3D, curva y forma", "Este puntito abre los efectos de la pantalla: 3D, curva y forma (normal, ancha, ultra ancha)."},
             {"Tamaño", "Agarrá una esquina para agrandar o achicar la ventana."},
-            {"Tu mouse", "Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas."},
+            {"Tu mouse", "Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas. Agarrando la píldora con el mouse, la ruedita la acerca o la aleja."},
     };
 
     static View bubble(Context c, int i, String step, Runnable next) {
