@@ -25,6 +25,19 @@ final class Panos {
     //  Láctea; en el espacio, el centro de la galaxia)
     private static final float[] YAW = {3.14f, 0.63f, 0.30f, 0.13f, 0.75f, -0.19f, 0f};
 
+    // De dónde es cada lugar y de dónde sale la foto (se ve al apuntarle en el Inicio)
+    private static final String[][] INFO = {
+            {"Playa de Mondello, Palermo (Italia)", "Foto 360 de Andreas Mischok · Poly Haven (CC0)"},
+            {"Umhlanga, Durban (Sudáfrica)", "Foto 360 de Greg Zaal · Poly Haven (CC0)"},
+            {"Un prado en los Alpes", "Foto 360 de Andreas Mischok · Poly Haven (CC0)"},
+            {"Un bosque de abedules en invierno", "Foto 360 de Sergej Majboroda · Poly Haven (CC0)"},
+            {"Abadía de Bellapais (Chipre)", "Foto 360 de Dimitrios Savva y Jarod Guest · Poly Haven (CC0)"},
+            {"Rogaland (Noruega), de noche", "Foto 360 de Greg Zaal · Poly Haven (CC0)"},
+            {"Toda la galaxia, vista desde la Tierra", "Mapa de estrellas de NASA/Goddard (SVS), con datos de Gaia (ESA)"},
+    };
+    /** De dónde es el lugar y de dónde sale su foto (traducido), o null (tu cuarto). */
+    static String[] info(int env) { int i = idx(env); return i < 0 ? null : new String[]{I18n.t(INFO[i][0]), I18n.t(INFO[i][1])}; }
+
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
     static String name(int env) { int i = idx(env); return i < 0 ? I18n.t("Tu cuarto") : I18n.t(NAMES[i]); }

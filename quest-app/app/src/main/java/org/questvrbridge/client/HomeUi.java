@@ -23,10 +23,12 @@ final class HomeUi {
     static final class Item {
         final String icon, name; final boolean hot; final Runnable action;
         int c0 = 0, c1 = 0; boolean enabled = true; android.graphics.Bitmap image;
+        String[] info;   // (los espacios: de dónde es y de dónde sale la foto; se ve al apuntarle)
         Item(String icon, String name, boolean hot, Runnable action) { this.icon = icon; this.name = name; this.hot = hot; this.action = action; }
         Item colors(int top, int bottom) { c0 = top; c1 = bottom; return this; }
         Item off() { enabled = false; return this; }
         Item image(android.graphics.Bitmap b) { image = b; return this; }
+        Item info(String[] i) { info = i; return this; }
     }
 
     interface Tabs { void show(int tab); }
@@ -39,6 +41,27 @@ final class HomeUi {
      */
     static View home(Context c, int tab, Tabs tabs, Item[] items) {
         FrameLayout root = new FrameLayout(c);
+        // como en visionOS: al apuntarle a un espacio, abajo aparece una tarjetita de vidrio con de dónde es y de dónde
+        // sale la foto
+        LinearLayout info = new LinearLayout(c);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(dp(c, 20), dp(c, 12), dp(c, 20), dp(c, 14));
+        GradientDrawable ib = WidgetKit.panel(c);
+        ib.setCornerRadius(dp(c, 22));
+        info.setBackground(ib);
+        TextView iTitle = new TextView(c), iText = new TextView(c);
+        iTitle.setTextColor(Color.WHITE); iTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15); iTitle.setTypeface(WidgetKit.MEDIUM);
+        iText.setTextColor(Color.argb(190, 255, 255, 255)); iText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        iText.setLineSpacing(0, 1.15f);
+        info.addView(iTitle); info.addView(iText);
+        info.setAlpha(0f);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(c, 520), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        ilp.leftMargin = dp(c, 60);
+        java.util.function.Consumer<String[]> showInfo = in -> {
+            if (in != null) { iTitle.setText(in[0]); iText.setText(in[1]); }
+            info.animate().cancel();
+            info.animate().alpha(in != null ? 1f : 0f).translationY(in != null ? 0f : dp(c, 6)).setDuration(in != null ? 180 : 140).start();
+        };
         // barrita de secciones (Apps, Widgets, Lugares), por fuera a la izquierda
         LinearLayout side = new LinearLayout(c);
         side.setOrientation(LinearLayout.VERTICAL);
@@ -80,7 +103,7 @@ final class HomeUi {
                     cell.setOrientation(LinearLayout.VERTICAL);
                     cell.setGravity(Gravity.CENTER_HORIZONTAL);
                     TextView l = new TextView(c);
-                    AppIcon ic = new AppIcon(c, it, l);
+                    AppIcon ic = new AppIcon(c, it, l, showInfo);
                     cell.addView(ic, new LinearLayout.LayoutParams(dp(c, 100), dp(c, 100)));
                     l.setText(it.name);
                     l.setTextColor(Color.WHITE);
@@ -111,6 +134,7 @@ final class HomeUi {
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(pageW, -1, Gravity.CENTER);
         glp.leftMargin = dp(c, 60);
         root.addView(col, glp);
+        root.addView(info, ilp);
         return root;
     }
 
@@ -179,7 +203,7 @@ final class HomeUi {
         private float tx, ty, tl, x, y, lift;   // hacia dónde apuntás (-1 a 1) y cuánto está «levantado» (0 a 1)
         private int shaderW = -1;
 
-        AppIcon(Context c, Item it, TextView label) {
+        AppIcon(Context c, Item it, TextView label, java.util.function.Consumer<String[]> info) {
             super(c);
             this.it = it; this.label = label;
             glyph = Icons.of(c, it.icon, 40, it.enabled ? Color.WHITE : Color.argb(200, 255, 255, 255));
@@ -194,6 +218,8 @@ final class HomeUi {
             });
             setOnHoverListener((v, e) -> {
                 int a = e.getActionMasked();
+                if (it.info != null && (a == android.view.MotionEvent.ACTION_HOVER_ENTER || a == android.view.MotionEvent.ACTION_HOVER_EXIT))
+                    info.accept(a == android.view.MotionEvent.ACTION_HOVER_EXIT ? null : it.info);
                 if (a == android.view.MotionEvent.ACTION_HOVER_EXIT) { tx = 0; ty = 0; tl = 0; }
                 else {
                     tx = Math.max(-1f, Math.min(1f, (e.getX() - getWidth() / 2f) / (getWidth() / 2f)));

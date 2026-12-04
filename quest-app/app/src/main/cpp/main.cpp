@@ -1457,6 +1457,10 @@ Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfl
 static std::atomic<float> g_envDim{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvDim(JNIEnv *, jclass, jfloat b) { g_envDim = std::min(1.f, std::max(0.05f, (float)b)); }
+// VRmin OS: la ventanita de aviso va debajo de esta pantalla (0: delante tuyo), así se toca con el mouse
+static std::atomic<int> g_dialogUnder{0};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetDialogUnder(JNIEnv *, jclass, jint id) { g_dialogUnder = id; }
 // Quest Pro: permiso para seguir los ojos (foveated rendering que sigue tu mirada)
 static std::atomic<bool> g_eyeAllowed{false};
 extern "C" JNIEXPORT void JNICALL
@@ -2331,7 +2335,7 @@ struct App {
     std::deque<Held> monHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
     GLint uVP = -1, uCol = -1, uRound = -1, uAspect = -1, uSoft = -1;
-    GLint uSx = -1, uSy = -1, uKeepA = -1, uCorner = -1, uCRect = -1;
+    GLint uSx = -1, uSy = -1, uKeepA = -1, uCorner = -1, uCRect = -1, uHole = -1;
     GLint uFilt = -1, uRect = -1, uAdj = -1, uWarm = -1, uTexel = -1, uStereo = -1;
     GLint u3Mode = -1;
     XrSpace viewSpace = XR_NULL_HANDLE;   // pegado a la cabeza (indicador de rendimiento)
@@ -2349,7 +2353,7 @@ struct App {
                      // VRmin OS: ventanas pegadas. grabGroup: se agarró la píldora del grupo (gpv: su punto, que se mueve);
                      // snapTo/snapSide: dónde se está pegando la ventana que movés
                      bool grabGroup = false; int glue = 0; float gpv[3] = {0, 0, 0}; XrQuaternionf gpq{0, 0, 0, 1};
-                     float snapOff[2] = {0, 0};
+                     float snapOff[2] = {0, 0}, gUp = 0;
                      std::vector<std::pair<int, XrPosef>> gRel;
                      int snapTo = -1, snapSide = 0;
                      } hp[2];
@@ -2486,6 +2490,7 @@ uniform float fovOn;
 uniform float fovRow;
 uniform vec2 corner;            // VRmin OS: la pantalla de la Mac, redondeada con su borde de vidrio (radio y borde en píxeles; 0 = no)
 uniform vec4 crect;             // (dónde está la imagen de la Mac)
+uniform vec4 hole;              // VRmin OS: lo que va a tapar la imagen directa del decodificador (acá, transparente; x0 = -1: nada)
 in highp vec2 uv;
 out vec4 color;
 highp float fl(highp float s, int row) {
@@ -2548,10 +2553,15 @@ void main() {
         float inside = clamp(0.5 - d, 0.0, 1.0);
         // (un borde fino siempre blanco: semitransparente dejaba ver los colores del borde de la imagen —con un video a
         //  pantalla completa se veía verde, rojo o azul— en vez de blanco)
-        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * 0.85;
+        // VRmin OS: como el vidrio de las otras ventanas: el borde brilla más arriba y apenas a los costados y abajo
+        highp float ty = clamp((uv.y - crect.y) / max(1e-4, crect.w - crect.y), 0.0, 1.0);
+        float shine = ty < 0.3 ? mix(0.59, 0.18, ty / 0.3) : ty < 0.75 ? mix(0.18, 0.10, (ty - 0.3) / 0.45) : mix(0.10, 0.27, (ty - 0.75) / 0.25);
+        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * shine;
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
+    // (debajo de la imagen directa: transparente; si no, en alguna fila del borde se veía lo de abajo, verde)
+    if (hole.x > -0.5 && uv.x >= hole.x && uv.x <= hole.z && uv.y >= hole.y && uv.y <= hole.w) { c = vec3(0.0); a = 0.0; }
     color = vec4(c, a);
 })";
     app.prog = glCreateProgram();
@@ -2565,7 +2575,7 @@ void main() {
     app.uSx = glGetUniformLocation(app.prog, "sx");
     app.uSy = glGetUniformLocation(app.prog, "sy");
     app.uKeepA = glGetUniformLocation(app.prog, "keepAlpha");
-    app.uCorner = glGetUniformLocation(app.prog, "corner"); app.uCRect = glGetUniformLocation(app.prog, "crect");
+    app.uCorner = glGetUniformLocation(app.prog, "corner"); app.uCRect = glGetUniformLocation(app.prog, "crect"); app.uHole = glGetUniformLocation(app.prog, "hole");
     app.uFilt = glGetUniformLocation(app.prog, "filt");
     app.uRect = glGetUniformLocation(app.prog, "rect");
     app.uAdj = glGetUniformLocation(app.prog, "adj");
@@ -2581,7 +2591,7 @@ void main() {
     glUniform1f(app.uFovOn, 0.f);
     glUseProgram(0);
     // "flow" (sampler2D) siempre en la unidad 1: si quedara en la 0 junto a "tex" (externa), ningún dibujo con este programa funciona
-    glUseProgram(app.prog); glUniform1i(app.uFlow, 1); glUniform2f(app.uFlowK, 0.f, 0.f); glUseProgram(0);
+    glUseProgram(app.prog); glUniform1i(app.uFlow, 1); glUniform2f(app.uFlowK, 0.f, 0.f); glUniform4f(app.uHole, -1.f, 0.f, 0.f, 0.f); glUseProgram(0);
     glGenVertexArrays(1, &app.vao);
     for (GLuint *t : {&app.tex, &app.deskTex, &app.uiTex, &app.monTex}) {
         glGenTextures(1, t);
@@ -8019,6 +8029,20 @@ static void placePanel(App &app, UiPanel *p) {
             p->placed = true;
             return;
         }
+        if (n == 0x85 && g_dialogUnder.load() != 0) {
+            // la ventanita de aviso de una pantalla (por ejemplo, cerrar la de la Mac): justo debajo de ella, un poco más
+            // cerca tuyo, así se toca también con el mouse
+            for (UiPanel *q : g_ui) if (q->id == g_dialogUnder.load() && q->placed && !q->dead && q != p) {
+                float ax[3], ay[3], nn[3]; axesOf(q, ax, ay, nn);
+                const float down = q->hm / 2 + 0.06f * chromeK(q) + p->hm / 2;
+                float pos[3];
+                for (int k = 0; k < 3; k++) pos[k] = (&q->pose.position.x)[k] - ay[k] * down + nn[k] * 0.05f;
+                p->pose.position = {pos[0], pos[1], pos[2]};
+                p->pose.orientation = facingTilt(pos, app.headPos);
+                p->placed = true;
+                return;
+            }
+        }
         if (n >= 0x82 && n <= 0x88) {   // (0x88: los consejos de bienvenida)
             // El inicio (delante tuyo, a la altura de la vista), la flechita y el centro de control (adonde mirás, arriba)
             float f[3] = {app.headFwd[0], n == 0x82 ? 0.f : app.headFwd[1], app.headFwd[2]};
@@ -8387,7 +8411,14 @@ static void updateUiPanels(App &app) {
             } else glUniform2f(app.uCorner, 0, 0);
         }
         glBindVertexArray(app.vao);
+        if (nDesk || nMon) {   // (donde va la imagen directa, la de abajo no se dibuja: ni una fila suelta en el borde)
+            float hr[4]; { std::lock_guard<std::mutex> lk(g_depthLock); for (int k = 0; k < 4; k++) hr[k] = g_deskRect[k]; }
+            if (!nDesk) for (int k = 0; k < 4; k++) hr[k] = p->vrect[k];
+            const float ex = 1.5f / p->w, ey = 1.5f / p->h;
+            glUniform4f(app.uHole, hr[0] - ex, hr[1] - ey, hr[2] + ex, hr[3] + ey);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUniform4f(app.uHole, -1.f, 0.f, 0.f, 0.f);
         if (nDesk) {
             // encima, en su lugar: el escritorio directo del decodificador (con el mismo redondeo y los ajustes de imagen)
             float rect[4];
@@ -8789,7 +8820,7 @@ static const float SNAP_NEAR = 0.12f;   // desde esta distancia (metros, entre l
 static const float SNAP_LOCK = 0.025f;  // desde acá se pega (multiplicado por el tamaño de la barrita)
 struct SnapFx { float c[3] = {0, 0, 0}, along[3] = {1, 0, 0}, across[3] = {0, 1, 0}; float len = 0, gap = 0, a = 0, tgt = 0, pop = 0, K = 1; bool locked = false; };
 static SnapFx g_snapFx;
-struct GroupPill { int glue = 0; UiPanel *lead = nullptr; float c[3], ax[3], ay[3], n[3], hw = 0, hh = 0, K = 1; float dot[3]; XrPosef pose; };
+struct GroupPill { int glue = 0; UiPanel *lead = nullptr; float c[3], ax[3], ay[3], n[3], hw = 0, hh = 0, K = 1, up = 0; float dot[3]; XrPosef pose; };
 static std::vector<GroupPill> g_groupPills;
 static std::map<int, float> g_groupPillK;   // (0 quieta · 0,5 apuntada · 1 agarrada)
 static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
@@ -8860,7 +8891,8 @@ static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternion
         if (dot3(gn, n) < 0.7f) continue;   // (las dos te miran más o menos igual)
         const float d[3] = {gp[0] - q->pose.position.x, gp[1] - q->pose.position.y, gp[2] - q->pose.position.z};
         const float lx = dot3(d, ax), ly = dot3(d, ay), lz = dot3(d, n);
-        if (fabsf(lz) > 0.25f) continue;   // (una mucho más adelante que la otra)
+        // (una mucho más adelante que la otra; con la otra girada —un grupo curvado— el costado queda más adelante)
+        if (fabsf(lz) > 0.25f + 0.6f * std::max(fabsf(lx), fabsf(ly))) continue;
         const float K = chromeK(q);
         const float gapX = 0.02f * K, gapY = 0.05f * K;   // (arriba y abajo, lugar para la barrita de la de arriba)
         for (int s = 0; s < 4; s++) {
@@ -8917,8 +8949,8 @@ static void groupPillsUpdate() {
     for (auto &kv : gs) {
         if (kv.second.size() < 2) continue;
         GroupPill gp; gp.glue = kv.first; gp.lead = kv.second[0];
-        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f;
-        for (UiPanel *m : kv.second) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); y0 = std::min(y0, m->gy - m->hm / 2); }
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (UiPanel *m : kv.second) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2); }
         gp.K = chromeK(gp.lead);
         const XrPosef P = gluePivot(gp.lead);
         gp.pose = poseMul(P, glueLocal((x0 + x1) / 2, y0 - 0.052f * gp.K, g_groupR[gp.glue]));
@@ -8926,6 +8958,7 @@ static void groupPillsUpdate() {
         rotate(gp.pose.orientation, ex, gp.ax); rotate(gp.pose.orientation, ey, gp.ay); rotate(gp.pose.orientation, ez, gp.n);
         gp.c[0] = gp.pose.position.x; gp.c[1] = gp.pose.position.y; gp.c[2] = gp.pose.position.z;
         gp.hw = 0.075f * gp.K; gp.hh = 0.0036f * gp.K;
+        gp.up = (y1 - y0) / 2 + 0.052f * gp.K;   // (de la píldora al medio de las ventanas)
         for (int k = 0; k < 3; k++) gp.dot[k] = gp.c[k] + gp.ax[k] * (gp.hw + 0.024f * gp.K);
         g_groupPills.push_back(gp);
     }
@@ -9228,7 +9261,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     // VRmin OS: la píldora del grupo: el grupo entero sigue al rayo como una sola ventana (y te mira)
                     for (int a = 0; a < 3; a++) hp.gpv[a] += (tgt[a] - hp.gpv[a]) * k;
                     // (el grupo te mira desde el medio —su píldora—, girando de a poco)
-                    hp.gpq = qnlerp(hp.gpq, facingTilt(hp.gpv, hpos), k);
+                    // (mirándote desde el medio de las ventanas, no desde la píldora: si no, quedaban inclinadas)
+                    const float mid[3] = {hp.gpv[0], hp.gpv[1] + hp.gUp, hp.gpv[2]};
+                    hp.gpq = qnlerp(hp.gpq, facingTilt(mid, hpos), k);
                     const XrQuaternionf pq = hp.gpq;
                     for (auto &mr : hp.gRel) for (UiPanel *m : g_ui) if (m->id == mr.first && !m->dead) {
                         float o[3]; const float rp[3] = {mr.second.position.x, mr.second.position.y, mr.second.position.z};
@@ -9360,7 +9395,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
             for (int a = 0; a < 3; a++) { hp.gpv[a] = gp.c[a]; hp.off[a] = gp.c[a] - (r.o[a] + r.d[a] * best); }
             // (cada una, respecto de la píldora del grupo tal como está ahora)
-            hp.gpq = gp.pose.orientation;
+            hp.gpq = gp.pose.orientation; hp.gUp = gp.up;
             const XrQuaternionf pqi = qconj(hp.gpq);
             hp.gRel.clear();
             for (UiPanel *m : g_ui) if (m->glue == gp.glue && !m->dead) {
@@ -10401,6 +10436,7 @@ uniform float hasMsk;
 uniform mat4 VPm;        // (para escribir la profundidad: el pasto 3D queda detrás de lo que está más cerca)
 uniform float time;
 uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
+uniform float stars;     // VRmin OS: la Vía Láctea: estrellas que titilan y, de vez en cuando, una estrella fugaz
 uniform float lay;       // VRmin OS: con capas: la textura tiene la foto arriba (2/3) y la capa de atrás abajo
 uniform sampler2D bgd;   // (la distancia de la capa de atrás)
 in vec2 uv;
@@ -10504,6 +10540,31 @@ void main() {
             c = mix(c, c1 * (1.0 - w) + c2 * w, smoothstep(0.0, 0.3, m));
         }
     }
+    if (stars > 0.5) {
+        // las estrellas más brillantes titilan, cada una a su ritmo
+        float l = dot(c, vec3(0.3333));
+        float tw = smoothstep(0.12, 0.45, l);
+        if (tw > 0.0) {
+            vec2 cell = floor(suv * vec2(4096.0, 2048.0));
+            float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+            c *= 1.0 + tw * 0.5 * sin(time * (1.3 + 2.6 * h) + h * 6.2831853);
+        }
+        // una estrella fugaz cada 11 s, en un lugar distinto del cielo (dura menos de un segundo)
+        float k = floor(time / 11.0), tt = time - k * 11.0;
+        if (tt < 0.9) {
+            float h1 = fract(sin(k * 91.7) * 43758.5453), h2 = fract(sin(k * 47.3 + 3.1) * 24634.6345);
+            float a0 = h1 * 6.2831853, e0 = 0.25 + 0.5 * h2;
+            vec3 d0 = vec3(cos(e0) * sin(a0), sin(e0), cos(e0) * cos(a0));
+            vec3 d1 = vec3(cos(e0 - 0.2) * sin(a0 + 0.35), sin(e0 - 0.2), cos(e0 - 0.2) * cos(a0 + 0.35));
+            float pr = tt / 0.9;
+            vec3 hd = normalize(mix(d0, d1, pr)), tl = normalize(mix(d0, d1, max(0.0, pr - 0.3)));
+            vec3 ab = hd - tl;
+            float q = clamp(dot(s - tl, ab) / max(1e-6, dot(ab, ab)), 0.0, 1.0);
+            float dd = length(s - (tl + ab * q));
+            float I = exp(-dd * dd / 2.5e-6) * q * q * sin(pr * 3.1415927);
+            c += vec3(1.0, 0.95, 0.88) * I * 1.5;
+        }
+    }
     if (hasGnd > 0.5) {
         // el piso cerca tuyo con textura de verdad (como visionOS): detalle fino del pasto encima del color de la foto,
         // solo donde lo que ves es el piso (no los postes) y apagándose con la distancia
@@ -10572,6 +10633,7 @@ void main() {
     glUniform1i(glGetUniformLocation(P, "bgd"), 6);
     glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, fx && g_lay ? g_bgTex : 0);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
+    glUniform1f(glGetUniformLocation(P, "stars"), g_env == 17 ? 1.f : 0.f);   // (17: la Vía Láctea, ver Panos.java)
     glUniform1i(glGetUniformLocation(P, "fxm"), 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, fx ? g_fxTex : 0);

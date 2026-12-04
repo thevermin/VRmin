@@ -126,6 +126,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEyeAllowed(boolean on);   // Quest Pro: permiso para seguir los ojos
+    static native void nativeSetDialogUnder(int id);      // la ventanita de aviso va debajo de esa pantalla (0: delante tuyo)
     static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der, si el Quest la cuenta
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetEnvDim(float b);
@@ -1101,7 +1102,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             for (int k = 0; k < all.length; k++) {
                 final int e = all[k];
                 items[k] = new HomeUi.Item(e == Panos.ROOM ? "eye" : "mountain", Panos.name(e), e == env, () -> { pickEnvironment(e); showHome(p); })
-                        .image(Panos.thumb(this, e));
+                        .image(Panos.thumb(this, e)).info(Panos.info(e));
             }
         } else {
             // Las apps, como en visionOS (las que todavía no andan, apagadas)
@@ -1157,6 +1158,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (id == fxOwner) closeFxMenu();
             // (la pantalla de la Mac con el monitor virtual abierto: primero se avisa que se cierran las dos)
             if (id == TV_ID && panels.containsKey(WindowUi.MONITOR_ID)) {
+                alertUnder = TV_ID;   // (debajo de la pantalla: se toca también con el mouse)
                 showAlert(3, I18n.t("¿Cerrar la pantalla de la Mac?"), I18n.t("El monitor virtual también se va a cerrar."),
                         I18n.t("Cancelar"), I18n.t("Cerrar las dos"), () -> {
                             rememberWin(TV_ID, false);
@@ -1402,10 +1404,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(DIALOG_ID) && dialogKind >= 2 && dialogCancel != null) { OsLog.i("Toque afuera: Cancelar"); dialogCancel.run(); }
     }   // 0 ninguna · 1 el código de la Mac · 2 «la Mac no responde» · 3 otra pregunta
 
+    private int alertUnder = 0;   // (la próxima ventanita va debajo de esta pantalla)
     private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onOk) { showAlert(kind, title, msg, cancel, ok, null, onOk); }
     private void showAlert(int kind, String title, String msg, String cancel, String ok, Runnable onCancel, Runnable onOk) {
         closePanel(DIALOG_ID);
         pairMac = null;
+        nativeSetDialogUnder(alertUnder); alertUnder = 0;
         Panel p = createPanel(DIALOG_ID, OsDialogs.W, OsDialogs.alertH(), meters(OsDialogs.W, 1.0f), false);
         if (p == null) return;
         dialogKind = kind;

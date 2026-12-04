@@ -217,6 +217,10 @@ final class MouseBridge {
     private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
+    /// VRmin OS: el monitor virtual (0 = no hay). La Mac lo acomoda pegado a su pantalla como en el visor: entre esas
+    /// dos el mouse pasa directo, como en una Mac con dos pantallas (pasando por el visor, el espacio entre las dos es
+    /// muy chico y con un temblor de la mano volvía a la de origen)
+    var virtualDisplay: () -> CGDirectDisplayID = { 0 }
 
     func setActive(_ on: Bool, display: CGDirectDisplayID) {
         DispatchQueue.main.async { [self] in
@@ -266,8 +270,18 @@ final class MouseBridge {
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
             var p = ev.location
-            // (como en visionOS, da igual cómo estén acomodadas las pantallas en la Mac: el mouse no se va solo a otra
-            //  pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras. El
+            // (entre la pantalla de la Mac y el monitor virtual, directo: la Mac lo lleva a la otra)
+            let vd = virtualDisplay()
+            if vd != 0 && CGDisplayIsOnline(vd) != 0 && !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
+                let other = mon ? bounds : CGDisplayBounds(vd)
+                if other.contains(p) {
+                    lock.lock(); monID = mon ? 0 : vd; lock.unlock()
+                    push = 0
+                    return pass
+                }
+            }
+            // (como en visionOS, da igual cómo estén acomodadas las otras pantallas en la Mac: el mouse no se va solo a
+            //  otra pantalla de la Mac; contra el borde sigue de largo al visor, y ahí vas a la ventana que quieras. El
             //  movimiento que lo sacaba no le llega a la Mac: si no, igual lo llevaba a la otra pantalla)
             let outside = !b.insetBy(dx: -0.5, dy: -0.5).contains(p)
             if outside {
@@ -637,6 +651,72 @@ final class NotifWatch {
 }
 
 /// VRmin OS: como el portapapeles universal: lo que copiás en la Mac se pega en el visor, y al revés (solo texto)
+/// VRmin OS: las notas de la app Notas de la Mac, en la app Notas del visor (para los dos lados). Se leen y se escriben
+/// con JavaScript para automatización (la primera vez, macOS pregunta si VRmin Host puede usar Notas). Las notas con
+/// candado no se tocan.
+final class MacNotes {
+    static let shared = MacNotes()
+    var send: (String) -> Void = { _ in }
+    private let q = DispatchQueue(label: "notas")
+
+    private static let listJS = """
+    function run(argv) {
+      const N = Application('Notes');
+      const ids = N.notes.id(), txt = N.notes.plaintext(), mod = N.notes.modificationDate(), lock = N.notes.passwordProtected();
+      const out = [];
+      for (let i = 0; i < ids.length; i++) if (!lock[i]) out.push({id: ids[i], text: txt[i], at: mod[i].getTime()});
+      out.sort((a, b) => b.at - a.at);
+      return JSON.stringify(out.slice(0, 300));
+    }
+    """
+    private static let saveJS = """
+    function run(argv) {
+      const N = Application('Notes');
+      const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const html = argv[1].split('\\n').map(l => '<div>' + (l.length ? esc(l) : '<br>') + '</div>').join('');
+      if (argv[0]) { const n = N.notes.byId(argv[0]); n.body = html; return n.id(); }
+      const n = N.make({new: 'note', withProperties: {body: html}});
+      return n.id();
+    }
+    """
+
+    private func osa(_ js: String, _ args: [String]) -> (String?, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", "JavaScript", "-e", js] + args
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out; p.standardError = err
+        do { try p.run() } catch { return (nil, "\(error)") }
+        let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let es = String(data: e, encoding: .utf8) ?? ""
+        return (p.terminationStatus == 0 ? String(data: o, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil, es)
+    }
+
+    private func reply(_ o: [String: Any]) {
+        if let d = try? JSONSerialization.data(withJSONObject: o), let js = String(data: d, encoding: .utf8) { send(js) }
+    }
+
+    func handle(_ m: InMsg) {
+        q.async { [self] in
+            if m.msg == "list" {
+                let (r, e) = osa(Self.listJS, [])
+                guard let r, let d = r.data(using: .utf8), let arr = try? JSONSerialization.jsonObject(with: d) else {
+                    print("[notas] No se pudieron leer: \(e.prefix(200))")
+                    reply(["type": "notes", "err": e.contains("-1743") ? "permiso" : "leer"])
+                    return
+                }
+                print("[notas] Mac → visor: \((arr as? [Any])?.count ?? 0) notas")
+                reply(["type": "notes", "list": arr])
+            } else if m.msg == "save", let t = m.text {
+                let (r, e) = osa(Self.saveJS, [m.nid ?? "", t])
+                guard let r, !r.isEmpty else { print("[notas] No se pudo guardar: \(e.prefix(200))"); return }
+                reply(["type": "notes", "saved": ["lid": m.lid ?? "", "id": r, "at": Date().timeIntervalSince1970 * 1000]])
+            }
+        }
+    }
+}
+
 final class ClipSync {
     static let shared = ClipSync()
     var send: (String) -> Void = { _ in }
@@ -4236,6 +4316,7 @@ final class Lobby {
         depth3D = Depth3D(dataDir: dataDir, send: { [weak self] d in self?.sendNative(d) })
         DeskEncoder.depthHook = { [weak self] pb, sid in self?.depth3D.submit(pb, sid: sid) }
         ClipSync.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
@@ -4411,6 +4492,7 @@ final class Lobby {
         BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
         // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
         MouseBridge.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MouseBridge.shared.virtualDisplay = { [weak self] in self?.monitor.displayID ?? 0 }
         MouseBridge.shared.setActive(desktopOn, display: deskDisplay)
     }
 
@@ -5282,6 +5364,8 @@ struct InMsg: Decodable {
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
     let back: Bool?; let mon: Bool?
+    /// VRmin OS: las notas (una nota de la Mac y la del visor)
+    let nid: String?; let lid: String?
     /// VRmin OS: dónde está el monitor virtual en el visor, al lado de la principal («l», «r», «u», «d»; y corrido)
     let side: String?; let off: Double?
     /// VRmin OS: las pantallas que no estás mirando (0: la principal)
@@ -5368,6 +5452,8 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         print("[grabar] \(m.on == true ? "empezar" : "parar")")
     } else if m.type == "photos" {   // VRmin OS: la app Fotos del visor
         MacPhotos.shared.handle(m)
+    } else if m.type == "notes" {   // VRmin OS: las notas de la Mac en el visor
+        MacNotes.shared.handle(m)
     } else if m.type == "clip", let t = m.text {   // VRmin OS: lo que copiaste en el visor
         ClipSync.shared.fromQuest(t)
     } else if m.type == "kb" {

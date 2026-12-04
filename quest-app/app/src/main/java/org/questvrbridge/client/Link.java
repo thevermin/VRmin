@@ -46,6 +46,8 @@ final class Link {
     static volatile java.util.function.Consumer<JSONObject> notif;
     /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
     static volatile java.util.function.Consumer<JSONObject> clip;
+    /** VRmin OS: las notas de la Mac (la lista, o una nota que se guardó) */
+    static volatile java.util.function.Consumer<JSONObject> notes;
     private static final String TAG = "QVB2D";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -477,6 +479,7 @@ final class Link {
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
             if ("photos".equals(o.optString("type"))) { PhotoSink ps = photos; if (ps != null) ui.post(() -> ps.text(o)); return; }
             if ("notif".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notif; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("notes".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notes; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;

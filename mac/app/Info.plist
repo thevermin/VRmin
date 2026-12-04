@@ -10,7 +10,7 @@
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>0.62</string>
-	<key>CFBundleVersion</key><string>60</string>
+	<key>CFBundleVersion</key><string>61</string>
 	<key>LSMinimumSystemVersion</key><string>14.2</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.games</string>
 	<key>NSHighResolutionCapable</key><true/>
@@ -19,6 +19,7 @@
 	<key>NSMicrophoneUsageDescription</key><string>Los juegos que usan micrófono (chat de voz, comandos de voz) escuchan el micrófono de la Mac.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>VRmin Host envía el sonido de la Mac y de los juegos al Quest.</string>
 	<key>NSPhotoLibraryUsageDescription</key><string>La app Fotos de VRmin OS muestra tus fotos de la Mac en el visor.</string>
+	<key>NSAppleEventsUsageDescription</key><string>La app Notas de VRmin OS muestra y edita tus notas de la Mac en el visor.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>VRmin Host se comunica con tu Quest por la red local.</string>
 </dict>
 </plist>

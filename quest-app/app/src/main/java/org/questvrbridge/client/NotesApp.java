@@ -20,7 +20,10 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
-/** Notas de VRmin OS: la lista a la izquierda y la nota a la derecha (como en visionOS). Se guardan en el Quest. */
+/**
+ * Notas de VRmin OS: la lista a la izquierda y la nota a la derecha (como en visionOS). Se guardan en el Quest y, con la
+ * Mac conectada, se sincronizan con la app Notas de la Mac (para los dos lados): cada nota recuerda cuál es en la Mac.
+ */
 final class NotesApp {
     interface Host { void keyboard(KeyboardUi.Target target); }
 
@@ -33,6 +36,9 @@ final class NotesApp {
     private final LinearLayout list;
     private final EditText editor;
     private final View root;
+    private final TextView status;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable push = this::pushCurrent;
 
     NotesApp(Context c, Host host) {
         this.c = c;
@@ -58,6 +64,7 @@ final class NotesApp {
             @Override public void afterTextChanged(Editable s) {
                 if (opening) return;
                 try { notes.getJSONObject(current).put("text", s.toString()).put("at", System.currentTimeMillis()); save(); renderList(); } catch (Exception ignored) { }
+                ui.removeCallbacks(push); ui.postDelayed(push, 1500);   // (a la Mac, cuando dejás de escribir un momento)
             }
         });
 
@@ -81,6 +88,11 @@ final class NotesApp {
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(list);
         side.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        status = new TextView(c);   // (la sincronización con la Mac, abajo y chiquito)
+        status.setTextColor(WidgetKit.sub());
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        status.setPadding(WidgetKit.dp(c, 8), WidgetKit.dp(c, 6), WidgetKit.dp(c, 8), 0);
+        side.addView(status);
 
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -90,6 +102,76 @@ final class NotesApp {
         row.addView(editor, el);
         root = OsScreens.window(c, I18n.t("Notas"), row, false);
         open(newestIndex());
+        // las notas de la Mac
+        Link.notes = this::fromMac;
+        if (Link.I.isConnected()) { status.setText(I18n.t("Buscando las notas de la Mac…")); Link.I.send("{\"type\":\"notes\",\"msg\":\"list\"}"); }
+        else status.setText(I18n.t("Conectá la Mac para ver sus notas."));
+    }
+
+    /** Lo que contesta la Mac: sus notas (se suman o se actualizan), o que guardó una */
+    private void fromMac(JSONObject o) {
+        try {
+            if (o.has("err")) {
+                status.setText(I18n.t(o.optString("err").equals("permiso") ? "Permití que VRmin Host use Notas (Ajustes del Sistema › Privacidad › Automatización)."
+                        : "No se pudieron leer las notas de la Mac."));
+                return;
+            }
+            if (o.has("saved")) {
+                JSONObject sv = o.getJSONObject("saved");
+                for (int i = 0; i < notes.length(); i++) {
+                    JSONObject n = notes.getJSONObject(i);
+                    if (!n.optString("lid").equals(sv.optString("lid"))) continue;
+                    boolean wasNew = n.optString("mac").isEmpty();
+                    n.put("mac", sv.optString("id")); n.remove("pending");
+                    if (wasNew) send(n);   // (lo que escribiste mientras se creaba allá)
+                }
+                save();
+                return;
+            }
+            JSONArray list = o.optJSONArray("list");
+            if (list == null) return;
+            String cur = notes.optJSONObject(current) == null ? "" : notes.optJSONObject(current).optString("lid");
+            for (int k = 0; k < list.length(); k++) {
+                JSONObject m = list.getJSONObject(k);
+                JSONObject mine = null;
+                for (int i = 0; i < notes.length() && mine == null; i++) if (notes.getJSONObject(i).optString("mac").equals(m.optString("id"))) mine = notes.getJSONObject(i);
+                if (mine == null) notes.put(new JSONObject().put("text", m.optString("text")).put("at", m.optLong("at")).put("mac", m.optString("id")).put("lid", java.util.UUID.randomUUID().toString()));
+                else if (m.optLong("at") > mine.optLong("at") + 2000) mine.put("text", m.optString("text")).put("at", m.optLong("at"));
+            }
+            // las del visor que todavía no están en la Mac (con algo escrito): se crean allá
+            for (int i = 0; i < notes.length(); i++) {
+                JSONObject n = notes.getJSONObject(i);
+                if (n.optString("mac").isEmpty() && !n.optString("text").trim().isEmpty()) send(n);
+            }
+            // (de la más vieja a la más nueva: la lista muestra arriba la última)
+            java.util.List<JSONObject> l = new java.util.ArrayList<>();
+            for (int i = 0; i < notes.length(); i++) l.add(notes.getJSONObject(i));
+            l.sort((a, b) -> Long.compare(a.optLong("at"), b.optLong("at")));
+            notes = new JSONArray(l);
+            save();
+            int at = 0;
+            for (int i = 0; i < notes.length(); i++) if (notes.getJSONObject(i).optString("lid").equals(cur)) at = i;
+            open(cur.isEmpty() ? newestIndex() : at);
+            status.setText(I18n.t("Sincronizadas con la Mac"));
+        } catch (Exception e) { status.setText(I18n.t("No se pudieron leer las notas de la Mac.")); }
+    }
+
+    private void pushCurrent() {
+        JSONObject n = notes.optJSONObject(current);
+        if (n != null && !n.optString("text").trim().isEmpty()) send(n);
+    }
+
+    /** Una nota a la Mac (nueva allá, o la misma de siempre) */
+    private void send(JSONObject n) {
+        if (!Link.I.isConnected()) return;
+        try {
+            if (n.optString("mac").isEmpty()) {   // (una nueva: se crea una sola vez; lo demás va cuando la Mac conteste)
+                if (n.optBoolean("pending")) return;
+                n.put("pending", true);
+            }
+            Link.I.send(new JSONObject().put("type", "notes").put("msg", "save").put("nid", n.optString("mac")).put("lid", n.optString("lid"))
+                    .put("text", n.optString("text")).toString());
+        } catch (Exception ignored) { }
     }
 
     View view() { return root; }
@@ -137,12 +219,19 @@ final class NotesApp {
     }
 
     private static JSONObject newNote() {
-        try { return new JSONObject().put("text", "").put("at", System.currentTimeMillis()); } catch (Exception e) { return new JSONObject(); }
+        try { return new JSONObject().put("text", "").put("at", System.currentTimeMillis()).put("lid", java.util.UUID.randomUUID().toString()); }
+        catch (Exception e) { return new JSONObject(); }
     }
 
     private JSONArray load() {
-        try { return file.exists() ? new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)) : new JSONArray(); }
-        catch (Exception e) { return new JSONArray(); }
+        try {
+            JSONArray a = file.exists() ? new JSONArray(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)) : new JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                if (!a.getJSONObject(i).has("lid")) a.getJSONObject(i).put("lid", java.util.UUID.randomUUID().toString());   // (las de antes)
+                a.getJSONObject(i).remove("pending");
+            }
+            return a;
+        } catch (Exception e) { return new JSONArray(); }
     }
 
     private void save() {
