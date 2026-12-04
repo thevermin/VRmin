@@ -3887,15 +3887,17 @@ final class Lobby {
 
     private var monStoppedAt: UInt64 = 0
     /// VRmin OS: la resolución del monitor virtual, la misma que la de la pantalla principal en esa forma: ancha y ultra
-    /// ancha como la principal ultrawide (1440 de alto), normal con la forma de la pantalla de la Mac (1600 de alto)
+    /// ancha como la principal ultrawide (1440 de alto), normal la que macOS usa para la pantalla de la Mac (sus puntos:
+    /// en una MacBook Air, 1470 × 956). Así todo se ve del mismo tamaño que en la principal (con 2460 × 1600, el texto y
+    /// las ventanas quedaban mucho más chicos)
     static func monitorSize(shape: Int) -> (UInt32, UInt32) {
         switch shape {
         case 2: return (5120, 1440)
         case 1: return (3360, 1440)
         default:
             let b = CGDisplayBounds(CGMainDisplayID())
-            let a = b.height > 0 ? min(max(Double(b.width / b.height), 1.2), 2.0) : 1.6
-            return (UInt32((1600 * a).rounded()) & ~1, 1600)
+            guard b.width >= 640, b.height >= 400 else { return (1728, 1080) }
+            return (UInt32(b.width) & ~1, UInt32(b.height) & ~1)
         }
     }
 

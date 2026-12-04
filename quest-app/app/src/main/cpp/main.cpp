@@ -1448,8 +1448,8 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat
 static std::atomic<float> g_envBlend{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
-// VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Las ventanas no cambian; tus
-// manos y tu teclado bajan con el resto pero no de 20 %
+// VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Las ventanas, tus manos y tu
+// teclado no cambian
 static std::atomic<float> g_envDim{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvDim(JNIEnv *, jclass, jfloat b) { g_envDim = std::min(1.f, std::max(0.05f, (float)b)); }
@@ -2341,8 +2341,6 @@ struct App {
     XrPassthroughLayerFB ptLayer = XR_NULL_HANDLE;
     PFN_xrPassthroughStartFB ptStart = nullptr;
     PFN_xrPassthroughPauseFB ptPause = nullptr;
-    PFN_xrPassthroughLayerSetStyleFB ptStyle = nullptr;   // (el brillo de tus manos: Centro de control)
-    float ptDimApplied = 1.f;
     bool ptRunning = false;
     double revealStart = 0, exitStart = 0;
     double envSwitchStart = 0;   // cambio de sala: la nueva aparece sobre la vieja con el borde de la transición
@@ -2768,7 +2766,6 @@ static bool initXR(App &app) {
         xrGetInstanceProcAddr(app.instance, "xrCreatePassthroughLayerFB", (PFN_xrVoidFunction *)&cpl);
         xrGetInstanceProcAddr(app.instance, "xrPassthroughStartFB", (PFN_xrVoidFunction *)&app.ptStart);
         xrGetInstanceProcAddr(app.instance, "xrPassthroughPauseFB", (PFN_xrVoidFunction *)&app.ptPause);
-        xrGetInstanceProcAddr(app.instance, "xrPassthroughLayerSetStyleFB", (PFN_xrVoidFunction *)&app.ptStyle);
         XrPassthroughCreateInfoFB pci{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
         pci.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
         if (!cpt || XR_FAILED(cpt(app.session, &pci, &app.pt))) app.hasPassthrough = false;
@@ -3922,9 +3919,9 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (al esconderse, el lugar se recuerda: la próxima vez aparece ahí al toque)
         // (aparece y se va despacio, sin saltos: 0,7 s para aparecer y 1,2 s para irse)
         const bool was = g_rh.kbShown;
-        // (con la cámara de VRmin dando imágenes, el teclado se dibuja con ella: el passthrough de Meta gasta mucha batería)
-        // (en un juego no: como antes, el juego ocupa toda la vista)
-        const bool want = g_kbWant && g_rh.kbInit && (app.ptRunning || (g_camMode && !g_inGameNow));
+        // (VRmin OS: el teclado, siempre con el passthrough de Meta —se ve entero, sin el límite de las cámaras de VRmin—;
+        //  las manos siguen con las cámaras de VRmin)
+        const bool want = g_kbWant && g_rh.kbInit && app.ptRunning;
         const double tn = nowMs();
         const float dt = g_rh.kbFadeAt > 0 ? (float)std::min(0.1, (tn - g_rh.kbFadeAt) / 1000.0) : 0.f;
         g_rh.kbFadeAt = tn;
@@ -4115,7 +4112,7 @@ static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
 static bool fixedScreenEnv();
-static GLint cVP = -1, cMdl = -1, cCam = -1, cEye = -1, cSrgb = -1, cDepthOnly = -1, cLim = -1, cTex = -1, cFadeP = -1, cFadeD = -1, cSat = -1, cSoft = -1, cFlat = -1, cBright = -1;
+static GLint cVP = -1, cMdl = -1, cCam = -1, cEye = -1, cSrgb = -1, cDepthOnly = -1, cLim = -1, cTex = -1, cFadeP = -1, cFadeD = -1, cSat = -1, cSoft = -1, cFlat = -1;
 static std::atomic<float> g_handSat{0.8f};    // saturación de las manos (ajuste del usuario)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetHandSat(JNIEnv *, jclass, jfloat s) { g_handSat = std::max(0.f, std::min(2.f, (float)s)); }
@@ -4158,7 +4155,6 @@ uniform vec2 lim;
 uniform vec4 fadeP;        // antebrazo: desde dónde (xyz) y hasta qué largo (w) se ve
 uniform vec3 fadeD;
 uniform float sat;         // saturación (el usuario la ajusta)
-uniform float bright;      // VRmin OS: el brillo del Centro de control (tus manos no bajan de 20 %)
 uniform float soft;        // suavidad del borde (0 a 1)
 uniform float flatSurf;    // 1: superficie plana (portal): sin borde por ángulo, solo el difuminado propio
 uniform float onlyOver;    // 1: sala passthrough: solo se dibuja delante de una pantalla (afuera ya se ve tu mano real)
@@ -4240,7 +4236,7 @@ void main() {
     float l = dot(c, vec3(0.299, 0.587, 0.114));
     c = clamp(mix(vec3(l), c, sat), 0.0, 1.0);
     if (srgb > 0.5) c = pow(c, vec3(2.2));
-    color = vec4(c * bright, 1.0);
+    color = vec4(c, 1.0);
 })";
     g_camProg = glCreateProgram();
     glAttachShader(g_camProg, compileShader(GL_VERTEX_SHADER, vs));
@@ -4252,7 +4248,6 @@ void main() {
     cEye = glGetUniformLocation(g_camProg, "eye"); cSrgb = glGetUniformLocation(g_camProg, "srgb"); cDepthOnly = glGetUniformLocation(g_camProg, "depthOnly");
     cLim = glGetUniformLocation(g_camProg, "lim"); cTex = glGetUniformLocation(g_camProg, "cam");
     cSat = glGetUniformLocation(g_camProg, "sat");
-    cBright = glGetUniformLocation(g_camProg, "bright");
     cOnlyOver = glGetUniformLocation(g_camProg, "onlyOver"); cNRect = glGetUniformLocation(g_camProg, "nRect");
     cRc = glGetUniformLocation(g_camProg, "rc"); cRa = glGetUniformLocation(g_camProg, "ra"); cRb = glGetUniformLocation(g_camProg, "rb");
     cSoft = glGetUniformLocation(g_camProg, "soft");
@@ -4408,7 +4403,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     bool any = false;
     for (int s = 0; s < 2; s++) any |= g_rh.h[s].camDraw || g_rh.h[s].ctlCamDraw || g_rh.h[s].armDraw;
     any |= g_portal.vbo && g_portal.n > 0;
-    const bool kbCam = g_rh.kbShown && g_rh.kbInit;
+    const bool kbCam = g_rh.kbShown && g_rh.kbInit && !app.ptRunning;   // (el teclado va con el passthrough de Meta)
     any |= kbCam;
     if (!any) return;
     if (kbCam) kbCamMesh();
@@ -4421,7 +4416,6 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cSrgb, app.srgb ? 1.f : 0.f);
     glUniform2f(cLim, F.sx, F.sy);
     glUniform1f(cSat, g_handSat.load());
-    glUniform1f(cBright, g_inGameNow ? 1.f : std::max(0.2f, g_envDim.load()));
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
     {   // tu teclado real (si se ve): ahí la mano dibujada se aparta
@@ -10408,8 +10402,7 @@ static void applyDial(App &app, const XrView &view, float r) {
 /// VRmin OS, como visionOS: la sala se abre alrededor de tu teclado real con un borde muy difuminado (se ve el
 /// passthrough que está debajo). Rectángulo redondeado sobre el plano del teclado.
 static GLuint g_kbProg = 0;
-/// dim ≥ 0: en vez de abrir la sala, oscurece todo (el lugar y tu cuarto) al brillo dim, menos tu teclado: ahí no baja
-/// de 20 %, así se sigue viendo
+/// dim ≥ 0: en vez de abrir la sala, oscurece el lugar y tu cuarto al brillo dim, menos tu teclado: ese se ve al 100 %
 static void applyKeyboard(App &app, const XrView &view, float dim = -1.f) {
     if (!g_kbProg) {
         const char *vs = R"(#version 300 es
@@ -10463,7 +10456,7 @@ void main() {
     glUniform1f(glGetUniformLocation(g_kbProg, "fade"), dimPass && !g_rh.kbShown ? 0.f : g_rh.kbFade);
     glUniform1f(glGetUniformLocation(g_kbProg, "dimOn"), dimPass ? 1.f : 0.f);
     glUniform1f(glGetUniformLocation(g_kbProg, "aOut"), 1.f - dim);
-    glUniform1f(glGetUniformLocation(g_kbProg, "aKb"), 1.f - std::max(dim, 0.2f));
+    glUniform1f(glGetUniformLocation(g_kbProg, "aKb"), 0.f);   // (sobre tu teclado no oscurece: se ve al 100 %)
     glEnable(GL_BLEND);
     if (dimPass) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // (negro encima, con su transparencia: también oscurece tu cuarto)
     else glBlendFunc(GL_ZERO, GL_SRC_COLOR);
@@ -11245,16 +11238,7 @@ static void renderFrame(App &app) {
         const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
-                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant && !g_camMode);
-        // el brillo de tus manos (su propia capa): baja con el del lugar, pero no de 20 %. (Tu cuarto se oscurece en la
-        // imagen de la sala, con tu teclado también en 20 % como mínimo)
-        const float handsDim = showVideo ? 1.f : std::max(0.2f, g_envDim.load());
-        if (app.ptStyle && g_rh.layer && fabsf(handsDim - app.ptDimApplied) > 0.004f) {
-            XrPassthroughStyleFB st{XR_TYPE_PASSTHROUGH_STYLE_FB};
-            st.textureOpacityFactor = handsDim;
-            st.edgeColor = {0, 0, 0, 0};
-            if (XR_SUCCEEDED(app.ptStyle(g_rh.layer, &st))) app.ptDimApplied = handsDim;
-        }
+                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant);
         if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
         if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
@@ -11363,7 +11347,7 @@ static void renderFrame(App &app) {
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
-            if (g_rh.kbShown && app.hasPassthrough && !g_camMode && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
+            if (g_rh.kbShown && app.hasPassthrough && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
             if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo del Centro de control
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto

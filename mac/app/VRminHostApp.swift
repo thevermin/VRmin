@@ -2463,16 +2463,31 @@ struct SettingsView: View {
                 .buttonStyle(.plain).keyboardShortcut(.cancelAction)
                 .padding(.top, 34)
                 Text(L("Ajustes")).font(.system(size: 22, weight: .bold)).padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
-                ForEach(Array(cats.enumerated()), id: \.element.id) { i, c in
-                    if i == 0 || cats[i - 1].group != c.group {
-                        Text(L(c.group)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text2)
-                            .padding(.horizontal, 12).padding(.top, i == 0 ? 0 : 14).padding(.bottom, 2)
+                // (cada grupo en su propia caja, con su título: lo de los juegos y lo de esta Mac, bien separados)
+                ForEach(["Juegos", "Esta Mac"], id: \.self) { group in
+                    Text(L(group == "Juegos" ? "Juegos VR" : group)).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 14).padding(.top, group == "Juegos" ? 0 : 18).padding(.bottom, 4)
+                    VStack(spacing: 2) {
+                        ForEach(cats.filter { $0.group == group }, id: \.id) { c in
+                            Button { cat = c.id } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: c.icon).frame(width: 20)
+                                    Text(L(c.name)).font(.system(size: 14, weight: cat == c.id ? .semibold : .regular)).lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .foregroundStyle(cat == c.id ? Theme.text : Theme.text2)
+                                .background(Capsule(style: .continuous).fill(cat == c.id ? Color.white.opacity(0.12) : .clear))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    Button { cat = c.id } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: c.icon).frame(width: 20)
-                            Text(L(c.name)).font(.system(size: 14, weight: cat == c.id ? .semibold : .regular)).lineLimit(1)
-                            Spacer()
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.line))
+                }
+                Spacer()
                         }
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .foregroundStyle(cat == c.id ? Theme.text : Theme.text2)
