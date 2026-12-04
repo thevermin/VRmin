@@ -48,7 +48,7 @@ final class SettingsApp {
         void showTips();   // los consejos de bienvenida y de las ventanas, otra vez
     }
 
-    private static final String[] SECTIONS = {"General", "Mac", "Juegos", "Lugares", "Manos y controles", "Movimiento", "Apariencia", "Acerca de"};
+    private static final String[] SECTIONS = {"General", "Mac", "Juegos", "Espacios", "Manos y controles", "Movimiento", "Apariencia", "Acerca de"};
     private static final String[] ICONS = {"sliders", "laptop", "gamepad", "mountain", "hand", "move", "window", "help"};
 
     /** Una opción que se puede buscar: en qué sección está, su nombre, palabras extra y (si tiene) su página completa. */
@@ -67,7 +67,7 @@ final class SettingsApp {
             new Entry(1, "Imagen y filtros", "brillo contraste saturacion calidez filtro noche cine vivido", "image"),
             new Entry(1, "Pantalla en 3D", "3d profundidad sbs lado a lado arriba abajo", "3d"),
             new Entry(2, "Calidad de los juegos", "juegos calidad hz fps mbps foveated sgsr escala campo de vision index vive", "games"),
-            new Entry(3, "Lugar", "sala fondo ambiente paisaje entorno playa prado montañas mar", null),
+            new Entry(3, "Espacio", "lugar sala fondo ambiente paisaje entorno playa prado montañas mar", null),
             new Entry(3, "Portal al cuarto real", "portal cuarto real ver afuera passthrough mundo", null),
             new Entry(4, "Ver tus manos reales", "manos reales seguimiento tracking camara", null),
             new Entry(4, "Manos: color y borde", "manos color borde suavidad seguimiento", "hands"),
@@ -308,22 +308,22 @@ final class SettingsApp {
     }
 
     private void places(LinearLayout b) {
-        b.addView(OsScreens.section(c, I18n.t("Lugar")));
+        b.addView(OsScreens.section(c, I18n.t("Espacio")));
         int env = h.prefs().getInt("env", 3);
         int[] envs = Panos.all();
         String[] names = new String[envs.length];
         int at = 0;
         for (int i = 0; i < envs.length; i++) { names[i] = Panos.name(envs[i]); if (envs[i] == env) at = i; }
         b.addView(OsScreens.chips(c, names, at, k -> { h.setEnvironment(envs[k]); drawRight(); }), OsScreens.wrap(c, 0));
-        b.addView(OsScreens.note(c, I18n.t("Grip izquierdo + joystick: cuánto del lugar se ve sobre tu cuarto.")));
+        b.addView(OsScreens.note(c, I18n.t("Grip izquierdo + joystick: cuánto del espacio se ve sobre tu cuarto.")));
         toggle(b, I18n.t("Portal al cuarto real"), I18n.t("Dibujá un círculo alrededor de algo (por ejemplo, tu taza) y esa zona se ve hasta que lo apagues."),
                 h.portalOn(), on -> h.setPortal(on));
     }
 
     private void hands(LinearLayout b) {
-        toggle(b, I18n.t("Ver tus manos reales"), I18n.t("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas."), h.prefs().getBoolean("realHands", true),
+        toggle(b, I18n.t("Ver tus manos reales"), I18n.t("Sobre las ventanas y en los espacios. En tu cuarto ya se ven solas."), h.prefs().getBoolean("realHands", true),
                 on -> h.setRealHands(on));
-        toggle(b, I18n.t("Mirar y pellizcar"), I18n.t("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). El Quest 3 no sigue los ojos: va un punto al centro de lo que mirás."),
+        toggle(b, I18n.t("Mirar y pellizcar"), I18n.t("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). En el Quest Pro sigue tus ojos; en el Quest 3, un punto al centro de lo que mirás."),
                 h.prefs().getBoolean("gazePinch", false), on -> { h.prefs().edit().putBoolean("gazePinch", on).apply(); VrActivity.nativeSetGaze(on); });
         advanced(b, new String[]{"Manos: color y borde", "Gestos"}, new String[]{"hands", "gestures"});
     }

@@ -26,9 +26,9 @@ final class Tips {
     static final int A_HOME = 0, A_CONTROL = 1, A_MOVE_ALL = 2, A_DIAL = 3;
     static final String[][] INTRO = {
             {"Abrí el Inicio", "Juntá el pulgar con el meñique de la mano izquierda. Con los controles: tocá el botón de menú izquierdo."},
-            {"El centro de control", "Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más."},
+            {"El centro de control", "Mirá hacia arriba: aparece una flechita. Tocala para la batería, el espacio, la perilla y más."},
             {"Todo delante tuyo", "Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú."},
-            {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar."},
+            {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al espacio."},
     };
 
     static View intro(Context c, int i, Runnable next) {

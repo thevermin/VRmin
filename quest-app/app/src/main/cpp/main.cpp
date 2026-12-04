@@ -1385,6 +1385,7 @@ struct UiPanel {
     float cornerPx = 0;                     // el redondeo de su vidrio, en píxeles de su imagen (0 = no se sabe)
     bool pinned = false;                    // fijada: la píldora de abajo no la mueve (todavía no se puede fijar)
     int glue = 0;                           // VRmin OS: pegada a otras (mismo número = mismo grupo; 0 = suelta)
+    float gx = 0, gy = 0;                   // (dónde está en su grupo, estirado: metros desde la ventana de referencia)
     float liftX = 0, liftV = 0;             // agarrada: se acerca; al soltarla vuelve con un resorte (posición y velocidad)
     float folOff[3] = {0, 0, 0};            // dónde está respecto de tu cabeza (derecha, arriba, adelante)
     float str3d = 0.009f;
@@ -1442,29 +1443,9 @@ static double g_homeClosedAt = 0;
 /// Ambientes con la pantalla principal fija (living: sobre su mueble; cine: la pantalla grande).
 /// Ahí la pantalla principal no se mueve, no cambia de tamaño y no se curva. Solo en el espacio flota libre.
 /// Cualquier ambiente nuevo es "fijo" salvo que se agregue acá.
-// VRmin OS: los lugares con una pantalla de verdad en la foto (el cine, la tele del hotel): la pantalla de la Mac va
-// ahí y solo ahí. Adelante en la foto (el lugar se arma mirando hacia ella), a `el` radianes sobre el horizonte, a `dist`
-// metros (para la cámara a 1,7 m) y del tamaño de la pantalla real (w × h metros)
 // XR_EXT_interaction_profile_battery_state_display (el encabezado de OpenXR que usamos todavía no lo trae)
 struct BatteryStateDisplay { XrStructureType type; void *next; XrFlags64 stateFlags; float batteryLevel; };
-struct PanoScreen { int env = -1; float el = 0, dist = 0, w = 0, h = 0; };
-static std::mutex g_scrLock;
-static std::vector<PanoScreen> g_scrs;
-static bool panoScreen(int env, PanoScreen &out) {
-    std::lock_guard<std::mutex> lk(g_scrLock);
-    for (const PanoScreen &q : g_scrs) if (q.env == env) { out = q; return true; }
-    return false;
-}
-extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetPanoScreen(JNIEnv *, jclass, jint env, jfloat el, jfloat dist, jfloat w, jfloat h) {
-    std::lock_guard<std::mutex> lk(g_scrLock);
-    for (PanoScreen &q : g_scrs) if (q.env == env) { q = {env, el, dist, w, h}; return; }
-    g_scrs.push_back({env, el, dist, w, h});
-}
-static bool fixedScreenEnv() {
-    PanoScreen q;
-    return (g_env != 1 && g_env != 3 && g_env != 4 && g_env < 5) || panoScreen(g_env, q);   // (5 en adelante: los lugares de VRmin OS)
-}
+static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4 && g_env < 5; }   // (5 en adelante: los lugares de VRmin OS)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
 /// La perilla: cuánto del ambiente se ve encima de tu cuarto real (1 = todo el ambiente, 0 = solo tu cuarto)
@@ -1483,11 +1464,12 @@ Java_org_questvrbridge_client_VrActivity_nativeSetEyeAllowed(JNIEnv *, jclass, j
 // La batería de cada control (0-100; -1: no se sabe) y si se está cargando
 static std::atomic<int> g_ctlBat[2] = {{-1}, {-1}};
 static std::atomic<bool> g_ctlChg[2] = {{false}, {false}};
+static std::atomic<bool> g_ctlBatExt{false};   // (el Quest tiene cómo contarla)
 extern "C" JNIEXPORT jintArray JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeControllerBattery(JNIEnv *env, jclass) {
-    jint v[4] = {g_ctlBat[0].load(), g_ctlBat[1].load(), g_ctlChg[0].load() ? 1 : 0, g_ctlChg[1].load() ? 1 : 0};
-    jintArray a = env->NewIntArray(4);
-    env->SetIntArrayRegion(a, 0, 4, v);
+    jint v[5] = {g_ctlBat[0].load(), g_ctlBat[1].load(), g_ctlChg[0].load() ? 1 : 0, g_ctlChg[1].load() ? 1 : 0, g_ctlBatExt.load() ? 1 : 0};
+    jintArray a = env->NewIntArray(5);
+    env->SetIntArrayRegion(a, 0, 5, v);
     return a;
 }
 extern "C" JNIEXPORT void JNICALL
@@ -2288,6 +2270,8 @@ struct App {
              aA, aB, aATouch, aBTouch, aMenu, aHaptic;
     XrPath hand[2];
     XrSpace gripSpace[2], aimSpace[2];
+    // Quest Pro: hacia dónde miran tus ojos (para mirar y pellizcar, como en visionOS)
+    bool hasEyeGazeExt = false; XrAction aGaze = XR_NULL_HANDLE; XrSpace gazeSpace = XR_NULL_HANDLE;
 
     bool hasRefresh = false;
     PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB = nullptr;
@@ -2297,7 +2281,7 @@ struct App {
     int appliedPerf = -1;
 
     GLuint prog = 0, vao = 0, tex = 0;
-    GLint uOff = -1, uSrgb = -1, uTex = -1, uFlow = -1, uFlowK = -1, uFovLut = -1, uFovOn = -1, uFovRow = -1;
+    GLint uOff = -1, uOffY = -1, uSrgb = -1, uTex = -1, uFlow = -1, uFlowK = -1, uFovLut = -1, uFovOn = -1, uFovRow = -1;
     GLuint fovTex = 0; int fovVer = -1; bool fovOn = false;
     GLint uSgsrSize = -1;
     int32_t sgsrEyeWidth = 0, sgsrHeight = 0;
@@ -2338,11 +2322,11 @@ struct App {
     double gameTransAt = 0;       // cuándo se entró o se salió de un juego (la imagen se abre desde el centro)
     Swapchain listSc, deskSc, overlay[2];
     bool listReady = false, deskReady = false, deskNew = false;
-    float deskSx = 1, deskSy = 1;
+    float deskSx = 1, deskSy = 1, deskOx = 0, deskOy = 0;
     GLuint deskTex = 0;
     std::deque<Held> deskHeld;
     bool monReady = false, monNew = false;   // VRmin OS: el monitor virtual (decodificado acá)
-    float monSx = 1, monSy = 1;
+    float monSx = 1, monSy = 1, monOx = 0, monOy = 0;
     GLuint monTex = 0;
     std::deque<Held> monHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
@@ -2364,7 +2348,8 @@ struct App {
                      float grabT0 = 0, reach0 = 0, gw0 = 0, gh0 = 0, gd0 = 0;       // VRmin OS: al agarrar (para empujar, tirar y la escala)
                      // VRmin OS: ventanas pegadas. grabGroup: se agarró la píldora del grupo (gpv: su punto, que se mueve);
                      // snapTo/snapSide: dónde se está pegando la ventana que movés
-                     bool grabGroup = false; int glue = 0; float gpv[3] = {0, 0, 0};
+                     bool grabGroup = false; int glue = 0; float gpv[3] = {0, 0, 0}; XrQuaternionf gpq{0, 0, 0, 1};
+                     float snapOff[2] = {0, 0};
                      std::vector<std::pair<int, XrPosef>> gRel;
                      int snapTo = -1, snapSide = 0;
                      } hp[2];
@@ -2482,6 +2467,7 @@ void main() {
 precision mediump float;
 uniform samplerExternalOES tex;
 uniform float off;
+uniform float offY;   // (dónde empieza la imagen dentro del búfer del decodificador, de arriba)
 uniform float sx;
 uniform float sy;
 uniform float srgb;
@@ -2524,7 +2510,7 @@ void main() {
     if (fovOn > 0.5) u2 = vec2(fl(uv.x, int(fovRow)), fl(uv.y, 2));
     if (flowK.x > 0.5) { vec2 m = texture(flow, u2).xy; u2 = clamp(u2 - vec2(m.x, -m.y) * flowK.y, 0.0, 1.0); }
     bool sgsr = sgsrSize.x > 0.0 && fovOn < 0.5;
-    highp vec2 tc = vec2(off + u2.x * sx, u2.y * sy);
+    highp vec2 tc = vec2(off + u2.x * sx, offY + u2.y * sy);
     if (sgsr) {
         highp vec2 halfTexel = vec2(0.25, 0.5) / sgsrSize;
         tc = clamp(tc, vec2(off, 0.0) + halfTexel, vec2(off + sx, sy) - halfTexel);
@@ -2532,8 +2518,10 @@ void main() {
         // (el búfer del decodificador es más grande que la imagen —se redondea a múltiplos de 16— y lo que sobra es
         //  verde: en el último píxel de la imagen, el filtro mezclaba esa fila verde y se veía un borde. El color va a
         //  la mitad de resolución: hace falta un píxel entero de margen, no medio —con medio, arriba seguía verde—)
+        // (arriba, en la muesca de las MacBook, la Mac manda las dos primeras filas sin color —verde—: se usa la
+        //  tercera; no se nota, es la parte de arriba de la barra de menú)
         highp vec2 h = 1.0 / vec2(textureSize(tex, 0));
-        tc = clamp(tc, vec2(off, 0.0) + h, vec2(off + sx, sy) - h);
+        tc = clamp(tc, vec2(off, offY) + h * vec2(1.0, 2.5), vec2(off + sx, offY + sy) - h * vec2(1.0, 2.5));
     }
     vec4 t4 = videoSample(tc);
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
@@ -2571,6 +2559,7 @@ void main() {
     glAttachShader(app.prog, compileShader(GL_FRAGMENT_SHADER, fs));
     glLinkProgram(app.prog);
     app.uOff = glGetUniformLocation(app.prog, "off");
+    app.uOffY = glGetUniformLocation(app.prog, "offY");
     app.uSrgb = glGetUniformLocation(app.prog, "srgb");
     app.uTex = glGetUniformLocation(app.prog, "tex");
     app.uSx = glGetUniformLocation(app.prog, "sx");
@@ -2768,6 +2757,8 @@ static bool initXR(App &app) {
         enable.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME); app.hasFoveation = true;
         if (hasExt(exts, XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME)) { enable.push_back(XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME); app.hasEyeFovExt = true; }
     }
+    // Quest Pro: los ojos (mirar y pellizcar)
+    if (hasExt(exts, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) { enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME); app.hasEyeGazeExt = true; }
     // La batería de los controles
     if (hasExt(exts, "XR_EXT_interaction_profile_battery_state_display")) { enable.push_back("XR_EXT_interaction_profile_battery_state_display"); app.hasBatteryExt = true; }
     // Transparencia por capa (aparecer y desaparecer suave)
@@ -2948,6 +2939,24 @@ static bool initXR(App &app) {
     suggestProfile("/interaction_profiles/oculus/touch_controller");
     suggestProfile("/interaction_profiles/bytedance/pico4_controller");
     suggestProfile("/interaction_profiles/bytedance/pico_neo3_controller");
+    // Quest Pro: hacia dónde mirás (sin mano: su propia acción, sin «subaction»)
+    if (app.hasEyeGazeExt) {
+        XrSystemEyeGazeInteractionPropertiesEXT ep{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
+        XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+        sp.next = &ep;
+        if (XR_SUCCEEDED(xrGetSystemProperties(app.instance, app.system, &sp)) && ep.supportsEyeGazeInteraction) {
+            XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+            strcpy(ci.actionName, "eye_gaze"); strcpy(ci.localizedActionName, "eye gaze");
+            ci.actionType = XR_ACTION_TYPE_POSE_INPUT;
+            if (XR_SUCCEEDED(xrCreateAction(app.actionSet, &ci, &app.aGaze))) {
+                XrActionSuggestedBinding gb{app.aGaze, path(app, "/user/eyes_ext/input/gaze_ext/pose")};
+                XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+                sb.interactionProfile = path(app, "/interaction_profiles/ext/eye_gaze_interaction");
+                sb.countSuggestedBindings = 1; sb.suggestedBindings = &gb;
+                if (XR_FAILED(xrSuggestInteractionProfileBindings(app.instance, &sb))) app.aGaze = XR_NULL_HANDLE;
+            }
+        }
+    }
     // (sin el «control simple» de Khronos: el Quest lo usa para hacer pasar tus manos por controles, y entonces VRmin
     //  creía que tenías controles en la mano —dibujaba controles en vez de tus manos y no andaban los gestos—)
     XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
@@ -2961,6 +2970,12 @@ static bool initXR(App &app) {
         sc.action = app.aGrip; XRCHK(xrCreateActionSpace(app.session, &sc, &app.gripSpace[h]));
         sc.action = app.aAim;  XRCHK(xrCreateActionSpace(app.session, &sc, &app.aimSpace[h]));
     }
+    if (app.aGaze) {
+        XrActionSpaceCreateInfo sc{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        sc.action = app.aGaze; sc.poseInActionSpace.orientation.w = 1;
+        if (XR_FAILED(xrCreateActionSpace(app.session, &sc, &app.gazeSpace))) app.gazeSpace = XR_NULL_HANDLE;
+    }
+    LOGI("Mirar con los ojos: %s", app.gazeSpace ? "sí (Quest Pro)" : "no (al centro de la vista)");
     return true;
 }
 
@@ -5235,8 +5250,10 @@ static void updateMon(App &app) {
         AImage_delete(app.monHeld.front().img);
         app.monHeld.pop_front();
     }
-    app.monSx = desc.width ? std::min(1.f, (float)std::max(1, crop.right) / (float)desc.width) : 1.f;
-    app.monSy = desc.height ? std::min(1.f, (float)std::max(1, crop.bottom) / (float)desc.height) : 1.f;
+    app.monSx = desc.width ? std::min(1.f, (float)std::max(1, crop.right - crop.left) / (float)desc.width) : 1.f;
+    app.monSy = desc.height ? std::min(1.f, (float)std::max(1, crop.bottom - crop.top) / (float)desc.height) : 1.f;
+    app.monOx = desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f;
+    app.monOy = desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f;
     app.monReady = true;
     app.monNew = true;
 }
@@ -5385,11 +5402,15 @@ static void updateDesk(App &app) {
         app.deskHeld.pop_front();
     }
     // Las dimensiones del búfer pueden ser mayores que la imagen (alineación): usar solo la parte válida
-    float sx = desc.width ? (float)std::max(1, crop.right) / (float)desc.width : 1.f;
-    float sy = desc.height ? (float)std::max(1, crop.bottom) / (float)desc.height : 1.f;
+    // (y la imagen puede no empezar arriba a la izquierda: lo que sobra arriba es verde y se veía como una línea)
+    float sx = desc.width ? (float)std::max(1, crop.right - crop.left) / (float)desc.width : 1.f;
+    float sy = desc.height ? (float)std::max(1, crop.bottom - crop.top) / (float)desc.height : 1.f;
+    { static int said = 0; if (!said++) sendLog("Escritorio: búfer %ux%u, imagen %d,%d → %d,%d", desc.width, desc.height, crop.left, crop.top, crop.right, crop.bottom); }
 
     // (la pantalla de la Mac en VRmin OS la dibuja encima de su panel: ver updateUiPanels)
     app.deskSx = std::min(1.f, sx); app.deskSy = std::min(1.f, sy);
+    app.deskOx = desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f;
+    app.deskOy = desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f;
     app.deskReady = true;
     app.deskNew = true;
 }
@@ -7960,23 +7981,6 @@ static bool placeMonitor(App &app, UiPanel *p) {
 
 static void placePanel(App &app, UiPanel *p) {
     if (p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
-    PanoScreen scr;
-    if (p->tv && panoScreen(g_env, scr)) {
-        // VRmin OS: en un lugar con pantalla (el cine, la tele del hotel), la de la Mac va justo donde está la real, del
-        // tamaño más grande que entra en ella, plana y quieta (no se mueve ni cambia de tamaño)
-        const float k = std::max(0.5f, app.eyeH) / 1.7f;   // (como la foto: escalada a la altura de tus ojos)
-        const float aspect = p->hm > 1e-3f ? p->wm / p->hm : 16.f / 9.f;
-        const float W = std::min(scr.w, scr.h * aspect) * k;
-        p->hm = W / aspect; p->wm = W;
-        p->curved = false; p->radius = 0; p->curveAmt = 0;
-        const float d = scr.dist * k, ce = cosf(scr.el), se = sinf(scr.el);
-        float pos[3] = {app.anc[0] + app.fwd[0] * d * ce, app.eyeH + d * se, app.anc[2] + app.fwd[2] * d * ce};
-        float tgt[3] = {app.anc[0], pos[1], app.anc[2]};
-        p->pose.position = {pos[0], pos[1], pos[2]};
-        p->pose.orientation = facing(pos, tgt);
-        p->placed = true; p->fromLayout = false;
-        return;
-    }
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
@@ -8396,6 +8400,7 @@ static void updateUiPanels(App &app) {
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.deskTex);
                 glUniform1f(app.uSx, app.deskSx);
                 glUniform1f(app.uSy, app.deskSy);
+                glUniform1f(app.uOff, app.deskOx); glUniform1f(app.uOffY, app.deskOy);
                 glUniform1f(app.uKeepA, 0.0f);
                 const float full[4] = {0, 0, 1, 1};
                 setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
@@ -8404,6 +8409,7 @@ static void updateUiPanels(App &app) {
                 glUniform4f(app.uCRect, 0, 0, 1, 1);
                 glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
+                glUniform1f(app.uOff, 0.f); glUniform1f(app.uOffY, 0.f);
                 glViewport(0, 0, p->w, p->h);
             }
         }
@@ -8417,6 +8423,7 @@ static void updateUiPanels(App &app) {
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.monTex);
                 glUniform1f(app.uSx, app.monSx);
                 glUniform1f(app.uSy, app.monSy);
+                glUniform1f(app.uOff, app.monOx); glUniform1f(app.uOffY, app.monOy);
                 glUniform1f(app.uKeepA, 0.0f);
                 const float full[4] = {0, 0, 1, 1};
                 setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
@@ -8425,6 +8432,7 @@ static void updateUiPanels(App &app) {
                 glUniform4f(app.uCRect, 0, 0, 1, 1);
                 glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
+                glUniform1f(app.uOff, 0.f); glUniform1f(app.uOffY, 0.f);
                 glViewport(0, 0, p->w, p->h);
             }
         }
@@ -8770,17 +8778,21 @@ static void monArrange(App &app) {
 
 
 // ---------------------------------------------------------------- VRmin OS: ventanas pegadas (como en visionOS)
-// Al acercar el borde de una ventana al de otra (al costado, arriba o abajo) aparece una línea de luz en la unión: suave
-// cuando todavía falta, y nítida (con un toquecito) cuando ya está en el lugar justo; al soltarla quedan pegadas. Una
-// píldora más larga, debajo del grupo, las mueve juntas; la barrita de cada una la saca del grupo.
+// Al acercar el borde de una ventana al de otra (al costado, arriba o abajo) aparecen puntitos de luz que van de una a
+// la otra; en el lugar justo se acomodan en la unión y laten (con un toquecito), y al soltarla quedan pegadas. Una
+// píldora más larga, debajo del grupo, las mueve juntas; su puntito curva el grupo entero como una sola pantalla (las
+// de los costados se giran hacia vos). La barrita de cada una la saca del grupo.
+// Cada ventana del grupo guarda dónde está en el grupo «estirado» (gx, gy, en metros); el grupo tiene un punto de
+// referencia (la ventana con gx = 0) y, si está curvado, el radio de la curva: con eso se acomodan todas.
 static int g_glueNext = 1;
-static const float SNAP_NEAR = 0.30f;   // desde esta distancia (metros, entre los bordes) se ve la línea
-static const float SNAP_LOCK = 0.06f;   // desde acá se pega (multiplicado por el tamaño de la barrita)
-struct SnapFx { float c[3] = {0, 0, 0}, ax[3] = {1, 0, 0}, ay[3] = {0, 1, 0}; float len = 0, a = 0, tgt = 0, pop = 0, K = 1; };
+static const float SNAP_NEAR = 0.12f;   // desde esta distancia (metros, entre los bordes) aparecen los puntitos
+static const float SNAP_LOCK = 0.025f;  // desde acá se pega (multiplicado por el tamaño de la barrita)
+struct SnapFx { float c[3] = {0, 0, 0}, along[3] = {1, 0, 0}, across[3] = {0, 1, 0}; float len = 0, gap = 0, a = 0, tgt = 0, pop = 0, K = 1; bool locked = false; };
 static SnapFx g_snapFx;
-struct GroupPill { int glue = 0; UiPanel *lead = nullptr; float c[3], ax[3], ay[3], n[3], hw = 0, hh = 0, K = 1; };
+struct GroupPill { int glue = 0; UiPanel *lead = nullptr; float c[3], ax[3], ay[3], n[3], hw = 0, hh = 0, K = 1; float dot[3]; XrPosef pose; };
 static std::vector<GroupPill> g_groupPills;
 static std::map<int, float> g_groupPillK;   // (0 quieta · 0,5 apuntada · 1 agarrada)
+static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
 
 /// Las que se pueden pegar: ventanas planas que se mueven (no los widgets, ni la pantalla fija de un lugar)
 static bool gluable(const UiPanel *p) {
@@ -8795,6 +8807,38 @@ static bool glueShown(const UiPanel *p) {
     if (g_inGameNow && !p->inGame) return false;
     return !hiddenByLoading(p);
 }
+/// Dónde queda algo del grupo (gx, gy) respecto de su punto de referencia: plano, o sobre la curva de radio R (girado
+/// hacia el centro de la curva, que está delante, donde estás vos)
+static XrPosef glueLocal(float gx, float gy, float R) {
+    XrPosef L; L.orientation = {0, 0, 0, 1}; L.position = {gx, gy, 0};
+    if (R > 0.1f) {
+        const float th = gx / R;
+        L.position = {R * sinf(th), gy, R * (1.f - cosf(th))};
+        L.orientation = {0, sinf(-th / 2), 0, cosf(-th / 2)};
+    }
+    return L;
+}
+static XrPosef poseMul(const XrPosef &A, const XrPosef &B) {
+    XrPosef o; float r[3]; const float b[3] = {B.position.x, B.position.y, B.position.z};
+    rotate(A.orientation, b, r);
+    o.position = {A.position.x + r[0], A.position.y + r[1], A.position.z + r[2]};
+    o.orientation = qmulq(A.orientation, B.orientation);
+    return o;
+}
+/// El punto de referencia del grupo, a partir de una de sus ventanas
+static XrPosef gluePivot(const UiPanel *m) {
+    const XrPosef L = glueLocal(m->gx, m->gy, g_groupR[m->glue]);
+    XrPosef P; P.orientation = qmulq(m->pose.orientation, qconj(L.orientation));
+    float r[3]; const float lp[3] = {L.position.x, L.position.y, L.position.z};
+    rotate(P.orientation, lp, r);
+    P.position = {m->pose.position.x - r[0], m->pose.position.y - r[1], m->pose.position.z - r[2]};
+    return P;
+}
+/// Acomoda todas las ventanas del grupo según el punto de referencia (y la curva)
+static void glueLayout(int glue, const XrPosef &P) {
+    const float R = g_groupR[glue];
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->pose = poseMul(P, glueLocal(m->gx, m->gy, R));
+}
 /// Saca una ventana de su grupo (si queda una sola, ese grupo deja de existir)
 static void unglue(UiPanel *p) {
     const int gl = p->glue;
@@ -8802,11 +8846,11 @@ static void unglue(UiPanel *p) {
     p->glue = 0;
     UiPanel *last = nullptr; int n = 0;
     for (UiPanel *q : g_ui) if (q->glue == gl && !q->dead) { last = q; n++; }
-    if (n == 1) last->glue = 0;
+    if (n == 1) { last->glue = 0; g_groupR.erase(gl); }
 }
 /// Dónde pegar la ventana g si estuviera en gp (lo que señalás, sin el imán): la otra ventana, el lado (0 a su derecha,
-/// 1 a su izquierda, 2 debajo, 3 encima), cuánto falta (metros) y dónde quedaría pegada
-static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternionf &go, int &side, float &dist, XrPosef &out) {
+/// 1 a su izquierda, 2 debajo, 3 encima), cuánto falta (metros), dónde quedaría pegada y su lugar respecto de la otra
+static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternionf &go, int &side, float &dist, XrPosef &out, float off[2]) {
     UiPanel *best = nullptr; dist = 1e9f;
     const float ez[3] = {0, 0, 1};
     float gn[3]; rotate(go, ez, gn);
@@ -8816,7 +8860,7 @@ static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternion
         if (dot3(gn, n) < 0.7f) continue;   // (las dos te miran más o menos igual)
         const float d[3] = {gp[0] - q->pose.position.x, gp[1] - q->pose.position.y, gp[2] - q->pose.position.z};
         const float lx = dot3(d, ax), ly = dot3(d, ay), lz = dot3(d, n);
-        if (fabsf(lz) > 0.35f) continue;   // (una mucho más adelante que la otra)
+        if (fabsf(lz) > 0.25f) continue;   // (una mucho más adelante que la otra)
         const float K = chromeK(q);
         const float gapX = 0.02f * K, gapY = 0.05f * K;   // (arriba y abajo, lugar para la barrita de la de arriba)
         for (int s = 0; s < 4; s++) {
@@ -8824,7 +8868,7 @@ static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternion
             if (s < 2) { gap = (s == 0 ? lx : -lx) - (q->wm + g->wm) / 2; along = ly; lim = (q->hm + g->hm) / 2 * 0.8f; }
             else { gap = (s == 3 ? ly : -ly) - (q->hm + g->hm) / 2; along = lx; lim = (q->wm + g->wm) / 2 * 0.8f; }
             const float want = s < 2 ? gapX : gapY, e = fabsf(gap - want);
-            if (fabsf(along) > lim || gap < -0.15f || e > SNAP_NEAR || e >= dist) continue;
+            if (fabsf(along) > lim || gap < -0.08f || e > SNAP_NEAR || e >= dist) continue;
             // (pegada al lado y centrada con la otra)
             const float px = s == 0 ? (q->wm + g->wm) / 2 + want : s == 1 ? -((q->wm + g->wm) / 2 + want) : 0.f;
             const float py = s == 3 ? (q->hm + g->hm) / 2 + want : s == 2 ? -((q->hm + g->hm) / 2 + want) : 0.f;
@@ -8832,35 +8876,40 @@ static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternion
             P.orientation = q->pose.orientation;
             P.position = {q->pose.position.x + ax[0] * px + ay[0] * py, q->pose.position.y + ax[1] * px + ay[1] * py,
                           q->pose.position.z + ax[2] * px + ay[2] * py};
-            // (ese lugar no puede estar ocupado por otra del mismo grupo)
+            // (ese lugar no puede estar ocupado por otra del mismo grupo: se mira en el grupo «estirado»)
             bool busy = false;
             if (q->glue) for (UiPanel *m : g_ui) {
                 if (m == q || m == g || m->glue != q->glue || m->dead) continue;
-                const float dm[3] = {m->pose.position.x - P.position.x, m->pose.position.y - P.position.y, m->pose.position.z - P.position.z};
-                if (fabsf(dot3(dm, ax)) < (m->wm + g->wm) / 2 - 0.005f && fabsf(dot3(dm, ay)) < (m->hm + g->hm) / 2 - 0.005f) busy = true;
+                if (fabsf(m->gx - (q->gx + px)) < (m->wm + g->wm) / 2 - 0.005f && fabsf(m->gy - (q->gy + py)) < (m->hm + g->hm) / 2 - 0.005f) busy = true;
             }
             if (busy) continue;
-            dist = e; best = q; side = s; out = P;
+            dist = e; best = q; side = s; out = P; off[0] = px; off[1] = py;
         }
     }
     return best;
 }
-/// La línea de luz en la unión de q con la ventana que se le pega (del lado side)
-static void snapFxAt(const UiPanel *q, const UiPanel *g, int side, float a) {
+/// Los puntitos entre q y la ventana que se le pega (del lado side): dónde está la unión y cuánto falta
+static void snapFxAt(const UiPanel *q, const UiPanel *g, int side, float a, bool locked) {
     float ax[3], ay[3], n[3]; axesOf(q, ax, ay, n);
     const float K = chromeK(q);
-    const float half = side < 2 ? (q->wm / 2 + 0.01f * K) : (q->hm / 2 + 0.025f * K);   // (en el medio del espacio entre las dos)
-    const float sx = side == 0 ? half : side == 1 ? -half : 0.f, sy = side == 3 ? half : side == 2 ? -half : 0.f;
+    float across[3], along[3];
     for (int k = 0; k < 3; k++) {
-        g_snapFx.c[k] = (&q->pose.position.x)[k] + ax[k] * sx + ay[k] * sy + n[k] * 0.004f;
-        // (el largo de la línea va a lo largo de la unión)
-        g_snapFx.ax[k] = side < 2 ? ay[k] : ax[k];
-        g_snapFx.ay[k] = side < 2 ? ax[k] : ay[k];
+        across[k] = side == 0 ? ax[k] : side == 1 ? -ax[k] : side == 3 ? ay[k] : -ay[k];   // (de q hacia la otra)
+        along[k] = side < 2 ? ay[k] : ax[k];
+    }
+    const float qh = side < 2 ? q->wm / 2 : q->hm / 2, gh = side < 2 ? g->wm / 2 : g->hm / 2;
+    const float d[3] = {g->pose.position.x - q->pose.position.x, g->pose.position.y - q->pose.position.y, g->pose.position.z - q->pose.position.z};
+    const float gap = std::max(0.f, dot3(d, across) - qh - gh);
+    const float ga = dot3(d, along);   // (la unión va donde las dos se tocan, centrada)
+    for (int k = 0; k < 3; k++) {
+        g_snapFx.c[k] = (&q->pose.position.x)[k] + across[k] * (qh + gap / 2) + along[k] * ga * 0.5f + n[k] * 0.004f;
+        g_snapFx.across[k] = across[k]; g_snapFx.along[k] = along[k];
     }
     g_snapFx.len = 0.42f * (side < 2 ? std::min(q->hm, g->hm) : std::min(q->wm, g->wm));
-    g_snapFx.tgt = a; g_snapFx.K = K;
+    g_snapFx.gap = gap; g_snapFx.tgt = a; g_snapFx.K = K; g_snapFx.locked = locked;
 }
 /// Las píldoras de los grupos: debajo de todo el grupo, centradas, un poco más abajo que las barritas de cada ventana
+/// (siguen la curva si el grupo está curvado); a su derecha, el puntito que lo curva o lo pone plano
 static void groupPillsUpdate() {
     g_groupPills.clear();
     std::map<int, std::vector<UiPanel *>> gs;
@@ -8868,19 +8917,35 @@ static void groupPillsUpdate() {
     for (auto &kv : gs) {
         if (kv.second.size() < 2) continue;
         GroupPill gp; gp.glue = kv.first; gp.lead = kv.second[0];
-        axesOf(gp.lead, gp.ax, gp.ay, gp.n);
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f;
-        for (UiPanel *m : kv.second) {
-            const float d[3] = {m->pose.position.x - gp.lead->pose.position.x, m->pose.position.y - gp.lead->pose.position.y, m->pose.position.z - gp.lead->pose.position.z};
-            const float mx = dot3(d, gp.ax), my = dot3(d, gp.ay);
-            x0 = std::min(x0, mx - m->wm / 2); x1 = std::max(x1, mx + m->wm / 2); y0 = std::min(y0, my - m->hm / 2);
-        }
+        for (UiPanel *m : kv.second) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); y0 = std::min(y0, m->gy - m->hm / 2); }
         gp.K = chromeK(gp.lead);
-        const float cx = (x0 + x1) / 2, cy = y0 - 0.052f * gp.K;
-        for (int k = 0; k < 3; k++) gp.c[k] = (&gp.lead->pose.position.x)[k] + gp.ax[k] * cx + gp.ay[k] * cy;
+        const XrPosef P = gluePivot(gp.lead);
+        gp.pose = poseMul(P, glueLocal((x0 + x1) / 2, y0 - 0.052f * gp.K, g_groupR[gp.glue]));
+        const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+        rotate(gp.pose.orientation, ex, gp.ax); rotate(gp.pose.orientation, ey, gp.ay); rotate(gp.pose.orientation, ez, gp.n);
+        gp.c[0] = gp.pose.position.x; gp.c[1] = gp.pose.position.y; gp.c[2] = gp.pose.position.z;
         gp.hw = 0.075f * gp.K; gp.hh = 0.0036f * gp.K;
+        for (int k = 0; k < 3; k++) gp.dot[k] = gp.c[k] + gp.ax[k] * (gp.hw + 0.024f * gp.K);
         g_groupPills.push_back(gp);
     }
+}
+/// El puntito de la píldora del grupo: lo curva (como una sola pantalla que te rodea) o lo vuelve a poner plano
+static void glueToggleCurve(int glue, const float head[3]) {
+    UiPanel *lead = nullptr;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { lead = m; break; }
+    if (!lead) return;
+    const XrPosef P = gluePivot(lead);
+    const float dx = P.position.x - head[0], dz = P.position.z - head[2];
+    g_groupR[glue] = g_groupR[glue] > 0.1f ? 0.f : std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz)));
+    glueLayout(glue, P);
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) saveLayout(m);
+}
+static XrQuaternionf qnlerp(const XrQuaternionf &a, XrQuaternionf b, float t) {
+    if (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0) b = {-b.x, -b.y, -b.z, -b.w};
+    XrQuaternionf q = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t};
+    const float l = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return l > 1e-6f ? XrQuaternionf{q.x / l, q.y / l, q.z / l, q.w / l} : a;
 }
 
 static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::vector<Bar> &bars) {
@@ -9025,11 +9090,18 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (gazeHere) {
             static bool held[2] = {false, false};
             static XrQuaternionf head0[2], aim0[2];
+            // (Quest Pro, con el permiso: hacia donde miran tus ojos; si no, el centro de la vista)
+            XrPosef look = head.pose;
+            if (app.gazeSpace && g_eyeAllowed) {
+                XrSpaceLocation gl{XR_TYPE_SPACE_LOCATION};
+                if (XR_SUCCEEDED(xrLocateSpace(app.gazeSpace, app.space, time, &gl)) && (gl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
+                    (gl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) look = gl.pose;
+            }
             const float pn = g_rh.h[h].pinch;
-            if (!held[h] && pn > 0.5f) { held[h] = true; head0[h] = head.pose.orientation; aim0[h] = g_rh.h[h].aim.orientation; }
+            if (!held[h] && pn > 0.5f) { held[h] = true; head0[h] = look.orientation; aim0[h] = g_rh.h[h].aim.orientation; }
             else if (held[h] && pn < 0.3f) held[h] = false;
-            a.pose.position = head.pose.position;
-            a.pose.orientation = held[h] ? qmulq(qmulq(g_rh.h[h].aim.orientation, qconj(aim0[h])), head0[h]) : head.pose.orientation;
+            a.pose.position = look.position;
+            a.pose.orientation = held[h] ? qmulq(qmulq(g_rh.h[h].aim.orientation, qconj(aim0[h])), head0[h]) : look.orientation;
         }
         // con el control: si apretás su gatillo mientras usás el mouse, el mouse vuelve a la Mac (manda el control)
         if (mouseHere && ctl && getFloat(app, app.aTrigger, h) > 0.7f) { mouseBack(g_mouseU, g_mouseV); continue; }
@@ -9115,9 +9187,17 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     UiPanel *q = nullptr;
                     for (UiPanel *x : g_ui) if (x->id == hp.snapTo && !x->dead) q = x;
                     if (q && gluable(q)) {
-                        if (!q->glue) q->glue = g_glueNext++;
-                        g->glue = q->glue;
-                        g_snapFx.pop = 1.f;   // (un destello al pegarse)
+                        if (!q->glue) {
+                            // un grupo nuevo: la otra es su referencia; uno al lado del otro, ya un poco curvado (te rodea)
+                            q->glue = g_glueNext++; q->gx = q->gy = 0;
+                            const float dx = q->pose.position.x - hpos[0], dz = q->pose.position.z - hpos[2];
+                            g_groupR[q->glue] = hp.snapSide < 2 ? std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz))) : 0.f;
+                        }
+                        const XrPosef P = gluePivot(q);
+                        g->glue = q->glue; g->gx = q->gx + hp.snapOff[0]; g->gy = q->gy + hp.snapOff[1];
+                        glueLayout(g->glue, P);
+                        for (UiPanel *m : g_ui) if (m->glue == g->glue && !m->dead) saveLayout(m);
+                        g_snapFx.pop = 1.f;   // (los puntitos destellan al pegarse)
                     }
                     saveLayout(g);
                 }
@@ -9145,7 +9225,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 if (hp.grabGroup) {
                     // VRmin OS: la píldora del grupo: el grupo entero sigue al rayo como una sola ventana (y te mira)
                     for (int a = 0; a < 3; a++) hp.gpv[a] += (tgt[a] - hp.gpv[a]) * k;
-                    const XrQuaternionf pq = facingTilt(hp.gpv, hpos);
+                    // (el grupo te mira desde el medio —su píldora—, girando de a poco)
+                    hp.gpq = qnlerp(hp.gpq, facingTilt(hp.gpv, hpos), k);
+                    const XrQuaternionf pq = hp.gpq;
                     for (auto &mr : hp.gRel) for (UiPanel *m : g_ui) if (m->id == mr.first && !m->dead) {
                         float o[3]; const float rp[3] = {mr.second.position.x, mr.second.position.y, mr.second.position.z};
                         rotate(pq, rp, o);
@@ -9191,7 +9273,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 // VRmin OS: cerca del borde de otra ventana, la línea de luz; en el lugar justo, se pega (como un imán)
                 if (g->id != WIDGET_BASE_ID + 0x87 && gluable(g)) {
                     int side = 0; float e = 0; XrPosef P;
-                    UiPanel *q = snapFind(g, tgt, facingTilt(tgt, hpos), side, e, P);
+                    float off[2] = {0, 0};
+                    UiPanel *q = snapFind(g, tgt, facingTilt(tgt, hpos), side, e, P, off);
                     const float lockD = SNAP_LOCK * chromeK(g);
                     const bool same = q && q->id == hp.snapTo && side == hp.snapSide;
                     const bool lock = q && e < (same ? lockD * 1.8f : lockD);   // (para despegarla hay que alejarla un poco más)
@@ -9202,8 +9285,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                                             prev.position.z + (P.position.z - prev.position.z) * kk};
                         g->pose.orientation = P.orientation;
                     }
-                    hp.snapTo = lock ? q->id : -1; hp.snapSide = side;
-                    if (q) snapFxAt(q, g, side, lock ? 0.95f : 0.1f + 0.3f * (1.f - std::min(1.f, (e - lockD) / (SNAP_NEAR - lockD))));
+                    hp.snapTo = lock ? q->id : -1; hp.snapSide = side; hp.snapOff[0] = off[0]; hp.snapOff[1] = off[1];
+                    if (q) snapFxAt(q, g, side, lock ? 1.f : 0.25f + 0.55f * (1.f - std::min(1.f, (e - lockD) / (SNAP_NEAR - lockD))), lock);
                     else g_snapFx.tgt = 0;
                 }
                 r.len = hp.grabT; r.hit = true;
@@ -9240,7 +9323,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             const float t = dot3(co, gp.n) / dn;
             if (t <= 0 || t >= best) continue;
             const float q[3] = {r.o[0] + r.d[0] * t - gp.c[0], r.o[1] + r.d[1] * t - gp.c[1], r.o[2] + r.d[2] * t - gp.c[2]};
-            if (fabsf(dot3(q, gp.ax)) <= gp.hw + 0.01f * gp.K && fabsf(dot3(q, gp.ay)) <= 0.016f * gp.K) {
+            const float qx = dot3(q, gp.ax), qy = dot3(q, gp.ay), dx = qx - (gp.hw + 0.024f * gp.K);
+            if (sqrtf(dx * dx + qy * qy) <= 0.014f * gp.K) { best = t; hitPanel[h] = gp.lead->id; hitKind[h] = 7; hitGroup[h] = gi; }   // (su puntito: curvar)
+            else if (fabsf(qx) <= gp.hw + 0.01f * gp.K && fabsf(qy) <= 0.016f * gp.K) {
                 best = t; hitPanel[h] = gp.lead->id; hitKind[h] = 6; hitGroup[h] = gi;
             }
         }
@@ -9264,6 +9349,12 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             }
             continue;
         }
+        // VRmin OS: el puntito de la píldora de un grupo: lo curva o lo pone plano
+        if (pressed && hitKind[h] == 7 && hitGroup[h] >= 0 && hp.down < 0) {
+            uiPulse(h, 0.2f, 10);
+            glueToggleCurve(g_groupPills[hitGroup[h]].glue, hpos);
+            continue;
+        }
         // VRmin OS: agarrar la píldora de un grupo: se mueven todas juntas (cada una guarda dónde está respecto de la píldora)
         if (pressed && hitKind[h] == 6 && hitGroup[h] >= 0 && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
@@ -9272,7 +9363,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             hp.grabT = best; hp.grabT0 = best;
             hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
             for (int a = 0; a < 3; a++) { hp.gpv[a] = gp.c[a]; hp.off[a] = gp.c[a] - (r.o[a] + r.d[a] * best); }
-            const XrQuaternionf pq = facingTilt(hp.gpv, hpos), pqi = qconj(pq);
+            // (cada una, respecto de la píldora del grupo tal como está ahora)
+            hp.gpq = gp.pose.orientation;
+            const XrQuaternionf pqi = qconj(hp.gpq);
             hp.gRel.clear();
             for (UiPanel *m : g_ui) if (m->glue == gp.glue && !m->dead) {
                 const float d[3] = {m->pose.position.x - gp.c[0], m->pose.position.y - gp.c[1], m->pose.position.z - gp.c[2]};
@@ -9472,21 +9565,59 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         for (int a = 0; a < 3; a++) sh.c[a] -= b.ay[a] * 0.0008f * gp.K;
         bars.push_back(sh);
         bars.push_back(b);
+        // su puntito, a la derecha: curvar el grupo o ponerlo plano (adentro, tres puntitos: en arco si está curvado)
+        static std::map<int, float> dotK;
+        const bool dhot = (hitKind[0] == 7 && hitGroup[0] >= 0 && g_groupPills[hitGroup[0]].glue == gp.glue) ||
+                          (hitKind[1] == 7 && hitGroup[1] >= 0 && g_groupPills[hitGroup[1]].glue == gp.glue);
+        float &dk = dotK[gp.glue];
+        dk += ((dhot ? 1.f : 0.f) - dk) * std::min(1.f, barDt * 12.f);
+        Bar d = b;
+        for (int a = 0; a < 3; a++) d.c[a] = gp.dot[a];
+        d.hw = d.hh = (0.0058f + 0.0045f * dk) * gp.K;
+        d.col = 0.93f + 0.07f * dk; d.a = 0.5f + 0.42f * dk;
+        bars.push_back(d);
+        const bool curved = g_groupR[gp.glue] > 0.1f;
+        for (int i = -1; i <= 1; i++) {
+            Bar x = d;
+            const float s = (0.0058f + 0.0045f * dk) / 0.0058f;
+            for (int a = 0; a < 3; a++) x.c[a] = d.c[a] + gp.ax[a] * (i * 0.0024f * s * gp.K) + gp.ay[a] * ((curved ? (i == 0 ? -0.0011f : 0.0007f) : 0.f) * s * gp.K);
+            x.hw = x.hh = 0.0008f * s * gp.K; x.col = 0.12f; x.a = d.a;
+            bars.push_back(x);
+        }
     }
-    // VRmin OS: la línea de luz donde se pega una ventana (aparece suave, se marca en el lugar justo y destella al soltar)
+    // VRmin OS: los puntitos donde se pega una ventana: mientras la acercás van de una a la otra (más cuanto más cerca);
+    // en el lugar justo se quedan en la unión y laten como una ola; al soltarla destellan
     g_snapFx.a += (g_snapFx.tgt - g_snapFx.a) * std::min(1.f, barDt * (g_snapFx.tgt > g_snapFx.a ? 12.f : 5.f));
-    g_snapFx.pop = std::max(0.f, g_snapFx.pop - barDt * 2.5f);
+    g_snapFx.pop = std::max(0.f, g_snapFx.pop - barDt * 2.f);
     if (g_snapFx.a > 0.01f || g_snapFx.pop > 0.01f) {
-        const float a = std::min(1.f, g_snapFx.a + g_snapFx.pop * 0.6f), K = g_snapFx.K;
-        Bar b;
-        for (int k = 0; k < 3; k++) { b.c[k] = g_snapFx.c[k]; b.ax[k] = g_snapFx.ax[k]; b.ay[k] = g_snapFx.ay[k]; }
-        b.pill = true; b.hot = false;
-        b.hw = g_snapFx.len * (0.85f + 0.15f * std::min(1.f, g_snapFx.a) + 0.1f * g_snapFx.pop);
-        Bar glow = b;   // (el resplandor suave alrededor)
-        glow.hh = (0.012f + 0.01f * g_snapFx.pop) * K; glow.hw += 0.01f * K; glow.soft = 0.95f; glow.col = 1.f; glow.a = 0.35f * a;
-        bars.push_back(glow);
-        b.hh = (0.0022f + 0.0016f * std::min(1.f, g_snapFx.a) + 0.0015f * g_snapFx.pop) * K; b.col = 1.f; b.a = a;
-        bars.push_back(b);
+        const float K = g_snapFx.K, A = std::min(1.f, g_snapFx.a + g_snapFx.pop);
+        const float tsec = (float)fmod(nowMs() / 1000.0, 1000.0);
+        const int N = std::max(5, std::min(13, (int)(g_snapFx.len / (0.028f * K))));
+        for (int i = 0; i < N; i++) {
+            const float u = N > 1 ? (float)i / (N - 1) * 2.f - 1.f : 0.f;   // (-1 … 1 a lo largo de la unión)
+            float acr = 0, al = 1, sz = 1;
+            if (g_snapFx.locked || g_snapFx.pop > 0.01f) {
+                // quietos en la unión, latiendo como una ola de un extremo al otro (y al soltar, crecen y se apagan)
+                al = 0.55f + 0.45f * sinf(tsec * 6.f - i * 0.8f);
+                sz = 1.15f + 1.2f * g_snapFx.pop;
+            } else {
+                // viajan desde la ventana que movés hacia la otra, cada uno a su ritmo
+                const float ph = fmodf(tsec * 1.3f + fmodf(i * 0.618f, 1.f), 1.f);
+                acr = g_snapFx.gap * (0.5f - ph);
+                al = sinf(ph * 3.1415927f);
+            }
+            Bar x;
+            for (int k = 0; k < 3; k++) {
+                x.c[k] = g_snapFx.c[k] + g_snapFx.along[k] * (u * g_snapFx.len) + g_snapFx.across[k] * acr;
+                x.ax[k] = g_snapFx.along[k]; x.ay[k] = g_snapFx.across[k];
+            }
+            x.pill = true; x.hot = false; x.col = 1.f;
+            Bar glow = x;   // (un halo suave alrededor de cada uno)
+            glow.hw = glow.hh = 0.006f * sz * K; glow.soft = 0.95f; glow.a = 0.3f * A * al;
+            bars.push_back(glow);
+            x.hw = x.hh = 0.0019f * sz * K; x.a = A * al;
+            bars.push_back(x);
+        }
     }
     // La ventana que movés se acerca un poco (y al soltarla se asienta con un resorte)
     for (UiPanel *p : g_ui) {
@@ -11710,9 +11841,9 @@ static void renderFrame(App &app) {
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
             static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago", "playa", "noche", "montaña", "aurora",
                                           "playa (Mondello)", "amanecer en el mar", "montañas al alba", "prado alpino",
-                                          "bosque nevado", "claustro medieval", "noche estrellada"};
+                                          "bosque nevado", "claustro medieval", "noche estrellada", "vía láctea"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 16 ? names[en] : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en >= 0 && en <= 17 ? names[en] : "?",
                     app.roomMsSum / app.roomMsN, app.fovState == 1 ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -11761,8 +11892,21 @@ static void renderFrame(App &app) {
         if (dx * dx + dz * dz > 0.05f * 0.05f) {
             app.anc[0] += dx; app.anc[2] += dz;
             std::lock_guard<std::mutex> lk(g_uiLock);
-            for (UiPanel *p : g_ui) { p->pose.position.x += dx; p->pose.position.z += dz; }
+            for (UiPanel *p : g_ui) {
+                // (lo que ya se puso delante tuyo —el Inicio, los consejos, las apps— no se corre: ya estaba bien; si se
+                //  corría, aparecía al costado, todo lo que te hubieras movido mientras te ponías el visor)
+                const bool atHead = (p->id >= WIDGET_BASE_ID + 0x82 && p->id <= WIDGET_BASE_ID + 0x9F) || p->id == KEYBOARD_ID ||
+                                    p->id == LOADING_ID || p->id == PORTAL_HINT_ID;
+                if (atHead) continue;
+                p->pose.position.x += dx; p->pose.position.z += dz;
+            }
             sendLog("Lugar: centrado otra vez donde estás (%.2f m)", sqrtf(dx * dx + dz * dz));
+        }
+        {   // VRmin OS: el Inicio y los consejos de bienvenida, otra vez justo delante tuyo (ya con el visor bien puesto)
+            std::lock_guard<std::mutex> lk(g_uiLock);
+            for (UiPanel *p : g_ui)
+                if ((p->id == WIDGET_BASE_ID + 0x82 || p->id == WIDGET_BASE_ID + 0x88) && p->placed && !p->dead &&
+                    app.hp[0].grab != p->id && app.hp[1].grab != p->id) p->placed = false;
         }
         app.eyeH = std::max(1.0f, hp.position.y);
     }
@@ -12049,7 +12193,7 @@ static void renderFrame(App &app) {
     camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: con el passthrough de Meta, las cámaras de VRmin quedan apagadas)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // La batería de los controles, cada 5 s (con las manos, los controles no cuentan: se sigue mostrando la última)
-    { static bool said = false; if (!said) { said = true; sendLog("Batería de los controles: %s", app.hasBatteryExt ? "el Quest la cuenta" : "el Quest no la cuenta"); } }
+    g_ctlBatExt = app.hasBatteryExt;
     if (app.hasBatteryExt) {
         static double batAt = 0;
         if (nowMs() - batAt > 5000) {

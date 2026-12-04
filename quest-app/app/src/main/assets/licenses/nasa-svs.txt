@@ -1,0 +1,4 @@
+Milky Way (assets/panos/milky_way.*) — Deep Star Maps 2020, galactic coordinates, 8K
+NASA/Goddard Space Flight Center Scientific Visualization Studio — https://svs.gsfc.nasa.gov/4851
+Gaia DR2: ESA/Gaia/DPAC
+(tonemapped from the EXR and ETC2-compressed)

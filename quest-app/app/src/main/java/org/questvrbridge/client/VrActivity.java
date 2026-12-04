@@ -126,10 +126,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEyeAllowed(boolean on);   // Quest Pro: permiso para seguir los ojos
-    static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der
+    static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der, si el Quest la cuenta
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetEnvDim(float b);
-    static native void nativeSetPanoScreen(int env, float el, float dist, float w, float h);   // (la pantalla real de un lugar)
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetPanoFx(int env, java.nio.ByteBuffer sky, java.nio.ByteBuffer depth, int w, int h,
                                        java.nio.ByteBuffer ground, int gw, int gh, java.nio.ByteBuffer detail, int dw, int dh,
@@ -210,7 +209,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         nativeSetEnvDim(prefs().getInt("envDim", 100) / 100f);   // (el brillo del lugar y del cuarto)
-        Panos.sendScreens();                                          // (los lugares con pantalla: el cine, el hotel)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
         Link.vkey = o -> {
@@ -2454,7 +2452,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("type", "log");
-            o.put("msg", String.format(java.util.Locale.US, "Batería: %d %%%s · %.2f A · %.1f °C · %s", lvl, plugged ? " (cargando)" : "", uA / 1e6, temp, info));
+            int[] cb = nativeControllerBattery();   // (los controles: si el Quest no los cuenta, se dice)
+            String ctl = cb[4] == 0 ? "controles: el Quest no los cuenta" : "controles " + (cb[0] < 0 ? "-" : cb[0] + "%") + " " + (cb[1] < 0 ? "-" : cb[1] + "%");
+            o.put("msg", String.format(java.util.Locale.US, "Batería: %d %%%s · %.2f A · %.1f °C · %s · %s", lvl, plugged ? " (cargando)" : "", uA / 1e6, temp, info, ctl));
             Link.I.send(o.toString());
         } catch (Exception ignored) { }
         ui.postDelayed(this::batteryLog, 30000);

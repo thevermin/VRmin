@@ -47,7 +47,7 @@ final class HomeUi {
         GradientDrawable sb = WidgetKit.panel(c);
         sb.setCornerRadius(dp(c, 30));
         side.setBackground(sb);
-        String[][] t = {{"panel", I18n.t("Apps")}, {"watch", I18n.t("Widgets")}, {"mountain", I18n.t("Lugares")}};
+        String[][] t = {{"panel", I18n.t("Apps")}, {"watch", I18n.t("Widgets")}, {"mountain", I18n.t("Espacios")}};
         for (int i = 0; i < t.length; i++) {
             final int k = i;
             View b = round(c, t[i][0], 46, i == tab ? Color.argb(56, 255, 255, 255) : Color.TRANSPARENT, Color.WHITE, false, v -> tabs.show(k));
@@ -412,7 +412,7 @@ final class HomeUi {
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
         View sw = round(c, "mountain", 34, Color.argb(56, 255, 255, 255), Color.WHITE, false, v -> d.nextEnv.run());
-        sw.setContentDescription(I18n.t("Cambiar de lugar"));
+        sw.setContentDescription(I18n.t("Cambiar de espacio"));
         top.addView(sw, new LinearLayout.LayoutParams(dp(c, 34), dp(c, 34)));
         e.addView(top);
         TextView en = text(c, d.envName, 24, true, false);
@@ -421,7 +421,7 @@ final class HomeUi {
         e.addView(en, enl);
         e.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
         if (d.envIsRoom) {
-            TextView h = text(c, I18n.t("Tocá la montaña para elegir un lugar."), 13, false, true);
+            TextView h = text(c, I18n.t("Tocá la montaña para elegir un espacio."), 13, false, true);
             LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-2, -2);
             hl.bottomMargin = dp(c, 8);
             e.addView(h, hl);

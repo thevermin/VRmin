@@ -9,6 +9,7 @@ final class I18nEn {
     static void fill(Map<String, String> m) {
         m.put("Menú principal", "Main menu");
         m.put("Espacio", "Space");
+        m.put("Espacios", "Spaces");
         m.put("Juego", "Game");
         m.put("Inicio", "Home");
         m.put("Reloj", "Clock");
@@ -47,7 +48,6 @@ final class I18nEn {
         m.put("No", "No");
         m.put("Cerrar", "Close");
         m.put("Apps", "Apps");
-        m.put("Lugares", "Places");
         m.put("Mostrar widgets", "Show widgets");
         m.put("Esconder widgets", "Hide widgets");
         m.put("Tu cuarto", "Your room");
@@ -302,13 +302,12 @@ final class I18nEn {
         m.put("Fotos", "Photos");
         m.put("Música", "Music");
         m.put("Consejos", "Tips");
-        m.put("Tocá la montaña para elegir un lugar.", "Tap the mountain to pick a place.");
-        m.put("Lugares", "Places");
+        m.put("Tocá la montaña para elegir un espacio.", "Tap the mountain to pick a space.");
         m.put("Liviana", "Light");
         m.put("Nítida", "Sharp");
         m.put("Lago", "Lake");
         m.put("Pantalla de la Mac", "Mac screen");
-        m.put("Cambiar de lugar", "Change place");
+        m.put("Cambiar de espacio", "Change space");
         m.put("Elegí el lago para mezclarlo con tu cuarto.", "Pick the lake to blend it with your room.");
         m.put("Grip izquierdo + joystick: perilla", "Left grip + stick: dial");
         m.put("Comprobando…", "Checking…");
@@ -913,11 +912,11 @@ final class I18nEn {
         m.put("Abrí el Inicio", "Open Home");
         m.put("Juntá el pulgar con el meñique de la mano izquierda. Con los controles: tocá el botón de menú izquierdo.", "Touch your left thumb to your left pinky. With controllers: tap the left menu button.");
         m.put("El centro de control", "Control Center");
-        m.put("Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más.", "Look up: a small arrow appears. Tap it for battery, places, the dial and more.");
+        m.put("Mirá hacia arriba: aparece una flechita. Tocala para la batería, el espacio, la perilla y más.", "Look up: a small arrow appears. Tap it for battery, spaces, the dial and more.");
         m.put("Todo delante tuyo", "Everything in front of you");
         m.put("Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú.", "Look down: the pill that appears moves all windows together. Or hold the menu button.");
         m.put("La perilla", "The dial");
-        m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar.", "With controllers, hold the left grip and move the joystick to go from your room to the place.");
+        m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al espacio.", "With controllers, hold the left grip and move the joystick to go from your room to the space.");
         m.put("Siguiente", "Next");
         m.put("Mover", "Move");
         m.put("Agarrá la píldora para mover la ventana. Llevala al borde de otra y se pegan.", "Grab the pill to move the window. Bring it to the edge of another one and they snap together.");
@@ -930,16 +929,16 @@ final class I18nEn {
         m.put("Tu mouse", "Your mouse");
         m.put("Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas. Agarrando la píldora con el mouse, la ruedita la acerca o la aleja.", "Move the mouse past the edge of the screen: it keeps going in space and reaches your other windows. While you hold the pill with the mouse, the scroll wheel brings it closer or farther.");
         m.put("Ver los consejos otra vez", "Show tips again");
-        m.put("Habitación de hotel", "Hotel room");
         m.put("Emular controles hace que el juego crea que tenés otros controles en la mano. Solo sirve en los juegos que se abren sin SteamVR: con SteamVR no cambia nada (ahí los controles los elige SteamVR).", "Emulating controllers makes the game think you're holding other controllers. It only works in games that open without SteamVR: with SteamVR it does nothing (SteamVR picks the controllers there).");
         m.put("Claustro medieval", "Medieval cloister");
         m.put("Noche estrellada", "Starry night");
+        m.put("Vía Láctea", "Milky Way");
         m.put("Modo", "Mode");
         m.put("Oscuro", "Dark");
         m.put("Claro", "Light");
         m.put("Ahorro de batería", "Battery saver");
         m.put("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota.", "Outside games the headset runs at 72 Hz: it lasts much longer and you barely notice.");
-        m.put("Sobre las ventanas y en los lugares. En tu cuarto ya se ven solas.", "Over windows and in places. In your room you already see them.");
+        m.put("Sobre las ventanas y en los espacios. En tu cuarto ya se ven solas.", "Over windows and in spaces. In your room you already see them.");
         m.put("El de los botones, lo elegido, el láser y el puntero.", "Buttons, selections, the laser and the pointer.");
         m.put("Blanco", "White");
         m.put("Buscar", "Search");
@@ -953,7 +952,7 @@ final class I18nEn {
         m.put("Otra pantalla de la Mac, en su propia ventana.", "Another Mac display, in its own window.");
         m.put("Agregar pantalla", "Add display");
         m.put("Mirar y pellizcar", "Look and pinch");
-        m.put("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). El Quest 3 no sigue los ojos: va un punto al centro de lo que mirás.", "No laser: aim with your eyes and pinch to tap (like visionOS). Quest 3 doesn't track eyes: a dot follows the center of your view.");
+        m.put("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). En el Quest Pro sigue tus ojos; en el Quest 3, un punto al centro de lo que mirás.", "No laser: aim with your eyes and pinch to tap (like visionOS). On Quest Pro it follows your eyes; on Quest 3, a dot at the center of your view.");
         m.put("Tu Mac muestra hasta %d cuadros por segundo: Máxima va a %d, Ahorro y Equilibrada a %d.", "Your Mac shows up to %d frames per second: Maximum runs at %d, Saver and Balanced at %d.");
         m.put("Máxima va tan rápido como la pantalla de tu Mac (60 en un Air, 120 en un Pro). Ahorro y Equilibrada, a 60.", "Maximum runs as fast as your Mac's display (60 on an Air, 120 on a Pro). Saver and Balanced, at 60.");
         m.put("Con el ahorro de batería el visor queda en 72 Hz: para verlo a más, apagalo en General.", "With Battery Saver the headset stays at 72 Hz: to see more, turn it off in General.");
@@ -967,7 +966,7 @@ final class I18nEn {
         m.put("Menú mirando la mano", "Menu by looking at your hand");
         m.put("Girar y desplazarte", "Turning and moving");
         m.put("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.", "Game quality is set for all games or per game. It is saved on the Mac.");
-        m.put("Grip izquierdo + joystick: cuánto del lugar se ve sobre tu cuarto.", "Left grip + joystick: how much of the place covers your room.");
+        m.put("Grip izquierdo + joystick: cuánto del espacio se ve sobre tu cuarto.", "Left grip + joystick: how much of the space covers your room.");
         m.put("Dibujá un círculo alrededor de algo (por ejemplo, tu taza) y esa zona se ve hasta que lo apagues.", "Draw a circle around something (like your mug) and that area stays visible until you turn it off.");
         m.put("Mirá el borde de la mano, del lado del meñique, un momento.", "Look at the pinky side of your hand for a moment.");
         m.put("Tu altura y cómo girar y desplazarte en los juegos y en la sala.", "Your height and how to turn and move in games and in the room.");
