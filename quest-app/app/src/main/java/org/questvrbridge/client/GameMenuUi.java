@@ -295,6 +295,10 @@ final class GameMenuUi implements Link.Listener {
                     v.optBoolean("index"), on -> MenuUi.sendAdv(scope, "index", String.valueOf(on)));
             toggle(I18n.t("Emular controles de HTC Vive"), I18n.t("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)") + again,
                     v.optBoolean("vive"), on -> MenuUi.sendAdv(scope, "vive", String.valueOf(on)));
+            // (dicho simple: con SteamVR estas dos opciones no hacen nada)
+            TextView sv = Ui.label(ctx, I18n.t("Emular controles hace que el juego crea que tenés otros controles en la mano. Solo sirve en los juegos que se abren sin SteamVR: con SteamVR no cambia nada (ahí los controles los elige SteamVR)."), 13, Ui.TEXT2, false);
+            sv.setPadding(dp(ctx, 4), dp(ctx, 8), 0, dp(ctx, 6));
+            left.addView(sv);
         }
         right.addView(Ui.section(ctx, I18n.t("Rendimiento")));
         int sc = (int) Math.round(v.optDouble("scale", 1) * 100), fk = (int) Math.round(v.optDouble("fovk", 1) * 100);

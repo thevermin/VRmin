@@ -196,6 +196,7 @@ func pickLocalGame(_ m: AppModel) {
 struct LibraryView: View {
     @EnvironmentObject var m: AppModel
     @Binding var gameAdv: SteamGame?
+    var onBack: (() -> Void)? = nil   // (VRmin OS: la Biblioteca ocupa toda la ventana; «Volver» lleva al Inicio)
     @State private var query = ""
     @State private var selectedID: String? = nil
     @AppStorage("libraryOrder") private var order = "nombre"   // nombre o recientes
@@ -231,22 +232,89 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        // (VRmin OS: sin la lista de la izquierda —con la barra lateral del Host quedaban dos columnas—: la búsqueda, VR o
-        //  planos y «Agregar un juego» van arriba de la grilla)
-        ZStack {
-            if let g = selected {
-                GameDetail(game: g, gameAdv: $gameAdv) { select(nil) }
-                    .id(g.id)   // (cada juego, su propia página: si no, quedaban datos del anterior)
-                    .transition(.opacity.combined(with: .offset(y: 24)))
-            } else {
-                grid.transition(.opacity)
+        // Como Ajustes: a la izquierda la lista de tus juegos (con «Volver» arriba), a la derecha la grilla o la página
+        // del juego elegido
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(Theme.line).frame(width: 1)
+            ZStack {
+                if let g = selected {
+                    GameDetail(game: g, gameAdv: $gameAdv) { select(nil) }
+                        .id(g.id)   // (cada juego, su propia página: si no, quedaban datos del anterior)
+                        .transition(.opacity.combined(with: .offset(y: 24)))
+                } else {
+                    grid.transition(.opacity)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            .safeAreaInset(edge: .bottom, spacing: 0) { DownloadsBar() }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-        .safeAreaInset(edge: .bottom, spacing: 0) { DownloadsBar() }
         .onAppear {
             AccountGames.shared.start(steamDir: m.steamapps.deletingLastPathComponent(), cache: m.data.appendingPathComponent("tienda_cache.json"))
         }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let onBack {   // (como en Ajustes: «Volver» lleva al Inicio)
+                Button(action: onBack) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                        Text(L("Volver")).font(.system(size: 14))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                .padding(.top, 34).padding(.bottom, 8)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
+                TextField(L("Buscar en tu biblioteca"), text: $query).textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
+            Picker("", selection: $kind) {
+                Text("VR").tag("vr")
+                Text(L("Planos")).tag("plano")
+            }
+            .pickerStyle(.segmented).labelsHidden().padding(.top, 6)
+            Text(L("JUEGOS · %d", games.count)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text2)
+                .padding(.top, 4).padding(.leading, 4)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(games) { g in
+                        Button { select(g) } label: {
+                            HStack(spacing: 8) {
+                                Group {
+                                    if g.exe != nil { Rectangle().fill(nameGradient(g.name)) }
+                                    else { AsyncImage(url: steamArt(g.id, "capsule_sm_120.jpg")) { i in i.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.white.opacity(0.08) } }
+                                }
+                                .frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 4))
+                                Text(g.name).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if isOpen(g) { Circle().fill(Theme.amber).frame(width: 6, height: 6) }
+                            }
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(selectedID == g.id ? Theme.text : Theme.text2)
+                            .opacity(g.inLibrary ? 1 : 0.6)
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(Capsule(style: .continuous).fill(selectedID == g.id ? Color.white.opacity(0.12) : .clear))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(g.name)
+                    }
+                }
+            }
+            Button { pickLocalGame(m) } label: { Label(L("Agregar un juego"), systemImage: "plus") }
+                .buttonStyle(Pill()).help(L("Un juego de fuera de Steam: elegís su .exe (o su .bat)"))
+        }
+        .padding(.horizontal, 10).padding(.bottom, 12)
+        .frame(width: 240)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.white.opacity(0.025))
     }
 
     private var grid: some View {
@@ -269,26 +337,7 @@ struct LibraryView: View {
                     .pickerStyle(.menu).fixedSize()
                 }
                 Text(m.steamRunning ? L("Tus juegos, listos para el Quest") : L("Tus juegos. Los de Steam necesitan que Steam esté abierto."))
-                    .font(.callout).foregroundStyle(Theme.text2).padding(.bottom, 4)
-                // buscar, VR o planos, y agregar un juego de fuera de Steam
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
-                        TextField(L("Buscar en tu biblioteca"), text: $query).textFieldStyle(.plain)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
-                    .frame(maxWidth: 280)
-                    Picker("", selection: $kind) {
-                        Text("VR").tag("vr")
-                        Text(L("Planos")).tag("plano")
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    Spacer()
-                    Button { pickLocalGame(m) } label: { Label(L("Agregar un juego"), systemImage: "plus") }
-                        .buttonStyle(Pill()).help(L("Un juego de fuera de Steam: elegís su .exe (o su .bat)"))
-                }
-                .padding(.bottom, 10)
+                    .font(.callout).foregroundStyle(Theme.text2).padding(.bottom, 10)
                 if !m.steamRunning && m.steamInstalled {
                     HStack {
                         Image(systemName: "info.circle").foregroundStyle(Theme.amber)
@@ -312,7 +361,7 @@ struct LibraryView: View {
                 }
                 .padding(.vertical, 8)
             }
-            .padding(24)
+            .padding(24).padding(.top, 20)
         }
         .onAppear { if let id = lastOpenedID { proxy.scrollTo(id, anchor: .center) } }
         }

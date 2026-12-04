@@ -25,7 +25,7 @@ final class Tips {
     // ---------------------------------------------------------------- las tarjetas de bienvenida
     static final int A_HOME = 0, A_CONTROL = 1, A_MOVE_ALL = 2, A_DIAL = 3;
     static final String[][] INTRO = {
-            {"Abrí el Inicio", "Mirá la palma de tu mano y juntá el pulgar con el meñique. Con los controles: tocá el botón de menú izquierdo."},
+            {"Abrí el Inicio", "Juntá el pulgar con el meñique de la mano izquierda. Con los controles: tocá el botón de menú izquierdo."},
             {"El centro de control", "Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más."},
             {"Todo delante tuyo", "Mirá hacia abajo: la píldora que aparece mueve todas las ventanas juntas. O mantené el botón de menú."},
             {"La perilla", "Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar."},
@@ -174,7 +174,7 @@ final class Tips {
             line.setStrokeWidth(3.5f * u);
             float cx = w / 2, cy = h / 2;
             if (kind == A_HOME) {
-                // una mano con la palma hacia vos: el pulgar y el meñique (en color) se juntan sobre la palma, un pulso
+                // la mano izquierda, con la palma hacia vos: el pulgar y el meñique (en color) se juntan sobre la palma, un pulso
                 // donde se tocan, y aparece el Inicio. Los otros dedos, apagados, para que se note cuáles importan.
                 float pinch = ease(k(0.2f, 0.4f, t)) * (1 - ease(k(0.82f, 0.95f, t)));
                 float hx = cx - 26 * u, hy = cy + 24 * u;   // (el centro de la palma)

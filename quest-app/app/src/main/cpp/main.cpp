@@ -2485,8 +2485,9 @@ void main() {
         tc = clamp(tc, vec2(off, 0.0) + halfTexel, vec2(off + sx, sy) - halfTexel);
     } else if (!stereo) {
         // (el búfer del decodificador es más grande que la imagen —se redondea a múltiplos de 16— y lo que sobra es
-        //  verde: en el último píxel de la imagen, el filtro mezclaba la mitad de esa fila verde y se veía un borde)
-        highp vec2 h = 0.5 / vec2(textureSize(tex, 0));
+        //  verde: en el último píxel de la imagen, el filtro mezclaba esa fila verde y se veía un borde. El color va a
+        //  la mitad de resolución: hace falta un píxel entero de margen, no medio —con medio, arriba seguía verde—)
+        highp vec2 h = 1.0 / vec2(textureSize(tex, 0));
         tc = clamp(tc, vec2(off, 0.0) + h, vec2(off + sx, sy) - h);
     }
     vec4 t4 = videoSample(tc);
@@ -2861,38 +2862,27 @@ static bool initXR(App &app) {
     auto suggestProfile = [&](const char *profile) {
         std::vector<XrActionSuggestedBinding> b;
         auto sug = [&](XrAction act, const char *pth) { b.push_back({act, path(app, pth)}); };
-        const bool simple = strcmp(profile, "/interaction_profiles/khr/simple_controller") == 0;
         for (const char *h : {"left", "right"}) {
             std::string base = std::string("/user/hand/") + h;
             sug(app.aGrip, (base + "/input/grip/pose").c_str());
             sug(app.aAim, (base + "/input/aim/pose").c_str());
             sug(app.aHaptic, (base + "/output/haptic").c_str());
-            if (simple) {
-                sug(app.aTrigger, (base + "/input/select/click").c_str());
-                sug(app.aA, (base + "/input/select/click").c_str());
-            } else {
-                sug(app.aTrigger, (base + "/input/trigger/value").c_str());
-                sug(app.aTrigTouch, (base + "/input/trigger/touch").c_str());
-                sug(app.aSqueeze, (base + "/input/squeeze/value").c_str());
-                sug(app.aStick, (base + "/input/thumbstick").c_str());
-                sug(app.aStickClick, (base + "/input/thumbstick/click").c_str());
-                sug(app.aStickTouch, (base + "/input/thumbstick/touch").c_str());
-            }
+            sug(app.aTrigger, (base + "/input/trigger/value").c_str());
+            sug(app.aTrigTouch, (base + "/input/trigger/touch").c_str());
+            sug(app.aSqueeze, (base + "/input/squeeze/value").c_str());
+            sug(app.aStick, (base + "/input/thumbstick").c_str());
+            sug(app.aStickClick, (base + "/input/thumbstick/click").c_str());
+            sug(app.aStickTouch, (base + "/input/thumbstick/touch").c_str());
         }
-        if (!simple) {
-            sug(app.aA, "/user/hand/left/input/x/click");
-            sug(app.aB, "/user/hand/left/input/y/click");
-            sug(app.aATouch, "/user/hand/left/input/x/touch");
-            sug(app.aBTouch, "/user/hand/left/input/y/touch");
-            sug(app.aMenu, "/user/hand/left/input/menu/click");
-            sug(app.aA, "/user/hand/right/input/a/click");
-            sug(app.aB, "/user/hand/right/input/b/click");
-            sug(app.aATouch, "/user/hand/right/input/a/touch");
-            sug(app.aBTouch, "/user/hand/right/input/b/touch");
-        } else {
-            sug(app.aMenu, "/user/hand/left/input/menu/click");
-            sug(app.aB, "/user/hand/right/input/menu/click");
-        }
+        sug(app.aA, "/user/hand/left/input/x/click");
+        sug(app.aB, "/user/hand/left/input/y/click");
+        sug(app.aATouch, "/user/hand/left/input/x/touch");
+        sug(app.aBTouch, "/user/hand/left/input/y/touch");
+        sug(app.aMenu, "/user/hand/left/input/menu/click");
+        sug(app.aA, "/user/hand/right/input/a/click");
+        sug(app.aB, "/user/hand/right/input/b/click");
+        sug(app.aATouch, "/user/hand/right/input/a/touch");
+        sug(app.aBTouch, "/user/hand/right/input/b/touch");
         XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
         sb.interactionProfile = path(app, profile);
         sb.countSuggestedBindings = (uint32_t)b.size();
@@ -2905,7 +2895,8 @@ static bool initXR(App &app) {
     suggestProfile("/interaction_profiles/oculus/touch_controller");
     suggestProfile("/interaction_profiles/bytedance/pico4_controller");
     suggestProfile("/interaction_profiles/bytedance/pico_neo3_controller");
-    suggestProfile("/interaction_profiles/khr/simple_controller");
+    // (sin el «control simple» de Khronos: el Quest lo usa para hacer pasar tus manos por controles, y entonces VRmin
+    //  creía que tenías controles en la mano —dibujaba controles en vez de tus manos y no andaban los gestos—)
     XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     at.countActionSets = 1;
     at.actionSets = &app.actionSet;
@@ -3024,7 +3015,7 @@ struct RealHands {
 static RealHands g_rh;
 static bool g_kbWant = false;   // VRmin OS: estás escribiendo: hace falta el passthrough para ver tu teclado
 // VRmin OS: tus manos (y el teclado) con el passthrough de Meta en vez de las cámaras de VRmin: sin límite, todo el campo
-static bool g_handsMeta = true;
+static bool g_handsMeta = false;   // (VRmin OS: las manos, los controles y el teclado con las cámaras de VRmin —gasta mucha menos batería—; el passthrough de Meta, solo para ver tu cuarto)
 static bool g_camWanted = false;   // (tus manos se deberían ver ahora)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeTyping(JNIEnv *, jclass) { g_typingUntil = nowMs() + 2500; }
@@ -4124,7 +4115,7 @@ static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
 static bool fixedScreenEnv();
-static GLint cVP = -1, cMdl = -1, cCam = -1, cEye = -1, cSrgb = -1, cDepthOnly = -1, cLim = -1, cTex = -1, cFadeP = -1, cFadeD = -1, cSat = -1, cSoft = -1, cFlat = -1;
+static GLint cVP = -1, cMdl = -1, cCam = -1, cEye = -1, cSrgb = -1, cDepthOnly = -1, cLim = -1, cTex = -1, cFadeP = -1, cFadeD = -1, cSat = -1, cSoft = -1, cFlat = -1, cBright = -1;
 static std::atomic<float> g_handSat{0.8f};    // saturación de las manos (ajuste del usuario)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetHandSat(JNIEnv *, jclass, jfloat s) { g_handSat = std::max(0.f, std::min(2.f, (float)s)); }
@@ -4167,6 +4158,7 @@ uniform vec2 lim;
 uniform vec4 fadeP;        // antebrazo: desde dónde (xyz) y hasta qué largo (w) se ve
 uniform vec3 fadeD;
 uniform float sat;         // saturación (el usuario la ajusta)
+uniform float bright;      // VRmin OS: el brillo del Centro de control (tus manos no bajan de 20 %)
 uniform float soft;        // suavidad del borde (0 a 1)
 uniform float flatSurf;    // 1: superficie plana (portal): sin borde por ángulo, solo el difuminado propio
 uniform float onlyOver;    // 1: sala passthrough: solo se dibuja delante de una pantalla (afuera ya se ve tu mano real)
@@ -4248,7 +4240,7 @@ void main() {
     float l = dot(c, vec3(0.299, 0.587, 0.114));
     c = clamp(mix(vec3(l), c, sat), 0.0, 1.0);
     if (srgb > 0.5) c = pow(c, vec3(2.2));
-    color = vec4(c, 1.0);
+    color = vec4(c * bright, 1.0);
 })";
     g_camProg = glCreateProgram();
     glAttachShader(g_camProg, compileShader(GL_VERTEX_SHADER, vs));
@@ -4260,6 +4252,7 @@ void main() {
     cEye = glGetUniformLocation(g_camProg, "eye"); cSrgb = glGetUniformLocation(g_camProg, "srgb"); cDepthOnly = glGetUniformLocation(g_camProg, "depthOnly");
     cLim = glGetUniformLocation(g_camProg, "lim"); cTex = glGetUniformLocation(g_camProg, "cam");
     cSat = glGetUniformLocation(g_camProg, "sat");
+    cBright = glGetUniformLocation(g_camProg, "bright");
     cOnlyOver = glGetUniformLocation(g_camProg, "onlyOver"); cNRect = glGetUniformLocation(g_camProg, "nRect");
     cRc = glGetUniformLocation(g_camProg, "rc"); cRa = glGetUniformLocation(g_camProg, "ra"); cRb = glGetUniformLocation(g_camProg, "rb");
     cSoft = glGetUniformLocation(g_camProg, "soft");
@@ -4428,6 +4421,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     glUniform1f(cSrgb, app.srgb ? 1.f : 0.f);
     glUniform2f(cLim, F.sx, F.sy);
     glUniform1f(cSat, g_handSat.load());
+    glUniform1f(cBright, g_inGameNow ? 1.f : std::max(0.2f, g_envDim.load()));
     glUniform1f(cSoft, g_edgeSoft.load());
     glUniform1f(cFlat, 0.f);
     {   // tu teclado real (si se ve): ahí la mano dibujada se aparta

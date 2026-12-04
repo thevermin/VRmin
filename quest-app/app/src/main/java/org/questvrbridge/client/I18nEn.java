@@ -918,7 +918,7 @@ final class I18nEn {
         m.put("El monitor virtual también se va a cerrar.", "The virtual display will close too.");
         m.put("Cerrar las dos", "Close both");
         m.put("Abrí el Inicio", "Open Home");
-        m.put("Mirá la palma de tu mano y juntá el pulgar con el meñique. Con los controles: tocá el botón de menú izquierdo.", "Look at your palm and touch your thumb to your pinky. With controllers: tap the left menu button.");
+        m.put("Juntá el pulgar con el meñique de la mano izquierda. Con los controles: tocá el botón de menú izquierdo.", "Touch your left thumb to your left pinky. With controllers: tap the left menu button.");
         m.put("El centro de control", "Control Center");
         m.put("Mirá hacia arriba: aparece una flechita. Tocala para la batería, el lugar, la perilla y más.", "Look up: a small arrow appears. Tap it for battery, places, the dial and more.");
         m.put("Todo delante tuyo", "Everything in front of you");
@@ -937,6 +937,7 @@ final class I18nEn {
         m.put("Tu mouse", "Your mouse");
         m.put("Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas. Agarrando la píldora con el mouse, la ruedita la acerca o la aleja.", "Move the mouse past the edge of the screen: it keeps going in space and reaches your other windows. While you hold the pill with the mouse, the scroll wheel brings it closer or farther.");
         m.put("Ver los consejos otra vez", "Show tips again");
+        m.put("Emular controles hace que el juego crea que tenés otros controles en la mano. Solo sirve en los juegos que se abren sin SteamVR: con SteamVR no cambia nada (ahí los controles los elige SteamVR).", "Emulating controllers makes the game think you're holding other controllers. It only works in games that open without SteamVR: with SteamVR it does nothing (SteamVR picks the controllers there).");
         m.put("Claustro medieval", "Medieval cloister");
         m.put("Noche estrellada", "Starry night");
         m.put("Modo", "Mode");

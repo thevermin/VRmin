@@ -1467,6 +1467,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if tab == "ajustes" { SettingsView(onBack: { tab = "inicio" }) }
+            else if tab == "biblioteca" { LibraryView(gameAdv: $gameAdv, onBack: { tab = "inicio" }) }
             else { mainView }
         }
         .ignoresSafeArea(.container, edges: .top)   // (sin la franja vacía arriba: el contenido llega hasta el borde)
@@ -1497,7 +1498,6 @@ struct ContentView: View {
                     notices.padding(.horizontal, 24).padding(.top, 20)
                 }
                 switch tab {
-                case "biblioteca": LibraryView(gameAdv: $gameAdv)
                 case "tienda": StoreView()
                 default:
                     // (toda la pestaña se desplaza: así los juegos se ven enteros, sin una lista chica con su propia barra)
@@ -2122,9 +2122,10 @@ struct AdvancedBlock: View {
             Toggle(L("Emular controles de HTC Vive"), isOn: Binding(get: { vive && !steamvr }, set: { v in m.setAdv(key) { $0.vive = v; if v { $0.index = false } } })).toggleStyle(.switch)
                 .help(L("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)"))
                 .disabled(steamvr)
-            if steamvr {
-                Text(L("Con SteamVR real los controles los maneja SteamVR (sus perfiles de controles, en su menú).")).font(.caption).foregroundStyle(Theme.text2)
-            }
+            // (dicho simple: con SteamVR estas dos opciones no hacen nada)
+            Text(steamvr ? L("Con SteamVR real los controles los maneja SteamVR (sus perfiles de controles, en su menú).")
+                         : L("Emular controles hace que el juego crea que tenés otros controles en la mano. Solo sirve en los juegos que se abren sin SteamVR: con SteamVR no cambia nada (ahí los controles los elige SteamVR)."))
+                .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             Text(L("Hay que volver a abrir el juego para que se aplique.")).font(.caption).foregroundStyle(Theme.text2)
         }
     }
@@ -2289,10 +2290,11 @@ struct SettingsView: View {
     // Como los Ajustes del visor (y de visionOS): las categorías a la izquierda, con «atrás» arriba, y a la derecha lo de
     // la categoría elegida
     @State private var cat = "calidad"
-    private let cats: [(id: String, name: String, icon: String)] = [
-        ("calidad", "Calidad", "dial.medium"), ("sonido", "Sonido y micrófono", "speaker.wave.2"),
-        ("rendimiento", "Rendimiento", "speedometer"), ("general", "General", "gearshape"),
-        ("steam", "Steam", "gamecontroller"), ("acerca", "Acerca de VRmin Host", "info.circle")]
+    // (separadas: lo de los juegos y lo de esta Mac)
+    private let cats: [(id: String, name: String, icon: String, group: String)] = [
+        ("calidad", "Calidad", "dial.medium", "Juegos"), ("rendimiento", "Rendimiento", "speedometer", "Juegos"),
+        ("sonido", "Sonido y micrófono", "speaker.wave.2", "Juegos"), ("steam", "Steam", "gamecontroller", "Juegos"),
+        ("general", "General", "gearshape", "Esta Mac"), ("acerca", "Acerca de VRmin Host", "info.circle", "Esta Mac")]
 
     @ViewBuilder private var catContent: some View {
         switch cat {
@@ -2461,7 +2463,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain).keyboardShortcut(.cancelAction)
                 .padding(.top, 34)
                 Text(L("Ajustes")).font(.system(size: 22, weight: .bold)).padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
-                ForEach(cats, id: \.id) { c in
+                ForEach(Array(cats.enumerated()), id: \.element.id) { i, c in
+                    if i == 0 || cats[i - 1].group != c.group {
+                        Text(L(c.group)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text2)
+                            .padding(.horizontal, 12).padding(.top, i == 0 ? 0 : 14).padding(.bottom, 2)
+                    }
                     Button { cat = c.id } label: {
                         HStack(spacing: 10) {
                             Image(systemName: c.icon).frame(width: 20)
