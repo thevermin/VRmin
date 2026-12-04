@@ -2726,6 +2726,15 @@ static XrAction makeAction(App &app, const char *name, XrActionType type) {
 
 static void realHandsInit(App &app);   // (más abajo: manos reales)
 
+// (las extensiones de OpenXR que tiene este visor: van una vez al registro de la Mac, para saber qué se puede usar)
+static std::mutex g_xrExtsLock;
+static std::string g_xrExts;
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeXrExtensions(JNIEnv *env, jclass) {
+    std::lock_guard<std::mutex> lk(g_xrExtsLock);
+    return env->NewStringUTF(g_xrExts.c_str());
+}
+
 static bool initXR(App &app) {
     PFN_xrInitializeLoaderKHR initLoader = nullptr;
     xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&initLoader);
@@ -2739,6 +2748,7 @@ static bool initXR(App &app) {
     xrEnumerateInstanceExtensionProperties(nullptr, 0, &n, nullptr);
     std::vector<XrExtensionProperties> exts(n, {XR_TYPE_EXTENSION_PROPERTIES});
     xrEnumerateInstanceExtensionProperties(nullptr, n, &n, exts.data());
+    { std::lock_guard<std::mutex> lk(g_xrExtsLock); g_xrExts.clear(); for (auto &e : exts) { if (!g_xrExts.empty()) g_xrExts += " "; g_xrExts += e.extensionName; } }
 
     std::vector<const char *> enable = { XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME };
     if (hasExt(exts, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) { enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME); app.hasRefresh = true; }
@@ -7989,6 +7999,7 @@ static bool placeMonitor(App &app, UiPanel *p) {
     return true;
 }
 
+static float chromeK(const UiPanel *p);
 static void placePanel(App &app, UiPanel *p) {
     if (p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí

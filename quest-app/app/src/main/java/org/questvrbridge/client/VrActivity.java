@@ -127,6 +127,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEyeAllowed(boolean on);   // Quest Pro: permiso para seguir los ojos
     static native void nativeSetDialogUnder(int id);      // la ventanita de aviso va debajo de esa pantalla (0: delante tuyo)
+    static native String nativeXrExtensions();             // (las extensiones de OpenXR del visor, para el registro)
     static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der, si el Quest la cuenta
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetEnvDim(float b);
@@ -2438,6 +2439,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// VRmin OS: registro de la batería, cada 30 s en el registro de la Mac: el %, cuánta corriente se está gastando, la
     /// temperatura y qué estaba prendido (así se ve qué gasta más)
     private long lastDeskFrames = -1;
+    private boolean xrExtsLogged = false;
     private void batteryLog() {
         try {
             android.content.Intent bi = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
@@ -2456,6 +2458,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("type", "log");
+            if (!xrExtsLogged && Link.I.isConnected()) {   // (una vez: qué puede este visor)
+                xrExtsLogged = true;
+                try { Link.I.send(new org.json.JSONObject().put("type", "log").put("msg", "Extensiones OpenXR: " + nativeXrExtensions()).toString()); } catch (Exception ignored) { }
+            }
             int[] cb = nativeControllerBattery();   // (los controles: si el Quest no los cuenta, se dice)
             String ctl = cb[4] == 0 ? "controles: el Quest no los cuenta" : "controles " + (cb[0] < 0 ? "-" : cb[0] + "%") + " " + (cb[1] < 0 ? "-" : cb[1] + "%");
             o.put("msg", String.format(java.util.Locale.US, "Batería: %d %%%s · %.2f A · %.1f °C · %s · %s", lvl, plugged ? " (cargando)" : "", uA / 1e6, temp, info, ctl));
