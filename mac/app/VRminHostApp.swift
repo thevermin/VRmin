@@ -2512,7 +2512,7 @@ struct SettingsView: View {
 struct WhatsNewSheet: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
-    private struct Entry: Decodable, Identifiable { let version: String; let date: String; let beta: Bool; let notes: String; var id: String { version } }
+    private struct Entry: Decodable, Identifiable { let version: String; let date: String; let beta: Bool; let title: String?; let notes: String; var id: String { version } }
 
     private static func parts(_ v: String) -> [Int] { v.split(separator: ".").map { Int($0) ?? 0 } }
     private static func atMost(_ a: String, _ b: String) -> Bool {
@@ -2558,7 +2558,7 @@ struct WhatsNewSheet: View {
                     ForEach(entries) { e in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("VRmin \(e.version)").font(.system(size: 17, weight: .semibold))
+                                Text("VRmin \(e.version)" + (e.title.map { " · \($0)" } ?? "")).font(.system(size: 17, weight: .semibold))
                                 if e.beta { Text("Beta").font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2)
                                     .background(Capsule().fill(Theme.amber.opacity(0.2))).foregroundStyle(Theme.amberText) }
                                 Spacer()
