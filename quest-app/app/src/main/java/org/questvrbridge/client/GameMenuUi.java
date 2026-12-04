@@ -199,6 +199,8 @@ final class GameMenuUi implements Link.Listener {
         left.addView(hint);
 
         left.addView(Ui.section(ctx, I18n.t("Ajustes")));
+        // Los mismos ajustes de realidad mixta que en Ajustes, sin salir del juego (solo Pico)
+        if (VrActivity.isPico()) MrUi.add(ctx, left, prefs(), () -> { drawnKey = ""; render(); });
         LinearLayout hn = Ui.row(ctx, "hand", I18n.t("Manos y láser"),
                 prefs().getBoolean("handGestures", true) ? I18n.t("Jugar con las manos · ángulo de las manos del juego") : I18n.t("Jugar con las manos: apagado"));
         hn.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));

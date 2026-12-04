@@ -8,6 +8,23 @@ final class I18nEn {
 
     static void fill(Map<String, String> m) {
         m.put("Menú principal", "Main menu");
+        m.put("Realidad mixta (Pico 4)", "Mixed reality (Pico 4)");
+        m.put("Jugar en tu cuarto (MR · Pico 4)", "Play in your room (MR · Pico 4)");
+        m.put("En el juego poné de fondo el color %s: ese color se vuelve transparente y se ve tu cuarto real.",
+                "In the game, set the background to %s: that color becomes transparent and you see your real room.");
+        m.put("Color exacto (RGB)", "Exact color (RGB)");
+        m.put("Parecido (umbral)", "Similarity (threshold)");
+        m.put("Cuánto se parece al color elegido para sacarlo. Si queda fondo, subilo.", "How close to the chosen color it must be to cut it out. Raise it if background remains.");
+        m.put("Suavidad del borde", "Edge smoothness");
+        m.put("Ancho del borde entre el fondo y los objetos.", "Width of the transition between the background and objects.");
+        m.put("Quitar el halo de color", "Spill reduction");
+        m.put("Si los objetos tienen un borde verde, subilo hasta que desaparezca.", "If objects have a green fringe, raise it until it disappears.");
+        m.put("Opacidad", "Opacity");
+        m.put("100%: el fondo desaparece del todo. Menos: se mezcla con tu cuarto.", "100%: the background disappears completely. Lower: it blends with your room.");
+        m.put("Azul", "Blue");
+        m.put("Magenta", "Magenta");
+        m.put("Negro", "Black");
+        m.put("Blanco", "White");
         m.put("Carga\nEl vacío de la pantalla de carga", "Loading\nThe loading screen's void");
         m.put("Entrando en VR…", "Entering VR…");
         m.put("Abriendo el juego…", "Opening the game…");

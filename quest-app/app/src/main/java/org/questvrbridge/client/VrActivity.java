@@ -62,6 +62,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetFrameGen(int mode);
     static native void nativeSetLaserNoTouch(boolean on);
     static native void nativeSetPortal(boolean on);
+    static native void nativeSetMr(boolean on, int r, int g, int b, float sim, float soft, float spill, float opa);
+    static native boolean nativeIsPico();
     static native void nativeSetImage(float b, float c, float s, float sharp, float warm);
     static native void nativeSetSgsr(boolean on);
     static native void nativeSetHud(int id);
@@ -102,6 +104,21 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (i.getBooleanExtra("vigia", false)) setVigia(true);
     }
     static void setVigia(boolean on) { vigiaOn = on; vigiaSince = SystemClock.uptimeMillis(); nativeSetVigia(on); }
+
+    /// Los ajustes de realidad mixta se muestran solo en Pico (alpha blend nativo).
+    /// El hilo nativo puede tardar en averiguarlo: mientras sea falso se vuelve a preguntar.
+    private static boolean pico = false;
+    static boolean isPico() { if (!pico) pico = nativeIsPico(); return pico; }
+
+    /// Juegos en realidad mixta: el mismo color de fondo se pone en el juego y acá
+    static void applyMr(android.content.SharedPreferences pr) {
+        int rgb = pr.getInt("mrColor", 0x00FF00);
+        nativeSetMr(pr.getBoolean("mrOn", false), (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255,
+                pr.getInt("mrSim", 10) * 0.003f,
+                pr.getInt("mrSoft", 7) * 0.003f,
+                pr.getInt("mrSpill", 80) * 0.01f,
+                pr.getInt("mrOpa", 100) * 0.01f);
+    }
     static native void nativeSetLocomotion(int turnMode, int snapDeg, int turnSpeed, int moveMode, float moveSpeed, boolean vignette);
     static native void nativeCurvePanel(int id);
     static native void nativeSetCurve(int id, float amount);
@@ -175,6 +192,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         applyGestures();
         nativeSetHandMove(prefs().getBoolean("handMove", true));
         nativeSetFrameGen(0);   // (generar cuadros: apagado; no mejoraba lo que se ve)
+        applyMr(prefs());
         setLocomotion();
         // Cable USB-C (Horizon OS 2.5+): si está, la Mac se encuentra y se conecta por ahí
         UsbLink.I.start(this, (h, ifn) -> nativeSetUsbNet(h, ifn));
