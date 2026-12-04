@@ -4828,6 +4828,7 @@ final class NativeLink {
     private var needKey = true
     private var keyAsked = false   // (ya se pidió el cuadro completo para cuando la cola baje)
     private let sendQueue = DispatchQueue(label: "native-send", qos: .userInteractive)
+    private var urgent: [(data: Data, size: Int, fd: Int32)] = [], normal: [(data: Data, size: Int, fd: Int32)] = []
     private let shared: Shared
     private var statSent = 0, statDropped = 0, statWaitKey = 0
     var onConnect: (() -> Void)?
@@ -4874,11 +4875,19 @@ final class NativeLink {
         let size = p.count + 4
         pending += size
         let f = fd
+        // (los mensajes cortos —el mouse, el teclado, los clics, el estado— pasan adelante del video que está esperando:
+        //  en fila detrás de hasta 4 MB de video, el mouse en el visor llegaba tarde y de a saltos)
+        var framed = Data(count: 4)
+        framed.withUnsafeMutableBytes { $0.storeBytes(of: UInt32(p.count).bigEndian, as: UInt32.self) }
+        framed.append(p)
+        if t == 3 { urgent.append((framed, size, f)) } else { normal.append((framed, size, f)) }
         lock.unlock()
         sendQueue.async { [self] in
-            var len = UInt32(p.count).bigEndian
-            var buf = Data(bytes: &len, count: 4)
-            buf.append(p)
+            // (cada vez se manda uno: el más urgente que esté esperando)
+            lock.lock()
+            let next = urgent.isEmpty ? normal.removeFirst() : urgent.removeFirst()
+            lock.unlock()
+            let buf = next.data, size = next.size, f = next.fd
             let ok = buf.withUnsafeBytes { raw -> Bool in
                 var off = 0
                 while off < raw.count {
