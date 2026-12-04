@@ -2488,15 +2488,6 @@ struct SettingsView: View {
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.line))
                 }
                 Spacer()
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .foregroundStyle(cat == c.id ? Theme.text : Theme.text2)
-                        .background(Capsule(style: .continuous).fill(cat == c.id ? Color.white.opacity(0.12) : .clear))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
             }
             .padding(.horizontal, 10).padding(.bottom, 14)
             .frame(width: 230)
