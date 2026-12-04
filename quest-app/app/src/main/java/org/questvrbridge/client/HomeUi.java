@@ -501,8 +501,9 @@ final class HomeUi {
         sl.topMargin = dp(c, 12);
         card.addView(sv, sl);
         outer.addView(card, new LinearLayout.LayoutParams(dp(c, 460), dp(c, CC_CARD_H)));
-        View x = round(c, "close", 36, Color.argb(56, 30, 30, 34), Color.WHITE, false, v -> close.run());
-        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+        // (la X más grande y más marcada que la del centro de control: debajo de la pantalla virtual costaba verla)
+        View x = round(c, "close", 48, Color.argb(120, 30, 30, 34), Color.WHITE, false, v -> close.run());
+        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(dp(c, 48), dp(c, 48));
         xl.topMargin = dp(c, 12);
         outer.addView(x, xl);
         return outer;
@@ -651,7 +652,7 @@ final class HomeUi {
     }
 
     static int controlW() { return 3 * CC_CARD_W + 2 * CC_GAP; }
-    static int controlH() { return CC_CARD_H + 12 + 34; }
+    static int controlH() { return CC_CARD_H + 12 + 50; }   // (con lugar para la X de la pantalla virtual, que es más grande)
 
     private static LinearLayout card(Context c) {
         LinearLayout l = new LinearLayout(c);

@@ -196,11 +196,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // VRmin OS: la pantalla principal de la Mac no se abre sola; aparece cuando te conectás a la Mac (o con «Mac» en el
         // dock). El menú va aparte, en su propio panel (el botón Inicio del dock).
         nativeSetLayoutFile(new java.io.File(getFilesDir(), "espacio.txt").getAbsolutePath());   // (dónde dejaste cada cosa en cada cuarto)
-        // Como en visionOS: arranca en el último lugar que elegiste (la Playa la primera vez), pero en 0%:
-        // ves tu cuarto y con la perilla (grip izquierdo + joystick) lo vas trayendo
-        int env0 = prefs().getInt("lastPlace", 10);
-        if (!Panos.isPlace(env0)) env0 = 10;
-        prefs().edit().putInt("env", env0).putInt("lastPlace", env0).putInt("envBlend", 0).apply();
+        // Arranca directo en el espacio de la última vez, entero (la Playa la primera vez; si estabas en tu cuarto, tu cuarto)
+        int env0 = prefs().getInt("env", 10);
+        if (env0 != Panos.ROOM && !Panos.isPlace(env0)) env0 = Panos.isPlace(prefs().getInt("lastPlace", 10)) ? prefs().getInt("lastPlace", 10) : 10;
+        prefs().edit().putInt("env", env0).putInt("envBlend", 100).apply();
+        if (Panos.isPlace(env0)) prefs().edit().putInt("lastPlace", env0).apply();
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));

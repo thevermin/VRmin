@@ -2555,8 +2555,9 @@ void main() {
         //  pantalla completa se veía verde, rojo o azul— en vez de blanco)
         // VRmin OS: como el vidrio de las otras ventanas: el borde brilla más arriba y apenas a los costados y abajo
         highp float ty = clamp((uv.y - crect.y) / max(1e-4, crect.w - crect.y), 0.0, 1.0);
-        float shine = ty < 0.3 ? mix(0.59, 0.18, ty / 0.3) : ty < 0.75 ? mix(0.18, 0.10, (ty - 0.3) / 0.45) : mix(0.10, 0.27, (ty - 0.75) / 0.25);
-        float rim = (1.0 - smoothstep(0.0, corner.y, -d)) * shine;
+        float shine = ty < 0.3 ? mix(0.72, 0.26, ty / 0.3) : ty < 0.75 ? mix(0.26, 0.17, (ty - 0.3) / 0.45) : mix(0.17, 0.36, (ty - 0.75) / 0.25);
+        // (afuera el brillo; un poco más adentro, el tinte del vidrio que se va apagando)
+        float rim = (1.0 - smoothstep(0.0, corner.y * 0.45, -d)) * shine + (1.0 - smoothstep(corner.y * 0.45, corner.y, -d)) * 0.12;
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
@@ -2883,8 +2884,8 @@ static bool initXR(App &app) {
         if (app.xrCreateFoveationProfileFB && app.xrUpdateSwapchainFB) {
             for (int k = 0; k < 2; k++) {
                 XrFoveationLevelProfileCreateInfoFB lv{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
-                // (medio: en alto se notaba el salto de una zona a la otra; en medio la diferencia es mucho más sutil)
-                lv.level = k == 0 ? XR_FOVEATION_LEVEL_MEDIUM_FB : XR_FOVEATION_LEVEL_NONE_FB;
+                // (bajo: en medio todavía se veía el borde de la zona de menos detalle, como una sombra recta)
+                lv.level = k == 0 ? XR_FOVEATION_LEVEL_LOW_FB : XR_FOVEATION_LEVEL_NONE_FB;
                 lv.verticalOffset = 0;
                 lv.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
                 XrFoveationProfileCreateInfoFB pc{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB};
@@ -5274,6 +5275,10 @@ static void updateMon(App &app) {
     app.monSy = desc.height ? std::min(1.f, (float)std::max(1, crop.bottom - crop.top) / (float)desc.height) : 1.f;
     app.monOx = desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f;
     app.monOy = desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f;
+    {   // (como la pantalla de la Mac: 3 filas de cada lado afuera)
+        const float trimY = desc.height ? 3.f / (float)desc.height : 0.f;
+        app.monSy = std::max(0.1f, app.monSy - 2 * trimY); app.monOy += trimY;
+    }
     app.monReady = true;
     app.monNew = true;
 }
@@ -5319,6 +5324,56 @@ static void gpuReport() {
 }
 
 static bool windowLike(const UiPanel *p);
+/// VRmin OS: ¿hay una ventana del visor entre la pantalla de la Mac y el monitor virtual? Si no hay, el mouse pasa directo
+/// de una a la otra (lo hace la Mac); si hay, sale al visor y pasa primero por esa ventana. Se mira cada 300 ms: tres
+/// rayos desde tu cabeza al espacio entre las dos (arriba, al medio y abajo).
+static int hitUi(const UiPanel *p, const float o[3], const float d[3], float &t, float &u, float &v);
+static void axesOf(const UiPanel *p, float ax[3], float ay[3], float n[3]);
+static void mouseDirectUpdate(App &app) {
+    static double last = 0;
+    static int sent = -1;
+    static double sentAt = 0;
+    if (nowMs() - last < 300) return;
+    last = nowMs();
+    bool direct = true;
+    {
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        UiPanel *tv = nullptr, *mon = nullptr;
+        for (UiPanel *p : g_ui) {
+            if (p->dead || !p->placed) continue;
+            if (p->tv) tv = p; else if (p->id == MONITOR_PANEL) mon = p;
+        }
+        if (tv && mon) {
+            float ax[3], ay[3], n[3]; axesOf(tv, ax, ay, n);
+            const float d0[3] = {mon->pose.position.x - tv->pose.position.x, mon->pose.position.y - tv->pose.position.y, mon->pose.position.z - tv->pose.position.z};
+            const float side = dot3(d0, ax) >= 0 ? 1.f : -1.f;
+            float mx[3], my[3], mn[3]; axesOf(mon, mx, my, mn);
+            for (int i = -1; i <= 1 && direct; i++) {
+                float a[3], b[3], m[3], dir[3];
+                for (int k = 0; k < 3; k++) {
+                    a[k] = (&tv->pose.position.x)[k] + ax[k] * side * tv->wm / 2 + ay[k] * i * tv->hm * 0.35f;
+                    b[k] = (&mon->pose.position.x)[k] - mx[k] * side * mon->wm / 2 + my[k] * i * mon->hm * 0.35f;
+                    m[k] = (a[k] + b[k]) / 2;
+                    dir[k] = m[k] - app.headPos[k];
+                }
+                const float L = sqrtf(dot3(dir, dir));
+                if (L < 0.1f) continue;
+                for (int k = 0; k < 3; k++) dir[k] /= L;
+                for (UiPanel *q : g_ui) {
+                    if (q == tv || q == mon || q->dead || !q->placed || q->parent || q->hud || !panelShown(q) || !windowLike(q)) continue;
+                    float t, u, v;
+                    if (hitUi(q, app.headPos, dir, t, u, v) == 1 && t < L + 0.3f) { direct = false; break; }
+                }
+            }
+        }
+    }
+    if ((int)direct != sent || nowMs() - sentAt > 5000) {   // (y cada 5 s, por si la Mac se reinició)
+        sent = direct; sentAt = nowMs();
+        char b[64]; snprintf(b, sizeof b, "{\"type\":\"vmouse\",\"direct\":%s}", direct ? "true" : "false");
+        sendPacket(b);
+    }
+}
+
 /// VRmin OS: las pantallas de la Mac que no estás mirando (fuera de tu vista o escondidas): la Mac manda su imagen solo 4
 /// veces por segundo, aunque tengan video; al mirarlas vuelven a ir completas. Menos wifi y menos decodificar: menos batería.
 static void seenUpdate(App &app) {
@@ -5428,9 +5483,13 @@ static void updateDesk(App &app) {
     { static int said = 0; if (!said++) sendLog("Escritorio: búfer %ux%u, imagen %d,%d → %d,%d", desc.width, desc.height, crop.left, crop.top, crop.right, crop.bottom); }
 
     // (la pantalla de la Mac en VRmin OS la dibuja encima de su panel: ver updateUiPanels)
-    app.deskSx = std::min(1.f, sx); app.deskSy = std::min(1.f, sy);
-    app.deskOx = desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f;
-    app.deskOy = desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f;
+    // (y 3 filas de cada lado afuera: el decodificador deja verde lo que sobra del búfer, y el filtro de la textura —en
+    //  la mitad de resolución del color— lo alcanzaba en la última fila; esas filas no se notan)
+    const float trimY = desc.height ? 3.f / (float)desc.height : 0.f;
+    const float trimX = desc.width ? 2.f / (float)desc.width : 0.f;
+    app.deskSx = std::max(0.1f, std::min(1.f, sx) - 2 * trimX); app.deskSy = std::max(0.1f, std::min(1.f, sy) - 2 * trimY);
+    app.deskOx = (desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f) + trimX;
+    app.deskOy = (desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f) + trimY;
     app.deskReady = true;
     app.deskNew = true;
 }
@@ -8416,7 +8475,7 @@ static void updateUiPanels(App &app) {
             // la pantalla de la Mac: redondeada y con el borde de vidrio de las ventanas (el redondeo de las demás va en su vidrio)
             if (p->tv && g_deskVisible && rect[2] - rect[0] > 0.05f && rect[3] - rect[1] > 0.05f) {
                 const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
-                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(2.f, 0.0026f / pxM));   // (el borde de vidrio, tan ancho como el de las otras ventanas: unos 2,6 mm)
                 glUniform4f(app.uCRect, rect[0], rect[1], rect[2], rect[3]);
                 glUniform2f(app.uTexel, 1.f / p->w, 1.f / p->h);
             } else glUniform2f(app.uCorner, 0, 0);
@@ -8447,7 +8506,7 @@ static void updateUiPanels(App &app) {
                 const float full[4] = {0, 0, 1, 1};
                 setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
                 const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
-                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(2.f, 0.0026f / pxM));   // (el borde de vidrio, tan ancho como el de las otras ventanas: unos 2,6 mm)
                 glUniform4f(app.uCRect, 0, 0, 1, 1);
                 glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -8470,7 +8529,7 @@ static void updateUiPanels(App &app) {
                 const float full[4] = {0, 0, 1, 1};
                 setFilter(app, filtered, full, 1.f / rw, 1.f / rh);
                 const float pxM = p->freeform && p->mpp > 0 ? p->mpp : p->wm / (float)std::max(1, p->w);
-                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(1.5f, 0.0012f / pxM));
+                glUniform2f(app.uCorner, std::max(4.f, cornerM(p) / pxM), std::max(2.f, 0.0026f / pxM));   // (el borde de vidrio, tan ancho como el de las otras ventanas: unos 2,6 mm)
                 glUniform4f(app.uCRect, 0, 0, 1, 1);
                 glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -8974,16 +9033,51 @@ static void groupPillsUpdate() {
         g_groupPills.push_back(gp);
     }
 }
-/// El puntito de la píldora del grupo: lo curva (como una sola pantalla que te rodea) o lo vuelve a poner plano
+/// El puntito de la píldora del grupo: lo curva (como una sola pantalla que te rodea) o lo vuelve a poner plano. Con una
+/// animación corta, y acomodándose a tu vista: el medio del grupo te mira y la curva queda centrada en vos.
+struct GlueAnim { double t0 = 0; float k0 = 0, k1 = 0; XrPosef P0, P1; };
+static std::map<int, GlueAnim> g_glueAnim;
+static XrQuaternionf facing(const float pos[3], const float target[3]);
 static void glueToggleCurve(int glue, const float head[3]) {
     UiPanel *lead = nullptr;
     for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { lead = m; break; }
     if (!lead) return;
+    const float R0 = g_groupR[glue];
     const XrPosef P = gluePivot(lead);
-    const float dx = P.position.x - head[0], dz = P.position.z - head[2];
-    g_groupR[glue] = g_groupR[glue] > 0.1f ? 0.f : std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz)));
-    glueLayout(glue, P);
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) saveLayout(m);
+    // la referencia pasa a ser el medio del grupo (así la curva queda pareja de los dos lados)
+    float x0 = 1e9f, x1 = -1e9f;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); }
+    const float cx = (x0 + x1) / 2;
+    const XrPosef Pc = poseMul(P, glueLocal(cx, 0, R0));
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->gx -= cx;
+    const float dx = Pc.position.x - head[0], dz = Pc.position.z - head[2];
+    const float R1 = R0 > 0.1f ? 0.f : std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz)));
+    GlueAnim an;
+    an.t0 = nowMs(); an.k0 = R0 > 0.1f ? 1.f / R0 : 0.f; an.k1 = R1 > 0.1f ? 1.f / R1 : 0.f;
+    an.P0 = Pc; an.P1 = Pc;
+    const float c[3] = {Pc.position.x, Pc.position.y, Pc.position.z}, h[3] = {head[0], Pc.position.y, head[2]};
+    an.P1.orientation = facing(c, h);   // (de frente a vos)
+    g_glueAnim[glue] = an;
+}
+static XrQuaternionf qnlerp(const XrQuaternionf &a, XrQuaternionf b, float t);
+/// (cada cuadro) las animaciones de curvar o enderezar un grupo
+static void glueAnimate() {
+    for (auto it = g_glueAnim.begin(); it != g_glueAnim.end();) {
+        const GlueAnim &an = it->second;
+        float t = (float)std::min(1.0, (nowMs() - an.t0) / 380.0);
+        t = t * t * (3 - 2 * t);
+        const float k = an.k0 + (an.k1 - an.k0) * t;
+        XrPosef P;
+        P.position = {an.P0.position.x + (an.P1.position.x - an.P0.position.x) * t, an.P0.position.y + (an.P1.position.y - an.P0.position.y) * t,
+                      an.P0.position.z + (an.P1.position.z - an.P0.position.z) * t};
+        P.orientation = qnlerp(an.P0.orientation, an.P1.orientation, t);
+        g_groupR[it->first] = k > 1e-3f ? 1.f / k : 0.f;
+        glueLayout(it->first, P);
+        if (t >= 1.f) {
+            for (UiPanel *m : g_ui) if (m->glue == it->first && !m->dead) saveLayout(m);
+            it = g_glueAnim.erase(it);
+        } else ++it;
+    }
 }
 static XrQuaternionf qnlerp(const XrQuaternionf &a, XrQuaternionf b, float t) {
     if (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0) b = {-b.x, -b.y, -b.z, -b.w};
@@ -8999,6 +9093,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     int hitPanel[2] = {-1, -1}, hitKind[2] = {0, 0};
     float hu[2] = {0, 0}, hv[2] = {0, 0};
     float hpos[3] = {head.pose.position.x, head.pose.position.y, head.pose.position.z};
+    glueAnimate();
     groupPillsUpdate();
     if (app.hp[0].grab < 0 && app.hp[1].grab < 0) g_snapFx.tgt = 0;   // (ya no se mueve ninguna: la línea se apaga)
     int hitGroup[2] = {-1, -1};   // (la píldora de qué grupo toca cada rayo)
@@ -10560,8 +10655,8 @@ void main() {
             float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
             c *= 1.0 + tw * 0.5 * sin(time * (1.3 + 2.6 * h) + h * 6.2831853);
         }
-        // una estrella fugaz cada 11 s, en un lugar distinto del cielo (dura menos de un segundo)
-        float k = floor(time / 11.0), tt = time - k * 11.0;
+        // una estrella fugaz cada 75 s, en un lugar distinto del cielo (dura menos de un segundo)
+        float k = floor(time / 75.0), tt = time - k * 75.0;
         if (tt < 0.9) {
             float h1 = fract(sin(k * 91.7) * 43758.5453), h2 = fract(sin(k * 47.3 + 3.1) * 24634.6345);
             float a0 = h1 * 6.2831853, e0 = 0.25 + 0.5 * h2;
@@ -10939,7 +11034,7 @@ void main() {
         // (bien redondeado: las esquinas son casi la mitad del fondo del teclado)
         vec2 q = abs(vec2(dot(p, kr), dot(p, kf))) - hsz + 0.12;
         float s = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.12;   // (negativo adentro, en metros)
-        m = 1.0 - smoothstep(-0.06, 0.10, s);                              // (borde muy suave, sobre todo hacia afuera)
+        m = 1.0 - smoothstep(-0.06, 0.07, s);                              // (borde muy suave, sobre todo hacia afuera)
         m *= fade * fade * (3.0 - 2.0 * fade);
         m = clamp(m + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 128.0, 0.0, 1.0);
     }
@@ -10959,7 +11054,7 @@ void main() {
     glUniform3f(glGetUniformLocation(g_kbProg, "kb"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
     glUniform3f(glGetUniformLocation(g_kbProg, "kr"), cosf(yw), 0, -sinf(yw));
     glUniform3f(glGetUniformLocation(g_kbProg, "kf"), -sinf(yw), 0, -cosf(yw));
-    glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2, 0.14f);
+    glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2 * 0.86f, 0.14f);   // (de los costados, un poco más justo)
     const bool dimPass = dim >= 0.f;
     glUniform1f(glGetUniformLocation(g_kbProg, "fade"), dimPass && !g_rh.kbShown ? 0.f : g_rh.kbFade);
     glUniform1f(glGetUniformLocation(g_kbProg, "dimOn"), dimPass ? 1.f : 0.f);
@@ -11025,6 +11120,7 @@ static void drawSpatial(App &app, const XrView &view) {
             glGenerateMipmap(GL_TEXTURE_2D);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, 8.f);   // (filtro anisotrópico: la foto, nítida aunque la mires de costado)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             if (!g_spDep) glGenTextures(1, &g_spDep);
@@ -11103,7 +11199,8 @@ void main() {
     vec2 b = vec2(asp, 1.0) * 0.5 - 0.045;
     float r = length(max(abs(q) - b, 0.0)) - 0.045;
     float a = 1.0 - smoothstep(-0.006, 0.0, r);
-    if (layer > 0.5) a *= 1.0 - smoothstep(0.05, 0.12, edge);   // (solo en saltos grandes: si no, se rompían partes)
+    // (VRmin OS: ya no se hace transparente en los bordes: el fondo de atrás es la misma foto y el borde se veía dos
+    //  veces; ahora la profundidad viene suavizada en los bordes —como en los lugares— y ahí la foto se estira apenas)
     o = vec4(c.rgb * a, a);
 })";
         g_spProg = glCreateProgram();
@@ -11159,7 +11256,7 @@ void main() {
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_spDep);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_spCol);
     glBindVertexArray(g_spVao);
-    for (int layer = 0; layer < 2; layer++) {   // (primero el fondo, después lo de adelante)
+    for (int layer = 1; layer < 2; layer++) {   // (solo la capa de adelante: ver arriba)
         glUniform1f(g_spLayer, (float)layer);
         glDrawElements(GL_TRIANGLES, g_spCount, GL_UNSIGNED_INT, nullptr);
     }
@@ -11772,11 +11869,13 @@ static void renderFrame(App &app) {
         else app.fovEye = XR_NULL_HANDLE;
         sendLog("Foveated rendering con los ojos: %s", app.fovEye ? "sí" : "no se pudo");
     }
-    if (app.hasFoveation && app.fovState != (showVideo ? 0 : 1)) {
-        app.fovState = showVideo ? 0 : 1;
+    // (con una foto espacial a la vista, la sala va sin foveated rendering: la foto se dibuja en ella y se veía borrosa)
+    const bool fovOff = showVideo || g_spOn;
+    if (app.hasFoveation && app.fovState != (fovOff ? 0 : 1)) {
+        app.fovState = fovOff ? 0 : 1;
         for (int e = 0; e < 2; e++) {
             XrSwapchainStateFoveationFB st{XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB};
-            st.profile = showVideo ? app.fovNone : app.fovEye ? app.fovEye : app.fovRoom;
+            st.profile = fovOff ? app.fovNone : app.fovEye ? app.fovEye : app.fovRoom;
             app.xrUpdateSwapchainFB(app.sc[e].handle, (XrSwapchainStateBaseHeaderFB *)&st);
         }
     }
@@ -12021,6 +12120,7 @@ static void renderFrame(App &app) {
     updateMon(app);
     monArrange(app);
     seenUpdate(app);
+    mouseDirectUpdate(app);
     g_gtPanels.begin();
     updateUiPanels(app);
     g_gtPanels.end();

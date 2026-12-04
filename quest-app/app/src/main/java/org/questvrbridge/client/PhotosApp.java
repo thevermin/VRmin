@@ -473,7 +473,9 @@ final class PhotosApp implements Link.PhotoSink {
      * lo lejano se corre por detrás de los bordes de lo cercano (así, al moverte, detrás de un borde aparece fondo).
      */
     private static byte[] layers(byte[] d, int w, int h) {
-        byte[] fg = d;   // (ya viene suave por dentro y con los bordes en su lugar)
+        // (suavizada también en los bordes, como en los lugares: ahí la foto se estira apenas en vez de verse el borde
+        //  dos veces)
+        byte[] fg = soften(d, w, h, 4, 2);
         byte[] far = new byte[d.length], tmp = new byte[d.length];
         final int r = 10;
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {   // lo más lejano alrededor (horizontal)

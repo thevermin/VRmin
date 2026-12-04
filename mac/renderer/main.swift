@@ -221,6 +221,8 @@ final class MouseBridge {
     /// dos el mouse pasa directo, como en una Mac con dos pantallas (pasando por el visor, el espacio entre las dos es
     /// muy chico y con un temblor de la mano volvía a la de origen)
     var virtualDisplay: () -> CGDirectDisplayID = { 0 }
+    /// (el visor avisa si hay una ventana entre las dos: ahí el mouse sale al visor, para pasar por ella)
+    var direct = true
 
     func setActive(_ on: Bool, display: CGDirectDisplayID) {
         DispatchQueue.main.async { [self] in
@@ -272,7 +274,7 @@ final class MouseBridge {
             var p = ev.location
             // (entre la pantalla de la Mac y el monitor virtual, directo: la Mac lo lleva a la otra)
             let vd = virtualDisplay()
-            if vd != 0 && CGDisplayIsOnline(vd) != 0 && !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
+            if direct && vd != 0 && CGDisplayIsOnline(vd) != 0 && !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
                 let other = mon ? bounds : CGDisplayBounds(vd)
                 if other.contains(p) {
                     lock.lock(); monID = mon ? 0 : vd; lock.unlock()
@@ -4171,6 +4173,8 @@ final class Lobby {
                 MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
+            // (hay una ventana del visor entre la pantalla de la Mac y el monitor virtual: el mouse pasa primero por ella)
+            if let d = m.direct { MouseBridge.shared.direct = d }
         case "bye":
             // VRmin OS: cerraste la app del visor: la Mac vuelve a la normalidad enseguida (sin esperar a que se corte)
             print("[quest] La app del visor se cerró: la Mac vuelve a la normalidad")
@@ -5366,6 +5370,8 @@ struct InMsg: Decodable {
     let back: Bool?; let mon: Bool?
     /// VRmin OS: las notas (una nota de la Mac y la del visor)
     let nid: String?; let lid: String?
+    /// VRmin OS: el mouse puede pasar directo entre la pantalla de la Mac y el monitor virtual (no hay nada en el medio)
+    let direct: Bool?
     /// VRmin OS: dónde está el monitor virtual en el visor, al lado de la principal («l», «r», «u», «d»; y corrido)
     let side: String?; let off: Double?
     /// VRmin OS: las pantallas que no estás mirando (0: la principal)
