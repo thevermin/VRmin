@@ -8962,6 +8962,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     static float mYaw = 0, mPitch = 0;
     static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
     static float mTravel = 0;     // (cuánto se movió el mouse desde que entró al visor, en puntos de la Mac)
+    static bool mFromMon = false; // (salió por el monitor virtual, no por la pantalla de la Mac)
     static float mRad = 0.0008f;  // (cuánto gira el puntero por cada punto que se mueve el mouse)
     static float mDist = 1.3f;    // (a qué distancia se ve el puntero cuando no toca nada: la de la ventana más cercana)
     float mScroll = 0;
@@ -8978,6 +8979,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             float dir[3] = {0, 0, -1};
             bool monHere = false;
             if (g_mouseOnMon) for (UiPanel *p : g_ui) if (p->id == MONITOR_PANEL && !p->dead && p->placed) monHere = true;
+            mFromMon = monHere;
             for (UiPanel *p : g_ui) if (monHere ? p->id == MONITOR_PANEL && !p->dead && p->placed : p->tv && !p->dead && p->placed) {
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 // (un poco afuera del borde por donde salió: justo en el borde, cualquier movimiento chico de la cabeza lo
@@ -9420,8 +9422,12 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // (o a la ventana del monitor virtual: el mouse pasa a ese monitor de la Mac, esté donde esté en la Mac)
             const bool onMon = hitKind[h] == 1 && hitPanel[h] == MONITOR_PANEL && hu[h] > 0.002f && hu[h] < 0.998f && hv[h] > 0.002f && hv[h] < 0.998f;
             // (recién afuera de verdad —fuera de las dos y con el mouse ya movido un poco— puede volver a la Mac)
+            // (volver a la misma pantalla por la que salió pide moverlo un poco más: con el espacio chiquito entre la
+            //  pantalla de la Mac y el monitor virtual, un temblor de la mano lo devolvía a la de origen en vez de
+            //  dejarlo seguir a la otra; a la otra pantalla pasa enseguida)
+            const bool backToSource = mFromMon ? onMon : onDesk;
             if (!onDesk && !onMon && mTravel > 30.f) mArmed = true;
-            else if (mArmed && hp.down < 0) {
+            else if (mArmed && hp.down < 0 && (!backToSource || mTravel > 220.f)) {
                 if (onMon) mouseBack(hu[h], hv[h], true);
                 else mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0));
                 hp.hover = -1;
