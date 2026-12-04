@@ -127,6 +127,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetEnvDim(float b);
+    static native void nativeSetPanoScreen(int env, float el, float dist, float w, float h);   // (la pantalla real de un lugar)
     static native void nativeSetPano(int env, java.nio.ByteBuffer pixels, int w, int h, float yaw);
     static native void nativeSetPanoFx(int env, java.nio.ByteBuffer sky, java.nio.ByteBuffer depth, int w, int h,
                                        java.nio.ByteBuffer ground, int gw, int gh, java.nio.ByteBuffer detail, int dw, int dh,
@@ -207,6 +208,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         nativeSetEnvDim(prefs().getInt("envDim", 100) / 100f);   // (el brillo del lugar y del cuarto)
+        Panos.sendScreens();                                          // (los lugares con pantalla: el cine, el hotel)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
         Link.vkey = o -> {

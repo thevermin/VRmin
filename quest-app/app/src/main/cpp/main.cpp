@@ -1441,7 +1441,27 @@ static double g_homeClosedAt = 0;
 /// Ambientes con la pantalla principal fija (living: sobre su mueble; cine: la pantalla grande).
 /// Ahí la pantalla principal no se mueve, no cambia de tamaño y no se curva. Solo en el espacio flota libre.
 /// Cualquier ambiente nuevo es "fijo" salvo que se agregue acá.
-static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4 && g_env < 5; }   // (5 en adelante: los lugares de VRmin OS)
+// VRmin OS: los lugares con una pantalla de verdad en la foto (el cine, la tele del hotel): la pantalla de la Mac va
+// ahí y solo ahí. Adelante en la foto (el lugar se arma mirando hacia ella), a `el` radianes sobre el horizonte, a `dist`
+// metros (para la cámara a 1,7 m) y del tamaño de la pantalla real (w × h metros)
+struct PanoScreen { int env = -1; float el = 0, dist = 0, w = 0, h = 0; };
+static std::mutex g_scrLock;
+static std::vector<PanoScreen> g_scrs;
+static bool panoScreen(int env, PanoScreen &out) {
+    std::lock_guard<std::mutex> lk(g_scrLock);
+    for (const PanoScreen &q : g_scrs) if (q.env == env) { out = q; return true; }
+    return false;
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetPanoScreen(JNIEnv *, jclass, jint env, jfloat el, jfloat dist, jfloat w, jfloat h) {
+    std::lock_guard<std::mutex> lk(g_scrLock);
+    for (PanoScreen &q : g_scrs) if (q.env == env) { q = {env, el, dist, w, h}; return; }
+    g_scrs.push_back({env, el, dist, w, h});
+}
+static bool fixedScreenEnv() {
+    PanoScreen q;
+    return (g_env != 1 && g_env != 3 && g_env != 4 && g_env < 5) || panoScreen(g_env, q);   // (5 en adelante: los lugares de VRmin OS)
+}
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
 /// La perilla: cuánto del ambiente se ve encima de tu cuarto real (1 = todo el ambiente, 0 = solo tu cuarto)
@@ -7904,6 +7924,23 @@ static bool placeMonitor(App &app, UiPanel *p) {
 
 static void placePanel(App &app, UiPanel *p) {
     if (p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
+    PanoScreen scr;
+    if (p->tv && panoScreen(g_env, scr)) {
+        // VRmin OS: en un lugar con pantalla (el cine, la tele del hotel), la de la Mac va justo donde está la real, del
+        // tamaño más grande que entra en ella, plana y quieta (no se mueve ni cambia de tamaño)
+        const float k = std::max(0.5f, app.eyeH) / 1.7f;   // (como la foto: escalada a la altura de tus ojos)
+        const float aspect = p->hm > 1e-3f ? p->wm / p->hm : 16.f / 9.f;
+        const float W = std::min(scr.w, scr.h * aspect) * k;
+        p->hm = W / aspect; p->wm = W;
+        p->curved = false; p->radius = 0; p->curveAmt = 0;
+        const float d = scr.dist * k, ce = cosf(scr.el), se = sinf(scr.el);
+        float pos[3] = {app.anc[0] + app.fwd[0] * d * ce, app.eyeH + d * se, app.anc[2] + app.fwd[2] * d * ce};
+        float tgt[3] = {app.anc[0], pos[1], app.anc[2]};
+        p->pose.position = {pos[0], pos[1], pos[2]};
+        p->pose.orientation = facing(pos, tgt);
+        p->placed = true; p->fromLayout = false;
+        return;
+    }
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)

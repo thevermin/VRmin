@@ -6,5 +6,7 @@ License: CC0 1.0 (public domain). No attribution required; credited with thanks.
   Birchwood — Sergej Majboroda
   Bellapais Abbey Cloister — Dimitrios Savva (photography), Jarod Guest (processing)
   Rogland Clear Night — Greg Zaal (darkened)
-  (all from Poly Haven's 8K tonemapped JPGs, ETC2-compressed; the cloister also has a hidden back layer, made from
+  Cinema Hall — Sergej Majboroda (lights dimmed from the HDR; the screen in the photo darkened)
+  Hotel Room — Greg Zaal (lights dimmed from the HDR; daylight in the windows turned off)
+  (from Poly Haven's 8K images, ETC2-compressed; the cloister also has a hidden back layer, made from
   the same photo, for what shows behind the columns when you move your head)

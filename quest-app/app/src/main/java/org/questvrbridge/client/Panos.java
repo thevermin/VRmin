@@ -16,11 +16,24 @@ import java.util.Map;
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
     // (fotos de 8K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
-    static final int[] ENVS = {10, 11, 13, 14, 15, 16};
-    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Abedules en la nieve", "Claustro medieval", "Noche estrellada"};
-    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "alps_field", "birchwood", "bellapais_abbey_cloister", "rogland_clear_night"};
-    // (qué parte de la foto queda adelante: el mar, el sol, las montañas, los abedules, el jardín entre los arcos, la Vía Láctea)
-    private static final float[] YAW = {3.14f, 0.63f, 0.30f, 0.13f, 0.75f, -0.19f};
+    static final int[] ENVS = {10, 11, 13, 14, 15, 16, 17, 18};
+    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Abedules en la nieve", "Claustro medieval", "Noche estrellada",
+            "Cine", "Habitación de hotel"};
+    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "alps_field", "birchwood", "bellapais_abbey_cloister", "rogland_clear_night",
+            "cinema_hall", "hotel_room"};
+    // (qué parte de la foto queda adelante: el mar, el sol, las montañas, los abedules, el jardín entre los arcos, la Vía
+    //  Láctea, la pantalla del cine, la tele del hotel)
+    private static final float[] YAW = {3.14f, 0.63f, 0.30f, 0.13f, 0.75f, -0.19f, 1.608f, -1.125f};
+    // Los lugares con una pantalla de verdad en la foto: la de la Mac va ahí y solo ahí. Por lugar: cuánto arriba del
+    // horizonte (radianes), a cuántos metros y su tamaño (ancho × alto, metros), con la cámara a 1,7 m
+    private static final float[][] SCREEN = {null, null, null, null, null, null,
+            {0.0706f, 9.4f, 8.85f, 3.55f}, {0.0253f, 2.12f, 1.47f, 0.84f}};
+
+    /** Le cuenta a la parte nativa dónde está la pantalla de cada lugar que tiene una. */
+    static void sendScreens() {
+        for (int i = 0; i < ENVS.length; i++)
+            if (SCREEN[i] != null) VrActivity.nativeSetPanoScreen(ENVS[i], SCREEN[i][0], SCREEN[i][1], SCREEN[i][2], SCREEN[i][3]);
+    }
 
     private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
     static boolean isPano(int env) { return idx(env) >= 0; }
