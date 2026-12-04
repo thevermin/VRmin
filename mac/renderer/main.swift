@@ -2849,7 +2849,7 @@ final class Depth3D {
 struct MacWindow { let id: UInt32; let app: String; let title: String; let pid: pid_t; let frame: CGRect }
 
 final class Lobby {
-    struct GameEntry { let id: String; let name: String; var vr = true; var dir = "" }   // vr: false = juego plano (se abre en una ventana)
+    struct GameEntry { let id: String; let name: String; var vr = true; var dir = ""; var icon = "" }   // vr: false = juego plano (se abre en una ventana)
     private let device: MTLDevice
     private let shared: Shared
     private let lock = NSLock()
@@ -2980,7 +2980,11 @@ final class Lobby {
                                           "audio": env["VR_AUDIO"] == "0" ? "mac" : env["VR_AUDIO_MAC"] == "1" ? "both" : "quest",
                                           "deskMaxW": DESK_MAX_W, "deskFps": DESK_FPS, "deskMbps": DESK_MBPS,
                                           "deskAudio": DESK_AUDIO == 1 ? "quest" : DESK_AUDIO == 2 ? "both" : "mac"] as [String: Any],
-                                  "games": games.map { ["id": $0.id, "name": $0.name, "vr": $0.vr, "dir": $0.dir] as [String: Any] },
+                                  "games": games.map { g -> [String: Any] in
+                                      var o: [String: Any] = ["id": g.id, "name": g.name, "vr": g.vr, "dir": g.dir]
+                                      if !g.icon.isEmpty { o["icon"] = g.icon }   // icono del .exe (juegos de fuera de Steam)
+                                      return o
+                                  },
                                   "monitor": monitor.displayID != 0, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
                                   "typing": Typing.shared.active, "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
@@ -3364,6 +3368,92 @@ final class Lobby {
         return out
     }
 
+    /// Iconos de los .exe ya calculados: leer el PE y decodificar la imagen es caro, y scanGames() corre cada 5 s
+    private static let iconos = NSCache<NSString, NSString>()
+    private static func iconoExe(_ ruta: String) -> String {
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: ruta))?[.modificationDate] as? Date
+        let clave = (ruta + "#" + String(mtime?.timeIntervalSince1970 ?? 0)) as NSString
+        if let c = iconos.object(forKey: clave) { return c as String }
+        let b64 = (iconoPE(ruta) ?? "") as NSString
+        iconos.setObject(b64, forKey: clave)
+        return b64 as String
+    }
+
+    /// Icono del .exe (recurso RT_ICON del PE), como JPEG 96×96 en base64 para la portada en el Quest.
+    /// Sin dependencias externas: el ICO lo arma este código y lo decodifica ImageIO de macOS.
+    private static func iconoPE(_ ruta: String) -> String? {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: ruta)), d.count > 64 else { return nil }
+        func u16(_ o: Int) -> Int { o >= 0 && o + 2 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 : 0 }
+        func u32(_ o: Int) -> Int { o >= 0 && o + 4 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 | Int(d[o + 2]) << 16 | Int(d[o + 3]) << 24 : 0 }
+        let pe = u32(0x3c)
+        guard pe > 0, pe + 26 <= d.count, d[pe] == 0x50, d[pe + 1] == 0x45, d[pe + 2] == 0, d[pe + 3] == 0 else { return nil }
+        let nsec = u16(pe + 6), optsz = u16(pe + 20), opt = pe + 24
+        let dd = opt + (u16(opt) == 0x20b ? 112 : 96)
+        let resRVA = u32(dd + 16)
+        var secs: [(Int, Int, Int, Int)] = []
+        for i in 0..<min(nsec, 96) {
+            let o = opt + optsz + 40 * i
+            guard o + 40 <= d.count else { break }
+            secs.append((u32(o + 8), u32(o + 12), u32(o + 16), u32(o + 20)))
+        }
+        func off(_ rva: Int) -> Int? {
+            for s in secs where rva >= s.1 && rva < s.1 + max(s.0, s.2) { return s.3 + rva - s.1 }
+            return nil
+        }
+        guard let base = off(resRVA), base + 16 <= d.count else { return nil }
+        var blobs: [Data] = []
+        func datos(_ at: Int, _ nivel: Int) {
+            guard at + 16 <= d.count else { return }
+            let n = u16(at + 12) + u16(at + 14)
+            for i in 0..<min(n, 256) {
+                let e = at + 16 + 8 * i
+                guard e + 8 <= d.count else { break }
+                let od = u32(e + 4), sub = od & 0x80000000 != 0
+                let t = base + (od & 0x7fffffff)
+                if nivel == 0 {
+                    if u32(e) == 3 && sub { datos(t, 1) }   // RT_ICON
+                } else if sub && nivel < 2 {
+                    datos(t, 2)
+                } else if !sub, t + 16 <= d.count {
+                    if let fo = off(u32(t)), fo + u32(t + 4) <= d.count {
+                        blobs.append(Data(d[fo..<(fo + u32(t + 4))]))
+                    }
+                }
+            }
+        }
+        datos(base, 0)
+        guard let mayor = blobs.max(by: { $0.count < $1.count }) else { return nil }
+        let img: Data
+        if mayor.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+            img = mayor
+        } else {
+            guard mayor.count >= 40 else { return nil }
+            func b32(_ o: Int) -> Int { Int(mayor[o]) | Int(mayor[o + 1]) << 8 | Int(mayor[o + 2]) << 16 | Int(mayor[o + 3]) << 24 }
+            let w = b32(4), h = b32(8) / 2
+            guard w > 0, h > 0 else { return nil }
+            var ico = Data([0, 0, 1, 0, 1, 0])
+            ico.append(contentsOf: [UInt8(w >= 256 ? 0 : w), UInt8(h >= 256 ? 0 : h), 0, 0, 1, 0, 32, 0])
+            let tam = UInt32(mayor.count), ini = UInt32(22)
+            ico.append(contentsOf: withUnsafeBytes(of: tam.littleEndian) { Array($0) })
+            ico.append(contentsOf: withUnsafeBytes(of: ini.littleEndian) { Array($0) })
+            ico.append(mayor)
+            img = ico
+        }
+        guard let src = NSBitmapImageRep.imageReps(with: img).first as? NSBitmapImageRep else { return nil }
+        let lado = 96
+        guard let lienzo = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: lado, pixelsHigh: lado,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: lienzo)
+        NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: lado, height: lado)).fill()
+        src.draw(in: NSRect(x: 0, y: 0, width: lado, height: lado))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let jpg = lienzo.representation(using: .jpeg, properties: [.compressionFactor: 0.78]) else { return nil }
+        return jpg.base64EncodedString()
+    }
+
     private func scanGames() {
         guard !dataDir.isEmpty,
               let re = try? NSRegularExpression(pattern: "^\\s*\"(\\w+)\"\\s+\"([^\"]*)\"", options: [.anchorsMatchLines]) else { return }
@@ -3387,6 +3477,15 @@ final class Lobby {
                     vr = (o["vr"] as? Bool) ?? !((o["apis"] as? [Any]) ?? [1]).isEmpty
                 }
                 if !out.contains(where: { $0.id == id }) { out.append(GameEntry(id: id, name: d["name"] ?? dir, vr: vr, dir: dir)) }
+            }
+        }
+        // Los de fuera de Steam (juegos_propios.json, los que todavía existen): no tienen appmanifest
+        struct Propios: Decodable { struct J: Decodable { let id: String; let nombre: String?; let exe: String }; let juegos: [J]? }
+        if let d = try? Data(contentsOf: URL(fileURLWithPath: dataDir + "/juegos_propios.json")),
+           let p = try? JSONDecoder().decode(Propios.self, from: d) {
+            for j in p.juegos ?? [] where FileManager.default.fileExists(atPath: j.exe) {
+                let dir = URL(fileURLWithPath: j.exe).deletingLastPathComponent().lastPathComponent
+                out.append(GameEntry(id: j.id, name: j.nombre ?? dir, vr: true, dir: dir, icon: Self.iconoExe(j.exe)))
             }
         }
         out.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -3448,7 +3547,7 @@ final class Lobby {
         lock.unlock()
         print("[sala] Abriendo \(g.name) desde el visor")
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            if !steamRunning() {
+            if !steamRunning() && !g.id.hasPrefix("p-") {   // los juegos propios se abren directo, sin Steam (ver jugar.sh)
                 setStatus(tr("Abriendo Steam (≈1 minuto)…", "Opening Steam (≈1 minute)…"))
                 if !runScript("abrir_steam.sh", []) && !steamRunning() {
                     setStatus(tr("No pude abrir Steam (usá la app de la Mac)", "Couldn't open Steam (use the Mac app)"))

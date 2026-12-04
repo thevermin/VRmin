@@ -2007,7 +2007,7 @@ final class MenuUi implements Link.Listener {
                 content.addView(rowL, lp);
             }
             JSONObject g = list.get(i);
-            rowL.addView(gameTile(g.optString("id"), g.optString("name"), busy, g.optBoolean("vr", true) ? g.optString("dir") : ""), tileParams(i % 3));
+            rowL.addView(gameTile(g.optString("id"), g.optString("name"), busy, g.optBoolean("vr", true) ? g.optString("dir") : "", g.optString("icon", "")), tileParams(i % 3));
         }
         for (int i = n % 3; rowL != null && i != 0 && i < 3; i++) rowL.addView(new View(ctx), tileParams(i));
     }
@@ -2018,7 +2018,7 @@ final class MenuUi implements Link.Listener {
         return lp;
     }
 
-    private View gameTile(String id, String name, boolean busy, String dir) {
+    private View gameTile(String id, String name, boolean busy, String dir, String icon) {
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 12));
@@ -2051,7 +2051,7 @@ final class MenuUi implements Link.Listener {
         over.setVisibility(View.GONE);
         cover.addView(over, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         t.addView(cover, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 128)));
-        loadCover(id, img);
+        loadCover(id, icon, img);
         TextView l = Ui.label(ctx, name, 16, Ui.TEXT, true);
         l.setSingleLine(true);
         l.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -2090,9 +2090,18 @@ final class MenuUi implements Link.Listener {
     }
 
     /// Portada del juego desde Steam (se guarda en memoria mientras la app esté abierta)
-    private void loadCover(String appId, ImageView into) {
+    private void loadCover(String appId, String icon, ImageView into) {
+        if (appId.startsWith("p-")) into.setScaleType(ImageView.ScaleType.FIT_CENTER);   // el icono del .exe entero, sin recortar
         Bitmap b = covers.get(appId);
         if (b != null) { into.setImageBitmap(b); return; }
+        if (!icon.isEmpty()) {   // juego de fuera de Steam: el icono de su .exe lo manda VRmin Host
+            try {
+                byte[] raw = android.util.Base64.decode(icon, android.util.Base64.DEFAULT);
+                Bitmap bm = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                if (bm != null) { covers.put(appId, bm); into.setImageBitmap(bm); return; }
+            } catch (Exception ignored) { }
+        }
+        if (appId.startsWith("p-")) return;   // en el CDN de Steam no hay portada para estos
         into.setTag(appId);
         loader.execute(() -> {
             try {

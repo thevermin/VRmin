@@ -103,6 +103,90 @@ func nameGradient(_ name: String) -> LinearGradient {
                           startPoint: .topLeading, endPoint: .bottom)
 }
 
+// MARK: - Icono del .exe (juegos agregados a mano)
+/// Lee el recurso RT_ICON del PE y lo decodifica con ImageIO a resolución completa. renderer/main.swift tiene su
+/// propia copia: allí el icono se reduce a JPEG para mandarlo al visor, acá se muestra en la ventana de la Mac.
+private var cacheIconos: [String: NSImage?] = [:]
+private let cerrojoIconos = NSLock()
+func iconoExe(_ ruta: String) -> NSImage? {
+    let f = (try? FileManager.default.attributesOfItem(atPath: ruta))?[.modificationDate] as? Date
+    let clave = ruta + "#" + String(f?.timeIntervalSince1970 ?? 0)
+    cerrojoIconos.lock(); defer { cerrojoIconos.unlock() }
+    if let c = cacheIconos[clave] { return c }
+    let img = imagenPE(ruta)
+    cacheIconos[clave] = img
+    return img
+}
+
+private func imagenPE(_ ruta: String) -> NSImage? {
+    guard let d = try? Data(contentsOf: URL(fileURLWithPath: ruta)), d.count > 64 else { return nil }
+    func u16(_ o: Int) -> Int { o >= 0 && o + 2 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 : 0 }
+    func u32(_ o: Int) -> Int { o >= 0 && o + 4 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 | Int(d[o + 2]) << 16 | Int(d[o + 3]) << 24 : 0 }
+    let pe = u32(0x3c)
+    guard pe > 0, pe + 26 <= d.count, d[pe] == 0x50, d[pe + 1] == 0x45, d[pe + 2] == 0, d[pe + 3] == 0 else { return nil }
+    let nsec = u16(pe + 6), optsz = u16(pe + 20), opt = pe + 24
+    let dd = opt + (u16(opt) == 0x20b ? 112 : 96)
+    let resRVA = u32(dd + 16)
+    var secs: [(Int, Int, Int, Int)] = []
+    for i in 0..<min(nsec, 96) {
+        let o = opt + optsz + 40 * i
+        guard o + 40 <= d.count else { break }
+        secs.append((u32(o + 8), u32(o + 12), u32(o + 16), u32(o + 20)))
+    }
+    func off(_ rva: Int) -> Int? {
+        for s in secs where rva >= s.1 && rva < s.1 + max(s.0, s.2) { return s.3 + rva - s.1 }
+        return nil
+    }
+    guard let base = off(resRVA), base + 16 <= d.count else { return nil }
+    var blobs: [Data] = []
+    func datos(_ at: Int, _ nivel: Int) {
+        guard at + 16 <= d.count else { return }
+        let n = u16(at + 12) + u16(at + 14)
+        for i in 0..<min(n, 256) {
+            let e = at + 16 + 8 * i
+            guard e + 8 <= d.count else { break }
+            let od = u32(e + 4), sub = od & 0x80000000 != 0
+            let t = base + (od & 0x7fffffff)
+            if nivel == 0 {
+                if u32(e) == 3 && sub { datos(t, 1) }   // RT_ICON
+            } else if sub && nivel < 2 {
+                datos(t, 2)
+            } else if !sub, t + 16 <= d.count {
+                if let fo = off(u32(t)), fo + u32(t + 4) <= d.count {
+                    blobs.append(Data(d[fo..<(fo + u32(t + 4))]))
+                }
+            }
+        }
+    }
+    datos(base, 0)
+    guard let mayor = blobs.max(by: { $0.count < $1.count }) else { return nil }
+    if mayor.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return NSImage(data: mayor) }
+    guard mayor.count >= 40 else { return nil }
+    func b32(_ o: Int) -> Int { Int(mayor[o]) | Int(mayor[o + 1]) << 8 | Int(mayor[o + 2]) << 16 | Int(mayor[o + 3]) << 24 }
+    let w = b32(4), h = b32(8) / 2
+    guard w > 0, h > 0 else { return nil }
+    var ico = Data([0, 0, 1, 0, 1, 0])
+    ico.append(contentsOf: [UInt8(w >= 256 ? 0 : w), UInt8(h >= 256 ? 0 : h), 0, 0, 1, 0, 32, 0])
+    let tam = UInt32(mayor.count), ini = UInt32(22)
+    ico.append(contentsOf: withUnsafeBytes(of: tam.littleEndian) { Array($0) })
+    ico.append(contentsOf: withUnsafeBytes(of: ini.littleEndian) { Array($0) })
+    ico.append(mayor)
+    return NSImage(data: ico)
+}
+
+/// Portada de un juego agregado a mano: su icono entero (sin recortar) sobre el color de siempre
+@ViewBuilder
+func portadaPropia(_ game: SteamGame, pad: CGFloat = 10) -> some View {
+    if let exe = game.exe, let img = iconoExe(exe) {
+        ZStack {
+            Rectangle().fill(nameGradient(game.name))
+            Image(nsImage: img).resizable().aspectRatio(contentMode: .fit).padding(pad)
+        }
+    } else {
+        Rectangle().fill(nameGradient(game.name))
+    }
+}
+
 struct GameCapsule: View {
     let game: SteamGame
     let vr: Bool?
@@ -118,8 +202,8 @@ struct GameCapsule: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if game.exe != nil {   // de fuera de Steam: sin imagen de la tienda
-                    ZStack(alignment: .bottomLeading) { Rectangle().fill(nameGradient(game.name)); named }
+                if game.exe != nil {   // de fuera de Steam: el icono de su .exe
+                    ZStack(alignment: .bottomLeading) { portadaPropia(game); named }
                 } else {
                     AsyncImage(url: steamArt(game.id, "library_600x900.jpg")) { phase in
                         if let img = phase.image {
@@ -298,7 +382,7 @@ struct LibraryView: View {
                         Button { select(g) } label: {
                             HStack(spacing: 8) {
                                 Group {
-                                    if g.exe != nil { Rectangle().fill(nameGradient(g.name)) }
+                                    if g.exe != nil { portadaPropia(g, pad: 2) }
                                     else { AsyncImage(url: steamArt(g.id, "capsule_sm_120.jpg")) { i in i.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.white.opacity(0.08) } }
                                 }
                                 .frame(width: small ? 30 : 18, height: small ? 30 : 18).clipShape(RoundedRectangle(cornerRadius: small ? 6 : 3))
@@ -472,7 +556,7 @@ struct GameDetail: View {
     private var hero: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if game.exe != nil { Rectangle().fill(nameGradient(game.name)) }
+                if game.exe != nil { portadaPropia(game) }
                 else {
                     AsyncImage(url: steamArt(game.id, "library_hero.jpg")) { phase in
                         if let i = phase.image { i.resizable().aspectRatio(contentMode: .fill) }

@@ -13,6 +13,28 @@ juegos() { ps -axo pid=,command= | awk 'BEGIN { f = tolower(ENVIRON["FILTRO"]); 
   (index(cmd, f) || index(cmd, g)) && !(s != "" && (index(cmd, f s "\\") || index(cmd, g s "/"))) { print $1 "\t" cmd }'; }
 juego() { juegos | cut -f1; }
 P1=$(juego)
+# VRmin: los juegos propios (juegos_propios.json) no están en steamapps/common,
+# así que el filtro de arriba no los ve. Buscar por la carpeta que jugar.sh
+# dejó en lanzando.txt (campo 5), comparando sin distinción de mayúsculas.
+if [ -z "$P1" ] && [ -f "$P/lanzando.txt" ]; then
+  DIR="$(cut -f5 "$P/lanzando.txt" 2>/dev/null | tail -1)"
+  if [ -n "$DIR" ]; then
+    LOW="$(printf '%s' "$DIR" | tr '[:upper:]' '[:lower:]')"
+    P1="$(ps -axo pid=,command= | awk -v d="$LOW" 'tolower($0) ~ d && /\.exe/ { print $1; exit }')"
+  fi
+fi
+# VRmin: si el PID vino del fallback (juego propio, fuera de steamapps/common),
+# juego() sigue devolviendo vacío y el bloque de abajo creería que ya cerró.
+# Cerrar directamente ese PID: pedirle a Windows que termine el .exe y, si
+# sigue vivo, matarlo. Sin esto «Cerrar juego» no hacía nada con los juegos propios.
+if [ -n "$P1" ] && [ -z "$(juego)" ]; then
+  EXE="$(ps -p "$P1" -o command= | grep -o '[^\\/]*\.exe' | head -1)"
+  [ -n "$EXE" ] && WINEDEBUG=-all "$WINE" taskkill /IM "$EXE" >/dev/null 2>&1 &
+  sleep 2
+  kill -9 "$P1" 2>/dev/null || true
+  say "Juego cerrado." "Game closed."
+  exit 0
+fi
 if [ -z "$P1" ]; then
   # Sin juego, pero con SteamVR abierto solo (abrir_steamvr.sh): «Cerrar» desde el visor lo cierra a él
   if [ -z "${1:-}" ] && pgrep -f 'vrserver\.exe' >/dev/null; then
