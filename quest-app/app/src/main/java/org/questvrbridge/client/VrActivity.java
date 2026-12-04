@@ -125,6 +125,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeConnectTo(String name);
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
+    static native void nativeSetEyeAllowed(boolean on);   // Quest Pro: permiso para seguir los ojos
+    static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der
     static native void nativeSetEnvBlend(float b);
     static native void nativeSetEnvDim(float b);
     static native void nativeSetPanoScreen(int env, float el, float dist, float w, float h);   // (la pantalla real de un lugar)
@@ -498,10 +500,19 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private static final String HEADSET_CAMERA = "horizonos.permission.HEADSET_CAMERA";
     private static final int CAMERA_REQUEST = 41;
 
+    /// Quest Pro: seguir tus ojos (el foveated rendering va donde mirás). Solo se pide en visores que lo tienen
+    private static final String EYE_TRACKING = "com.oculus.permission.EYE_TRACKING";
+
     private void askCamera() {
         try {
+            java.util.List<String> ask = new java.util.ArrayList<>();
             if (checkSelfPermission(HEADSET_CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) nativeSetCameraAllowed(true);
-            else requestPermissions(new String[] { HEADSET_CAMERA }, CAMERA_REQUEST);
+            else ask.add(HEADSET_CAMERA);
+            if (getPackageManager().hasSystemFeature("oculus.software.eye_tracking")) {
+                if (checkSelfPermission(EYE_TRACKING) == android.content.pm.PackageManager.PERMISSION_GRANTED) nativeSetEyeAllowed(true);
+                else ask.add(EYE_TRACKING);
+            }
+            if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), CAMERA_REQUEST);
         } catch (Exception e) {
             nativeSetCameraAllowed(false);
         }
@@ -528,7 +539,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (code == PHOTOS_REQUEST) { java.util.function.Consumer<Boolean> k = photosAsk; photosAsk = null; if (k != null) k.accept(ok); return; }
         if (code == MIC_REQUEST) { nativeSetMicAllowed(ok); return; }
         if (code != CAMERA_REQUEST) return;
-        nativeSetCameraAllowed(ok);
+        for (int i = 0; i < perms.length && i < results.length; i++) {
+            boolean yes = results[i] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (HEADSET_CAMERA.equals(perms[i])) nativeSetCameraAllowed(yes);
+            else if (EYE_TRACKING.equals(perms[i])) nativeSetEyeAllowed(yes);
+        }
     }
 
     @Override
@@ -1103,14 +1118,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             };
             HomeUi.Item[] later = {
                     app("music", "Música", 0xFFFF6A86, 0xFFFA233B, 0),
-                    app("film", "Videos", 0xFF45454C, 0xFF151518, 0),
-                    app("folder", "Archivos", 0xFF5CB0FF, 0xFF1E6FE0, 0),
-                    app("calendar", "Calendario", 0xFFFF8475, 0xFFE5483B, 0),
-                    app("check", "Recordatorios", 0xFF7AD0FF, 0xFF3D8BFF, 0),
-                    app("mail", "Correo", 0xFF5CC0FF, 0xFF1D7CF2, 0),
-                    app("chat", "Mensajes", 0xFF74E480, 0xFF29B43C, 0),
-                    app("store", "Tienda", 0xFF66CFFF, 0xFF0A84FF, 0),
-                    app("flower", "Respirar", 0xFF74EADB, 0xFF24B3A8, 0),
                     app("bulb", "Consejos", 0xFFFFDE73, 0xFFF5B700, 0),
             };
             java.util.List<HomeUi.Item> l = new java.util.ArrayList<>(java.util.Arrays.asList(items));
@@ -1136,7 +1143,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private static String widgetName(String n) {
-        switch (n) { case "Clock": return "Reloj"; case "Battery": return "Batería"; case "Performance": return "Rendimiento"; case "Focus": return "Enfoque"; case "Calculator": return "Calculadora"; default: return n; }
+        switch (n) { case "Clock": return "Reloj"; case "Battery": return "Batería"; case "Performance": return "Rendimiento"; case "Calculator": return "Calculadora"; default: return n; }
     }
 
     private void setWidgetsHidden(boolean on) {
@@ -1261,13 +1268,18 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
         final int vs = android.media.AudioManager.STREAM_MUSIC;
         java.util.Date now = new java.util.Date();
-        int bat = 0;
-        try { bat = new org.json.JSONObject(widgetData()).getJSONObject("battery").getInt("headset"); } catch (Exception ignored) { }
+        int bat = 0, batL = -1, batR = -1;
+        try {
+            org.json.JSONObject bj = new org.json.JSONObject(widgetData()).getJSONObject("battery");
+            bat = bj.getInt("headset"); batL = bj.optInt("left", -1); batR = bj.optInt("right", -1);
+        } catch (Exception ignored) { }
         boolean mac = Link.I.isConnected();
         HomeUi.Control d = new HomeUi.Control();
         d.date = new java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(now);
         d.time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(now);
-        d.status = I18n.t("Visor ") + bat + "%\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
+        // (los controles al lado del visor, como en visionOS: I = izquierdo, D = derecho; solo los que se saben)
+        String ctl = (batL >= 0 ? " · " + I18n.t("I ") + batL + "%" : "") + (batR >= 0 ? " · " + I18n.t("D ") + batR + "%" : "");
+        d.status = I18n.t("Visor ") + bat + "%" + ctl + "\n" + (mac && Link.I.target() != null ? Link.I.target().name : I18n.t("Sin Mac"));
         // (la Mac y el portal al cuarto real; los ajustes, en la app Ajustes)
         d.toggles = new HomeUi.Toggle[]{
                 new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
@@ -1899,9 +1911,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (b != null) {
                 int level = b.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1), scale = b.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
                 int st = b.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+                int[] cb = nativeControllerBattery();   // (los controles: -1 si el Quest no la cuenta)
                 o.put("battery", new org.json.JSONObject()
                         .put("headset", level < 0 ? 0 : Math.round(level * 100f / Math.max(1, scale)))
-                        .put("charging", st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL));
+                        .put("charging", st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL)
+                        .put("left", cb[0]).put("right", cb[1]));
             }
             o.put("perf", new org.json.JSONObject(nativeWidgetStats()));
             Link.Mac m = Link.I.target();

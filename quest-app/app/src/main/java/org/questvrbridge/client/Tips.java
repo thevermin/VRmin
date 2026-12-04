@@ -50,7 +50,7 @@ final class Tips {
     // ---------------------------------------------------------------- los globitos de cada ventana
     static final int AT_PILL = 0, AT_CLOSE = 1, AT_FX = 2, AT_CORNER = 3;
     static final String[][] WINDOW = {
-            {"Mover", "Agarrá la píldora para mover la ventana."},
+            {"Mover", "Agarrá la píldora para mover la ventana. Llevala al borde de otra y se pegan."},
             {"Cerrar", "Este puntito cierra la ventana."},
             {"3D, curva y forma", "Este puntito abre los efectos de la pantalla: 3D, curva y forma (normal, ancha, ultra ancha)."},
             {"Tamaño", "Agarrá una esquina para agrandar o achicar la ventana."},

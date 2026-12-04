@@ -13,7 +13,6 @@ final class I18nEn {
         m.put("Inicio", "Home");
         m.put("Reloj", "Clock");
         m.put("Batería", "Battery");
-        m.put("Enfoque", "Focus");
         m.put("Calculadora", "Calculator");
         m.put("Navegador", "Browser");
         m.put("Notas", "Notes");
@@ -56,6 +55,8 @@ final class I18nEn {
         m.put("Cine", "Cinema");
         m.put("Volumen", "Volume");
         m.put("Visor ", "Headset ");
+        m.put("I ", "L ");
+        m.put("D ", "R ");
         m.put("Mac conectada", "Mac connected");
         m.put("Sin Mac", "No Mac");
         m.put("Centrar", "Center");
@@ -300,14 +301,6 @@ final class I18nEn {
         m.put("Pronto", "Soon");
         m.put("Fotos", "Photos");
         m.put("Música", "Music");
-        m.put("Videos", "Videos");
-        m.put("Archivos", "Files");
-        m.put("Calendario", "Calendar");
-        m.put("Recordatorios", "Reminders");
-        m.put("Correo", "Mail");
-        m.put("Mensajes", "Messages");
-        m.put("Tienda", "Store");
-        m.put("Respirar", "Breathe");
         m.put("Consejos", "Tips");
         m.put("Tocá la montaña para elegir un lugar.", "Tap the mountain to pick a place.");
         m.put("Lugares", "Places");
@@ -927,7 +920,7 @@ final class I18nEn {
         m.put("Con los controles, mantené el gatillo de agarrar izquierdo y mové el joystick: pasás de tu cuarto al lugar.", "With controllers, hold the left grip and move the joystick to go from your room to the place.");
         m.put("Siguiente", "Next");
         m.put("Mover", "Move");
-        m.put("Agarrá la píldora para mover la ventana.", "Grab the pill to move the window.");
+        m.put("Agarrá la píldora para mover la ventana. Llevala al borde de otra y se pegan.", "Grab the pill to move the window. Bring it to the edge of another one and they snap together.");
         m.put("Cerrar", "Close");
         m.put("Este puntito cierra la ventana.", "This dot closes the window.");
         m.put("3D, curva y forma", "3D, curve and shape");

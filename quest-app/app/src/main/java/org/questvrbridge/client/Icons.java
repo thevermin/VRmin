@@ -234,44 +234,6 @@ final class Icons {
                     line(c, 9, 17, 9, 6); line(c, 18, 15, 18, 4.5f); line(c, 9, 6, 18, 4.5f);
                     dot(c, 7, 17.5f, 2.4f); dot(c, 16, 15.5f, 2.4f);
                     break;
-                case "film":   // videos: una pantalla con el triángulo de reproducir
-                    rrect(c, 3.5f, 5.5f, 20.5f, 17, 2.5f);
-                    p.moveTo(10, 8.5f); p.lineTo(15, 11.25f); p.lineTo(10, 14); p.close(); c.drawPath(p, fill);
-                    line(c, 8, 20, 16, 20);
-                    break;
-                case "folder":   // archivos: una carpeta
-                    p.moveTo(3.5f, 7); p.lineTo(3.5f, 18.5f); p.lineTo(20.5f, 18.5f); p.lineTo(20.5f, 8.5f); p.lineTo(11.5f, 8.5f);
-                    p.lineTo(9.5f, 6); p.lineTo(4.5f, 6); p.close();
-                    c.drawPath(p, stroke);
-                    line(c, 3.5f, 10.5f, 20.5f, 10.5f);
-                    break;
-                case "calendar":   // calendario: una hoja con anillos
-                    rrect(c, 4, 5.5f, 20, 19.5f, 2.5f);
-                    line(c, 4, 9.5f, 20, 9.5f); line(c, 8.5f, 3.5f, 8.5f, 7); line(c, 15.5f, 3.5f, 15.5f, 7);
-                    dot(c, 9, 13.5f, 1.1f); dot(c, 12, 13.5f, 1.1f); dot(c, 15, 13.5f, 1.1f); dot(c, 9, 16.5f, 1.1f); dot(c, 12, 16.5f, 1.1f);
-                    break;
-                case "mail":   // correo: un sobre
-                    rrect(c, 3.5f, 6, 20.5f, 18, 2);
-                    p.moveTo(4, 7); p.lineTo(12, 13); p.lineTo(20, 7); c.drawPath(p, stroke);
-                    break;
-                case "chat":   // mensajes: un globito
-                    p.moveTo(12, 4.5f); p.cubicTo(17, 4.5f, 20.5f, 7.5f, 20.5f, 11); p.cubicTo(20.5f, 14.5f, 17, 17.5f, 12, 17.5f);
-                    p.cubicTo(11, 17.5f, 10, 17.4f, 9.1f, 17.1f); p.lineTo(5, 19.5f); p.lineTo(5.8f, 15.6f);
-                    p.cubicTo(4.3f, 14.4f, 3.5f, 12.8f, 3.5f, 11); p.cubicTo(3.5f, 7.5f, 7, 4.5f, 12, 4.5f); p.close();
-                    c.drawPath(p, stroke);
-                    break;
-                case "store":   // tienda: una bolsa
-                    rrect(c, 4.5f, 8, 19.5f, 20, 2);
-                    p.moveTo(8.5f, 10.5f); p.lineTo(8.5f, 7); p.cubicTo(8.5f, 4.8f, 10, 3.6f, 12, 3.6f); p.cubicTo(14, 3.6f, 15.5f, 4.8f, 15.5f, 7); p.lineTo(15.5f, 10.5f);
-                    c.drawPath(p, stroke);
-                    break;
-                case "flower":   // respirar: pétalos que se abren
-                    for (int k = 0; k < 6; k++) {
-                        c.save(); c.rotate(k * 60, 12, 12);
-                        r.set(9.2f, 3.5f, 14.8f, 12.5f); c.drawOval(r, stroke);
-                        c.restore();
-                    }
-                    break;
                 case "speaker":   // volumen: un parlante con una onda
                     p.moveTo(4, 9.5f); p.lineTo(8, 9.5f); p.lineTo(12.5f, 5.5f); p.lineTo(12.5f, 18.5f); p.lineTo(8, 14.5f); p.lineTo(4, 14.5f); p.close();
                     c.drawPath(p, stroke);

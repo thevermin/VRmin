@@ -22,12 +22,6 @@
     ]
   },
   {
-    "file": "timer.js",
-    "name": "Focus",
-    "size": "small",
-    "permissions": []
-  },
-  {
     "file": "calculator.js",
     "name": "Calculator",
     "size": "tall",
