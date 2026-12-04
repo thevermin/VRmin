@@ -9267,10 +9267,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                         q->pose.orientation = qmulq(rq, q->pose.orientation);
                     }
                 }
-                const XrPosef prev = g->pose;
                 g->pose.position = {pos[0], pos[1], pos[2]};
                 g->pose.orientation = facingTilt(pos, hpos);
-                // VRmin OS: cerca del borde de otra ventana, la línea de luz; en el lugar justo, se pega (como un imán)
+                // VRmin OS: cerca del borde de otra ventana, los puntitos; en el lugar justo, el control vibra (se pega al soltarla)
                 if (g->id != WIDGET_BASE_ID + 0x87 && gluable(g)) {
                     int side = 0; float e = 0; XrPosef P;
                     float off[2] = {0, 0};
@@ -9278,13 +9277,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     const float lockD = SNAP_LOCK * chromeK(g);
                     const bool same = q && q->id == hp.snapTo && side == hp.snapSide;
                     const bool lock = q && e < (same ? lockD * 1.8f : lockD);   // (para despegarla hay que alejarla un poco más)
-                    if (lock && !same) uiPulse(h, 0.35f, 14);
-                    if (lock) {
-                        const float kk = std::min(1.f, mdt * 20.f);
-                        g->pose.position = {prev.position.x + (P.position.x - prev.position.x) * kk, prev.position.y + (P.position.y - prev.position.y) * kk,
-                                            prev.position.z + (P.position.z - prev.position.z) * kk};
-                        g->pose.orientation = P.orientation;
-                    }
+                    if (lock && !same) uiPulse(h, 0.5f, 22);   // (ya se puede pegar)
+                    // (no se mueve sola: el control vibra y los puntitos laten; se pega recién al soltarla)
                     hp.snapTo = lock ? q->id : -1; hp.snapSide = side; hp.snapOff[0] = off[0]; hp.snapOff[1] = off[1];
                     if (q) snapFxAt(q, g, side, lock ? 1.f : 0.25f + 0.55f * (1.f - std::min(1.f, (e - lockD) / (SNAP_NEAR - lockD))), lock);
                     else g_snapFx.tgt = 0;
