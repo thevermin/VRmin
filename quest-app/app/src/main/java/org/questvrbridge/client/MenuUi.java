@@ -1508,6 +1508,8 @@ final class MenuUi implements Link.Listener {
                 navRow("laser", "sliders", I18n.t("Láser"), I18n.t(laserTouch() ? "Toca las pantallas" : "Solo el menú"));
                 toggle(content, "stats", I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora"), prefs().getBoolean("hud", false),
                         on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
+                // Juegos en realidad mixta: solo en Pico (el visor mezcla él solo con el cuarto real)
+                if (VrActivity.isPico()) MrUi.add(ctx, content, prefs(), this::redraw);
             }
             TextView about = Ui.label(ctx, I18n.t("VRmin ") + version() + I18n.t(" · en la Mac: VRmin Host"), 13, Ui.TEXT3, false);
             about.setPadding(dp(ctx, 6), dp(ctx, 26), 0, 0);

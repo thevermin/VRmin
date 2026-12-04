@@ -1290,6 +1290,21 @@ static const int LOADING_ID = 0x2FFFFFA0;
 static bool fixedScreenEnv() { return g_env != 1 && g_env != 3 && g_env != 4; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat g) { g_lightGain = std::min(2.f, std::max(0.f, (float)g)); }
+// Juegos en realidad mixta: el color de fondo del juego se vuelve transparente y se ve el cuarto real
+static std::atomic<bool> g_mrOn{false};
+static std::atomic<int> g_mrRgb{0x00FF00};   // 0xRRGGBB, tal como lo elige el usuario (sRGB)
+// Ajustes finos del recorte: parecido, suavidad del borde, quitar el halo de color y opacidad
+static std::atomic<float> g_mrSim{0.10f}, g_mrSoft{0.07f}, g_mrSpill{0.8f}, g_mrOpa{1.f};
+static std::atomic<bool> g_picoMode{false};   // el visor mezcla con el cuarto real: mostrar los ajustes MR en la app
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeIsPico(JNIEnv *, jclass) { return g_picoMode.load() ? JNI_TRUE : JNI_FALSE; }
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetMr(JNIEnv *, jclass, jboolean on, jint r, jint g, jint b,
+                                                      jfloat sim, jfloat soft, jfloat spill, jfloat opa) {
+    g_mrOn = (bool)on;
+    g_mrRgb = ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);
+    g_mrSim = sim; g_mrSoft = soft; g_mrSpill = spill; g_mrOpa = opa;
+}
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvironment(JNIEnv *, jclass, jint e) {
     g_envUser = e >= 0 && e <= 4 ? (int)e : 0;   // (el cambio, con su transición, lo hace el hilo de dibujo; una sala que ya no existe vuelve al living)
@@ -1919,7 +1934,8 @@ struct App {
     std::deque<Held> deskHeld;
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
     GLint uVP = -1, uCol = -1, uRound = -1;
-    GLint uSx = -1, uSy = -1, uKeepA = -1;
+    GLint uSx = -1, uSy = -1, uKeepA = -1, uKeyOn = -1, uKeyColor = -1, uKeyTol = -1;
+    GLint uKeySoft = -1, uKeySpill = -1, uKeyOpa = -1;
     GLint uFilt = -1, uRect = -1, uAdj = -1, uWarm = -1, uTexel = -1, uStereo = -1;
     GLint u3Mode = -1;
     XrSpace viewSpace = XR_NULL_HANDLE;   // pegado a la cabeza (indicador de rendimiento)
@@ -1943,6 +1959,7 @@ struct App {
     XrReferenceSpaceType spaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
     // Transición tipo Vision Pro: el ambiente "llena" el lugar de a poco desde adelante (y al salir, al revés)
     bool hasPassthrough = false;
+    bool hasAlphaBlend = false;      // el visor mezcla él solo con el cuarto real (Pico): no hace falta la capa de Meta
     bool hasTriMesh = false, hasHandTracking = false, hasHandMesh = false, hasHandAim = false;   // manos reales
     bool hasRenderModel = false, hasTimespec = false, hasSimul = false;
     bool hasSpaceWarp = false;           // generación de cuadros de Meta (Application SpaceWarp)
@@ -2046,6 +2063,13 @@ uniform float sx;
 uniform float sy;
 uniform float srgb;
 uniform float keepAlpha;
+// Juegos en realidad mixta: quitar el color de fondo (comparando la imagen cruda, antes de los filtros)
+uniform float keyOn;
+uniform vec3 keyColor;
+uniform float keyTol;     // parecido: distancia al color de fondo que ya se quita
+uniform float keySoft;    // suavidad: ancho del borde entre fondo y objeto
+uniform float keySpill;   // quitar el halo del color de fondo en los bordes
+uniform float keyOpa;     // opacidad: 1 = el fondo desaparece del todo
 // Ajustes de imagen: solo dentro de rect (la imagen de la Mac), no sobre los menús
 uniform float filt;
 uniform vec4 rect;
@@ -2088,6 +2112,12 @@ void main() {
         tc = clamp(tc, vec2(off, 0.0) + halfTexel, vec2(off + sx, sy) - halfTexel);
     }
     vec4 t4 = videoSample(tc);
+    float a = 1.0;
+    if (keyOn > 0.5) {
+        vec3 d = abs(t4.rgb - keyColor);
+        a = smoothstep(keyTol, keyTol + max(keySoft, 0.001), max(max(d.r, d.g), d.b));
+        a = mix(1.0, a, keyOpa);
+    }
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
     if (filt > 0.5 && uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w) {
         if (!sgsr && adj.w > 0.0) {
@@ -2103,7 +2133,18 @@ void main() {
         c = clamp(c, 0.0, 1.0);
     }
     if (srgb > 0.5) c = pow(c, vec3(2.2));   // el video ya viene en sRGB: evitar aplicarlo dos veces
-    color = vec4(c, keepAlpha > 0.5 ? t4.a : 1.0);
+    // Quitar el halo: el canal dominante del color de fondo no debe superar a los demás
+    if (keyOn > 0.5 && keySpill > 0.001) {
+        float kmin = min(min(keyColor.r, keyColor.g), keyColor.b);
+        vec3 kw = max(vec3(0.0), keyColor - kmin);
+        float kmax = max(max(kw.r, kw.g), kw.b);
+        if (kmax > 0.001) {
+            kw /= kmax;
+            float other = max(max(c.r * (1.0 - kw.r), c.g * (1.0 - kw.g)), c.b * (1.0 - kw.b));
+            c -= max(vec3(0.0), c - vec3(other)) * kw * keySpill;
+        }
+    }
+    color = vec4(c * a, keyOn > 0.5 ? a : (keepAlpha > 0.5 ? t4.a : 1.0));
 })";
     app.prog = glCreateProgram();
     glAttachShader(app.prog, compileShader(GL_VERTEX_SHADER, vs));
@@ -2115,6 +2156,12 @@ void main() {
     app.uSx = glGetUniformLocation(app.prog, "sx");
     app.uSy = glGetUniformLocation(app.prog, "sy");
     app.uKeepA = glGetUniformLocation(app.prog, "keepAlpha");
+    app.uKeyOn = glGetUniformLocation(app.prog, "keyOn");
+    app.uKeyColor = glGetUniformLocation(app.prog, "keyColor");
+    app.uKeyTol = glGetUniformLocation(app.prog, "keyTol");
+    app.uKeySoft = glGetUniformLocation(app.prog, "keySoft");
+    app.uKeySpill = glGetUniformLocation(app.prog, "keySpill");
+    app.uKeyOpa = glGetUniformLocation(app.prog, "keyOpa");
     app.uFilt = glGetUniformLocation(app.prog, "filt");
     app.uRect = glGetUniformLocation(app.prog, "rect");
     app.uAdj = glGetUniformLocation(app.prog, "adj");
@@ -2128,6 +2175,7 @@ void main() {
     glUseProgram(app.prog);
     glUniform1i(app.uFovLut, 2);   // (cada tipo de textura en su unidad: la 0 es la del video)
     glUniform1f(app.uFovOn, 0.f);
+    glUniform1f(app.uKeyOn, 0.f);
     glUseProgram(0);
     // "flow" (sampler2D) siempre en la unidad 1: si quedara en la 0 junto a "tex" (externa), ningún dibujo con este programa funciona
     glUseProgram(app.prog); glUniform1i(app.uFlow, 1); glUniform2f(app.uFlowK, 0.f, 0.f); glUseProgram(0);
@@ -2304,6 +2352,21 @@ static bool initXR(App &app) {
     XrSystemGetInfo sg{XR_TYPE_SYSTEM_GET_INFO};
     sg.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (XR_FAILED(xrGetSystem(app.instance, &sg, &app.system))) { LOGE("No hay visor"); return false; }
+    {   // Pico mezcla él solo con el cuarto real; Quest necesita la capa de XR_FB_passthrough
+        uint32_t bmN = 0;
+        xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &bmN, nullptr);
+        std::vector<XrEnvironmentBlendMode> bm(bmN);
+        XrResult br = xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, bmN, &bmN, bm.data());
+        std::string s;
+        if (XR_SUCCEEDED(br)) for (auto m : bm) {
+            s += std::to_string((int)m) + " ";
+            if (m == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) app.hasAlphaBlend = true;
+        }
+        LOGI("Passthrough: blend modes (%d, %u): %s [1=OPAQUE 2=ADDITIVE 3=ALPHA_BLEND] · alpha %s",
+             (int)br, bmN, s.c_str(), app.hasAlphaBlend ? "sí" : "no");
+        if (app.hasAlphaBlend) app.hasPassthrough = true;   // aunque el visor no ofrezca XR_FB_passthrough
+        g_picoMode = app.hasAlphaBlend;                    // (la parte Java muestra los ajustes MR solo en Pico)
+    }
 
     PFN_xrGetOpenGLESGraphicsRequirementsKHR getReq = nullptr;
     xrGetInstanceProcAddr(app.instance, "xrGetOpenGLESGraphicsRequirementsKHR", (PFN_xrVoidFunction *)&getReq);
@@ -2323,7 +2386,7 @@ static bool initXR(App &app) {
     sci.next = &gb;
     sci.systemId = app.system;
     if (XR_FAILED(xrCreateSession(app.instance, &sci, &app.session))) { LOGE("No se pudo crear la sesión"); return false; }
-    if (app.hasPassthrough) {
+    if (app.hasPassthrough && !app.hasAlphaBlend) {
         PFN_xrCreatePassthroughFB cpt = nullptr;
         PFN_xrCreatePassthroughLayerFB cpl = nullptr;
         xrGetInstanceProcAddr(app.instance, "xrCreatePassthroughFB", (PFN_xrVoidFunction *)&cpt);
@@ -2332,13 +2395,17 @@ static bool initXR(App &app) {
         xrGetInstanceProcAddr(app.instance, "xrPassthroughPauseFB", (PFN_xrVoidFunction *)&app.ptPause);
         XrPassthroughCreateInfoFB pci{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
         pci.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
-        if (!cpt || XR_FAILED(cpt(app.session, &pci, &app.pt))) app.hasPassthrough = false;
+        XrResult rpt = cpt ? cpt(app.session, &pci, &app.pt) : XR_ERROR_FUNCTION_UNSUPPORTED;
+        LOGI("DIAG xrCreatePassthroughFB: %d", (int)rpt);
+        if (!cpt || XR_FAILED(rpt)) app.hasPassthrough = false;
         else {
             XrPassthroughLayerCreateInfoFB lci{XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB};
             lci.passthrough = app.pt;
             lci.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
             lci.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
-            if (!cpl || XR_FAILED(cpl(app.session, &lci, &app.ptLayer))) app.hasPassthrough = false;
+            XrResult rl = cpl ? cpl(app.session, &lci, &app.ptLayer) : XR_ERROR_FUNCTION_UNSUPPORTED;
+            LOGI("DIAG xrCreatePassthroughLayerFB: %d", (int)rl);
+            if (!cpl || XR_FAILED(rl)) app.hasPassthrough = false;
             else app.ptRunning = true;
         }
         LOGI("Passthrough para la transición: %s", app.hasPassthrough ? "sí" : "no");
@@ -4554,6 +4621,7 @@ static void updateDesk(App &app) {
     glUniform1f(app.uSy, std::min(1.f, sy));
     glUniform1f(app.uSrgb, app.srgb ? 1.0f : 0.0f);
     glUniform1f(app.uKeepA, 0.0f);
+    glUniform1f(app.uKeyOn, 0.0f);
     glUniform1f(app.uFilt, 0.0f);
     glBindVertexArray(app.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -7304,6 +7372,7 @@ static void updateUiPanels(App &app) {
         glUniform1f(app.uSy, 1.0f);
         glUniform1f(app.uSrgb, app.srgb ? 1.0f : 0.0f);
         glUniform1f(app.uKeepA, 1.0f);   // las barras de botones tienen partes transparentes
+        glUniform1f(app.uKeyOn, 0.0f);
         {
             // Filtros solo sobre la imagen de la Mac: en la TV, el escritorio (si se ve); en una ventana, su video
             float rect[4] = {0, 0, 1, 1};
@@ -8758,13 +8827,16 @@ static void renderFrame(App &app) {
     }
     float reveal = revealAmount(app);
     const float cross = crossAmount(app);
-    if (app.hasPassthrough) {
-        // El cuarto real hace falta durante la transición, y en la sala para ver tus manos reales (y en un juego, con
-        // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
-        const bool gameHandsPt = g_inGameNow && g_gameHands && !g_camMode;
-        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) || (g_env == 3 && !showVideo);
-        if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
-        if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
+    // ¿Hace falta ver el cuarto real en este cuadro? (también durante un juego en realidad mixta)
+    const bool mrNow = g_mrOn.load() && showVideo;
+    const bool gameHandsPt = g_inGameNow && g_gameHands && !g_camMode;
+    const bool wantPT = app.hasPassthrough &&
+        (reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && !g_camMode) ||
+         (g_env == 3 && !showVideo) || mrNow);
+    if (app.hasPassthrough && !app.hasAlphaBlend) {
+        // En Quest la capa de Meta se enciende y se apaga; en Pico lo hace el compositor con el blend mode
+        if (wantPT && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
+        if (!wantPT && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
     }
     TvInfo tvInfo{}; bool haveTv = false;
     {
@@ -8805,6 +8877,15 @@ static void renderFrame(App &app) {
             glUniform1f(app.uSy, 1.0f);
             glUniform1f(app.uSrgb, app.srgb ? 1.0f : 0.0f);
             glUniform1f(app.uKeepA, 0.0f);
+            glUniform1f(app.uKeyOn, mrNow ? 1.f : 0.f);
+            glUniform1f(app.uKeyTol, g_mrSim.load());
+            glUniform1f(app.uKeySoft, g_mrSoft.load());
+            glUniform1f(app.uKeySpill, g_mrSpill.load());
+            glUniform1f(app.uKeyOpa, g_mrOpa.load());
+            if (mrNow) {
+                int rgb = g_mrRgb.load();
+                glUniform3f(app.uKeyColor, ((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f);
+            }
             { const float full[4] = {0, 0, 1, 1}; setFilter(app, true, full, 1.f / std::max(1, g_vw), 1.f / std::max(1, g_vh)); }
             glUniform1i(app.uStereo, g_vw >= 2 ? 1 : 0);
             const bool upscale = wantSgsr && s.w >= app.sgsrEyeWidth && s.h >= app.sgsrHeight &&
@@ -8917,9 +8998,10 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    if ((reveal < 1.f || (g_env == 3 && app.anchor)) && !showVideo) {
+    if (wantPT) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        if (app.hasPassthrough && app.ptLayer) {
+        // Con alpha blend nativo (Pico) el compositor ya muestra el cuarto: no se manda la capa de Meta
+        if (!app.hasAlphaBlend && app.hasPassthrough && app.ptLayer) {
             ptl.layerHandle = app.ptLayer;
             ptl.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             layers[0] = (XrCompositionLayerBaseHeader *)&ptl;
@@ -9200,10 +9282,14 @@ static void renderFrame(App &app) {
 
     XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
     fe.displayTime = fs.predictedDisplayTime;
-    fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    fe.environmentBlendMode = (app.hasAlphaBlend && wantPT) ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fe.layerCount = fs.shouldRender ? nLayers : 0;
     fe.layers = layers;
-    xrEndFrame(app.session, &fe);
+    XrResult rEnd = xrEndFrame(app.session, &fe);
+    if (XR_FAILED(rEnd)) {
+        static double lastEndLog = 0;
+        if (nowMs() - lastEndLog > 5000) { lastEndLog = nowMs(); LOGE("DIAG xrEndFrame: %d (blend %d, capas %u, sala %d)", (int)rEnd, (int)fe.environmentBlendMode, nLayers, (int)g_env.load()); }
+    }
     app.rendered++;
     g_rendered++;
 
@@ -9219,6 +9305,9 @@ static void renderFrame(App &app) {
         sendLog("App nativa: visor %.0f fps · video recibido %.0f/s · decodificado %.0f/s · sonido %s (cortes %u, colchón %.0f ms) · descartados %u · sala %s (lista %s, escritorio %.0f/%.0f por s)",
                 app.rendered / secs, (in - lastIn) / secs, (dec - lastDec) / secs, aud != lastAud ? "OK" : "-", under - lastUnder, g_aTarget * 1000, (unsigned)g_framesDropped.load(),
                 lobby ? "visible" : "oculta", app.listReady ? "OK" : "-", (dIn - lastDeskIn) / secs, (dDec - lastDeskDec) / secs);
+        if (g_mrOn.load()) sendLog("MR: fondo #%06X · blend %s · sim %.2f suave %.2f halo %.2f opac %.2f",
+                                   g_mrRgb.load() & 0xFFFFFF, app.hasAlphaBlend ? "alpha" : "capa FB",
+                                   g_mrSim.load(), g_mrSoft.load(), g_mrSpill.load(), g_mrOpa.load());
         lastIn = in; lastDec = dec; lastAud = aud; lastDeskIn = dIn; lastDeskDec = dDec; lastUnder = under;
         {
             std::string ifn; { std::lock_guard<std::mutex> lk(g_usbLock); ifn = g_usbIf; }
