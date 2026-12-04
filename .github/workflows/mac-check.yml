@@ -10,3 +10,15 @@ jobs:
         run: xcrun swiftc -typecheck -target arm64-apple-macos14.2 mac/renderer/main.swift
       - name: Revisar la ventana de VRmin Host
         run: cd mac && xcrun swiftc -typecheck -target arm64-apple-macos14.2 -parse-as-library app/VRminHostApp.swift app/Biblioteca.swift app/Idioma.swift app/Tutoriales.swift app/LogEn.swift
+      - name: Revisar que no haya textos repetidos en las traducciones
+        # (una clave repetida en el diccionario compila, pero la app se cierra apenas abre)
+        run: |
+          python3 - <<'PY'
+          import re, collections, sys
+          s = open('mac/app/Idioma.swift').read()
+          m = re.search(r'let EN: \[String: String\] = \[(.*?)\n\]', s, re.S)
+          keys = re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*:', m.group(1), re.M)
+          rep = [k for k, n in collections.Counter(keys).items() if n > 1]
+          if rep: sys.exit("Repetidos en Idioma.swift: " + ", ".join(rep))
+          print(len(keys), "textos, sin repetidos")
+          PY

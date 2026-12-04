@@ -217,8 +217,6 @@ private let EN: [String: String] = [
     "Lista": "Ready",
     "Hacerlo ahora": "Do it now",
     "Emular controles hace que el juego crea que tenés otros controles en la mano. Solo sirve en los juegos que se abren sin SteamVR: con SteamVR no cambia nada (ahí los controles los elige SteamVR).": "Emulating controllers makes the game think you're holding other controllers. It only works in games that open without SteamVR: with SteamVR it does nothing (SteamVR picks the controllers there).",
-    "Juegos": "Games",
-    "Esta Mac": "This Mac",
     "Sonido y micrófono": "Sound and microphone",
     "General": "General",
     "Acerca de VRmin Host": "About VRmin Host",
