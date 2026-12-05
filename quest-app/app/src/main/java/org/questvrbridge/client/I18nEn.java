@@ -933,6 +933,21 @@ final class I18nEn {
         m.put("Claustro medieval", "Medieval cloister");
         m.put("Noche estrellada", "Starry night");
         m.put("Vía Láctea", "Milky Way");
+        m.put("Realidad mixta (Pico 4)", "Mixed reality (Pico 4)");
+        m.put("Jugar en tu cuarto (MR · Pico 4)", "Play in your room (MR · Pico 4)");
+        m.put("En el juego poné de fondo el color %s: ese color se vuelve transparente y se ve tu cuarto real.",
+                "In the game, set the background to %s: that color becomes transparent and you see your real room.");
+        m.put("Color exacto (RGB)", "Exact color (RGB)");
+        m.put("Parecido (umbral)", "Similarity (threshold)");
+        m.put("Cuánto se parece al color elegido para sacarlo. Si queda fondo, subilo.", "How close to the chosen color it must be to cut it out. Raise it if background remains.");
+        m.put("Ancho del borde entre el fondo y los objetos.", "Width of the transition between the background and objects.");
+        m.put("Quitar el halo de color", "Spill reduction");
+        m.put("Si los objetos tienen un borde verde, subilo hasta que desaparezca.", "If objects have a green fringe, raise it until it disappears.");
+        m.put("Opacidad", "Opacity");
+        m.put("100%: el fondo desaparece del todo. Menos: se mezcla con tu cuarto.", "100%: the background disappears completely. Lower: it blends with your room.");
+        m.put("Azul", "Blue");
+        m.put("Magenta", "Magenta");
+        m.put("Negro", "Black");
         m.put("Buscando las notas de la Mac…", "Looking for the Mac's notes…");
         m.put("Conectá la Mac para ver sus notas.", "Connect the Mac to see its notes.");
         m.put("Permití que VRmin Host use Notas (Ajustes del Sistema › Privacidad › Automatización).", "Allow VRmin Host to use Notes (System Settings › Privacy › Automation).");

@@ -126,7 +126,20 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeDisconnect();
     static native void nativeSetEnvironment(int e);
     static native void nativeSetEyeAllowed(boolean on);   // Quest Pro: permiso para seguir los ojos
-    static native void nativeSetDialogUnder(int id);      // la ventanita de aviso va debajo de esa pantalla (0: delante tuyo)
+    static native void nativeSetDialogUnder(int id);
+    // Pico (de EugeneVM, #42): juegos en realidad mixta
+    static native void nativeSetMr(boolean on, int r, int g, int b, float sim, float soft, float spill, float opa);
+    static native boolean nativeIsPico();
+    /// Los ajustes de realidad mixta se muestran solo en Pico (el visor mezcla él solo con el cuarto real).
+    /// El hilo nativo puede tardar en averiguarlo: mientras sea falso se vuelve a preguntar.
+    private static boolean pico = false;
+    static boolean isPico() { if (!pico) pico = nativeIsPico(); return pico; }
+    /// Juegos en realidad mixta: el mismo color de fondo se pone en el juego y acá
+    static void applyMr(android.content.SharedPreferences pr) {
+        int rgb = pr.getInt("mrColor", 0x00FF00);
+        nativeSetMr(pr.getBoolean("mrOn", false), (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255,
+                pr.getInt("mrSim", 10) * 0.003f, pr.getInt("mrSoft", 7) * 0.003f, pr.getInt("mrSpill", 80) * 0.01f, pr.getInt("mrOpa", 100) * 0.01f);
+    }      // la ventanita de aviso va debajo de esa pantalla (0: delante tuyo)
     static native String nativeXrExtensions();             // (las extensiones de OpenXR del visor, para el registro)
     static native int[] nativeControllerBattery();        // la batería de los controles: izq, der (-1: no se sabe), cargando izq, der, si el Quest la cuenta
     static native void nativeSetEnvBlend(float b);
@@ -205,6 +218,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         nativeSetSaver(prefs().getBoolean("saver", true));
         nativeSetGaze(prefs().getBoolean("gazePinch", false));
+        applyMr(prefs());   // (Pico: juegos en realidad mixta)
         ui.postDelayed(this::batteryLog, 30000);
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)

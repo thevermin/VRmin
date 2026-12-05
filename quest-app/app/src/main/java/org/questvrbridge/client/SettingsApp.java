@@ -305,6 +305,7 @@ final class SettingsApp {
     private void games(LinearLayout b) {
         b.addView(OsScreens.note(c, I18n.t("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.")));
         advanced(b, new String[]{"Calidad de los juegos"}, new String[]{"games"});
+        if (VrActivity.isPico()) MrUi.add(c, b, h.prefs(), this::drawRight);   // (Pico: juegos en realidad mixta)
     }
 
     private void places(LinearLayout b) {

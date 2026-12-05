@@ -997,7 +997,11 @@ final class AppModel: ObservableObject {
                 // Un juego con calidad propia (o que vuelve a la general): reiniciar con esa y después abrirlo
                 if txt.contains("\"playgame\""), local, let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any],
                    let e = o["eye"] as? Int, let f = o["fps"] as? Int, let mb = o["mbps"] as? Int, let fv = o["fov"] as? String {
-                    let id = (o["id"] as? String).flatMap { $0.allSatisfy(\.isNumber) && !$0.isEmpty ? $0 : nil }   // sin id: el juego ya está abierto
+                    // VRmin: aceptar también los id propios «p-…» (juegos_propios.json).
+                    // Antes sólo se admitían dígitos (Steam): al cambiar la calidad de un
+                    // juego propio se reiniciaba el servidor y «guard let id» devolvía
+                    // nil, así que el juego nunca se abría desde el menú.
+                    let id = (o["id"] as? String).flatMap { !$0.isEmpty ? $0 : nil }   // sin id: el juego ya está abierto
                     DispatchQueue.main.async { self?.playWith(id: id, name: o["name"] as? String ?? "", eye: e, fps: f, mbps: mb, fov: fv) }
                     continue
                 }
@@ -1776,7 +1780,7 @@ struct ContentView: View {
                 ForEach(openNow) { g in
                     HStack(spacing: 12) {
                         Group {
-                            if g.exe != nil { Rectangle().fill(nameGradient(g.name)) }
+                            if g.exe != nil { portadaPropia(g, pad: 2) }
                             else { AsyncImage(url: steamArt(g.id, "capsule_sm_120.jpg")) { i in i.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.white.opacity(0.08) } }
                         }
                         .frame(width: 64, height: 30).clipShape(RoundedRectangle(cornerRadius: 5))

@@ -104,7 +104,7 @@ final class OsScreens {
             ph.setCornerRadius(dp(c, 18));
             img.setBackground(ph);
             img.setForeground(hoverGlow(c, 18));
-            cover(id, img);
+            cover(id, g.optString("icon", ""), img);
             tile.addView(img, new LinearLayout.LayoutParams(-1, dp(c, 96)));
             TextView l = text(c, g.optString("name"), 14, true);
             l.setSingleLine(true);
@@ -312,9 +312,18 @@ final class OsScreens {
     private static final Map<String, Bitmap> covers = new ConcurrentHashMap<>();
     private static final ExecutorService loader = Executors.newFixedThreadPool(3);
 
-    private static void cover(String appId, ImageView into) {
+    private static void cover(String appId, String icon, ImageView into) {
+        if (appId.startsWith("p-")) into.setScaleType(ImageView.ScaleType.FIT_CENTER);   // (el ícono del .exe entero, sin recortar)
         Bitmap b = covers.get(appId);
         if (b != null) { into.setImageBitmap(b); return; }
+        if (!icon.isEmpty()) {   // (un juego de fuera de Steam: el ícono de su .exe lo manda VRmin Host; de EugeneVM, #43)
+            try {
+                byte[] raw = android.util.Base64.decode(icon, android.util.Base64.DEFAULT);
+                Bitmap bm = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                if (bm != null) { covers.put(appId, bm); into.setImageBitmap(bm); return; }
+            } catch (Exception ignored) { }
+        }
+        if (appId.startsWith("p-")) return;   // (en Steam no hay portada para estos)
         into.setTag(appId);
         loader.execute(() -> {
             try {

@@ -1457,6 +1457,21 @@ Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfl
 static std::atomic<float> g_envDim{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvDim(JNIEnv *, jclass, jfloat b) { g_envDim = std::min(1.f, std::max(0.05f, (float)b)); }
+// Pico (de EugeneVM, #42): juegos en realidad mixta: el color de fondo del juego se vuelve transparente y se ve el cuarto
+static std::atomic<bool> g_mrOn{false};
+static std::atomic<int> g_mrRgb{0x00FF00};   // 0xRRGGBB, tal como lo elige el usuario (sRGB)
+// Ajustes finos del recorte: parecido, suavidad del borde, quitar el halo de color y opacidad
+static std::atomic<float> g_mrSim{0.10f}, g_mrSoft{0.07f}, g_mrSpill{0.8f}, g_mrOpa{1.f};
+static std::atomic<bool> g_picoMode{false};   // el visor mezcla con el cuarto real: mostrar los ajustes MR en la app
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeIsPico(JNIEnv *, jclass) { return g_picoMode.load() ? JNI_TRUE : JNI_FALSE; }
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetMr(JNIEnv *, jclass, jboolean on, jint r, jint g, jint b,
+                                                      jfloat sim, jfloat soft, jfloat spill, jfloat opa) {
+    g_mrOn = (bool)on;
+    g_mrRgb = ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);
+    g_mrSim = sim; g_mrSoft = soft; g_mrSpill = spill; g_mrOpa = opa;
+}
 // VRmin OS: la ventanita de aviso va debajo de esta pantalla (0: delante tuyo), así se toca con el mouse
 static std::atomic<int> g_dialogUnder{0};
 extern "C" JNIEXPORT void JNICALL
@@ -2336,6 +2351,7 @@ struct App {
     GLuint lineProg = 0, lineVao = 0, lineVbo = 0;
     GLint uVP = -1, uCol = -1, uRound = -1, uAspect = -1, uSoft = -1;
     GLint uSx = -1, uSy = -1, uKeepA = -1, uCorner = -1, uCRect = -1, uHole = -1;
+    GLint uKeyOn = -1, uKeyColor = -1, uKeyTol = -1, uKeySoft = -1, uKeySpill = -1, uKeyOpa = -1;   // (Pico: realidad mixta)
     GLint uFilt = -1, uRect = -1, uAdj = -1, uWarm = -1, uTexel = -1, uStereo = -1;
     GLint u3Mode = -1;
     XrSpace viewSpace = XR_NULL_HANDLE;   // pegado a la cabeza (indicador de rendimiento)
@@ -2369,6 +2385,7 @@ struct App {
     XrReferenceSpaceType spaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
     // Transición tipo Vision Pro: el ambiente "llena" el lugar de a poco desde adelante (y al salir, al revés)
     bool hasPassthrough = false;
+    bool hasAlphaBlend = false;      // (Pico) el visor mezcla él solo con el cuarto real: no hace falta la capa de Meta
     bool hasTriMesh = false, hasHandTracking = false, hasHandMesh = false, hasHandAim = false;   // manos reales
     bool hasRenderModel = false, hasTimespec = false, hasSimul = false;
     bool hasSpaceWarp = false;           // generación de cuadros de Meta (Application SpaceWarp)
@@ -2472,6 +2489,13 @@ precision mediump float;
 uniform samplerExternalOES tex;
 uniform float off;
 uniform float offY;   // (dónde empieza la imagen dentro del búfer del decodificador, de arriba)
+// Pico: juegos en realidad mixta: quitar el color de fondo (comparando la imagen cruda, antes de los filtros)
+uniform float keyOn;
+uniform vec3 keyColor;
+uniform float keyTol;     // parecido: distancia al color de fondo que ya se quita
+uniform float keySoft;    // suavidad: ancho del borde entre fondo y objeto
+uniform float keySpill;   // quitar el halo del color de fondo en los bordes
+uniform float keyOpa;     // opacidad: 1 = el fondo desaparece del todo
 uniform float sx;
 uniform float sy;
 uniform float srgb;
@@ -2529,6 +2553,12 @@ void main() {
         tc = clamp(tc, vec2(off, offY) + h * vec2(1.0, 2.5), vec2(off + sx, offY + sy) - h * vec2(1.0, 2.5));
     }
     vec4 t4 = videoSample(tc);
+    float ka = 1.0;
+    if (keyOn > 0.5) {
+        vec3 kd = abs(t4.rgb - keyColor);
+        ka = smoothstep(keyTol, keyTol + max(keySoft, 0.001), max(max(kd.r, kd.g), kd.b));
+        ka = mix(1.0, ka, keyOpa);
+    }
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
     if (filt > 0.5 && uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w) {
         if (!sgsr && adj.w > 0.0) {
@@ -2543,8 +2573,20 @@ void main() {
         c *= vec3(1.0 + warm * 0.08, 1.0 + warm * 0.01, 1.0 - warm * 0.1);
         c = clamp(c, 0.0, 1.0);
     }
+    // (Pico, realidad mixta: quitar el halo: el canal dominante del color de fondo no debe superar a los demás)
+    if (keyOn > 0.5 && keySpill > 0.001) {
+        float kmin = min(min(keyColor.r, keyColor.g), keyColor.b);
+        vec3 kw = max(vec3(0.0), keyColor - kmin);
+        float kmax = max(max(kw.r, kw.g), kw.b);
+        if (kmax > 0.001) {
+            kw /= kmax;
+            float other = max(max(c.r * (1.0 - kw.r), c.g * (1.0 - kw.g)), c.b * (1.0 - kw.b));
+            c -= max(vec3(0.0), c - vec3(other)) * kw * keySpill;
+        }
+    }
     if (srgb > 0.5) c = pow(c, vec3(2.2));   // el video ya viene en sRGB: evitar aplicarlo dos veces
-    float a = keepAlpha > 0.5 ? t4.a : 1.0;
+    float a = keyOn > 0.5 ? ka : keepAlpha > 0.5 ? t4.a : 1.0;
+    if (keyOn > 0.5) c *= ka;
     if (corner.x > 0.0) {
         // como en visionOS: esquinas redondas y un borde finito blanco
         highp vec2 px = 1.0 / texel, p = uv * px, lo = crect.xy * px, hi = crect.zw * px;
@@ -2577,6 +2619,9 @@ void main() {
     app.uSy = glGetUniformLocation(app.prog, "sy");
     app.uKeepA = glGetUniformLocation(app.prog, "keepAlpha");
     app.uCorner = glGetUniformLocation(app.prog, "corner"); app.uCRect = glGetUniformLocation(app.prog, "crect"); app.uHole = glGetUniformLocation(app.prog, "hole");
+    app.uKeyOn = glGetUniformLocation(app.prog, "keyOn"); app.uKeyColor = glGetUniformLocation(app.prog, "keyColor");
+    app.uKeyTol = glGetUniformLocation(app.prog, "keyTol"); app.uKeySoft = glGetUniformLocation(app.prog, "keySoft");
+    app.uKeySpill = glGetUniformLocation(app.prog, "keySpill"); app.uKeyOpa = glGetUniformLocation(app.prog, "keyOpa");
     app.uFilt = glGetUniformLocation(app.prog, "filt");
     app.uRect = glGetUniformLocation(app.prog, "rect");
     app.uAdj = glGetUniformLocation(app.prog, "adj");
@@ -2801,6 +2846,18 @@ static bool initXR(App &app) {
     XrSystemGetInfo sg{XR_TYPE_SYSTEM_GET_INFO};
     sg.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (XR_FAILED(xrGetSystem(app.instance, &sg, &app.system))) { LOGE("No hay visor"); return false; }
+    {   // (de EugeneVM, #42) Pico mezcla él solo con el cuarto real; Quest necesita la capa de XR_FB_passthrough
+        uint32_t bmN = 0;
+        xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &bmN, nullptr);
+        std::vector<XrEnvironmentBlendMode> bm(bmN);
+        if (XR_SUCCEEDED(xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, bmN, &bmN, bm.data())))
+            for (auto m : bm) if (m == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) app.hasAlphaBlend = true;
+        // (en el Quest el passthrough va con la capa de Meta, que además deja pausarlo: se usa esa)
+        if (app.hasPassthrough) app.hasAlphaBlend = false;
+        else if (app.hasAlphaBlend) app.hasPassthrough = true;
+        g_picoMode = app.hasAlphaBlend;   // (la parte Java muestra los ajustes de realidad mixta solo así)
+        LOGI("Passthrough: %s", app.hasAlphaBlend ? "el visor mezcla con el cuarto (alpha blend)" : "capa de Meta");
+    }
 
     PFN_xrGetOpenGLESGraphicsRequirementsKHR getReq = nullptr;
     xrGetInstanceProcAddr(app.instance, "xrGetOpenGLESGraphicsRequirementsKHR", (PFN_xrVoidFunction *)&getReq);
@@ -2821,7 +2878,7 @@ static bool initXR(App &app) {
     sci.next = &gb;
     sci.systemId = app.system;
     if (XR_FAILED(xrCreateSession(app.instance, &sci, &app.session))) { LOGE("No se pudo crear la sesión"); return false; }
-    if (app.hasPassthrough) {
+    if (app.hasPassthrough && !app.hasAlphaBlend) {
         PFN_xrCreatePassthroughFB cpt = nullptr;
         PFN_xrCreatePassthroughLayerFB cpl = nullptr;
         xrGetInstanceProcAddr(app.instance, "xrCreatePassthroughFB", (PFN_xrVoidFunction *)&cpt);
@@ -8454,6 +8511,7 @@ static void updateUiPanels(App &app) {
         glBindFramebuffer(GL_FRAMEBUFFER, p->fbos[si]);
         glViewport(0, 0, p->w, p->h);
         glUseProgram(app.prog);
+        glUniform1f(app.uKeyOn, 0.0f);   // (el recorte de realidad mixta es solo para el juego)
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.uiTex);
         glUniform1i(app.uTex, 0);
@@ -11843,9 +11901,13 @@ static void renderFrame(App &app) {
         const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
-                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant);
-        if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
-        if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
+                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant)
+                    || (g_mrOn.load() && showVideo);   // (Pico: un juego en realidad mixta)
+        if (app.hasAlphaBlend) app.ptRunning = need;   // (Pico: lo mezcla el visor; no hay nada que prender)
+        else {
+            if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }
+            if (!need && app.ptRunning && app.ptPause) { app.ptPause(app.pt); app.ptRunning = false; }
+        }
     }
     TvInfo tvInfo{}; bool haveTv = false;
     {
@@ -11903,6 +11965,14 @@ static void renderFrame(App &app) {
             glUniform1f(app.uSy, 1.0f);
             glUniform1f(app.uSrgb, app.srgb ? 1.0f : 0.0f);
             glUniform1f(app.uKeepA, 0.0f);
+            {   // (Pico: un juego en realidad mixta: su color de fondo se vuelve transparente)
+                const bool mrNow = g_mrOn.load() && app.hasAlphaBlend;
+                glUniform1f(app.uKeyOn, mrNow ? 1.f : 0.f);
+                glUniform1f(app.uKeyTol, g_mrSim.load()); glUniform1f(app.uKeySoft, g_mrSoft.load());
+                glUniform1f(app.uKeySpill, g_mrSpill.load()); glUniform1f(app.uKeyOpa, g_mrOpa.load());
+                const int rgb = g_mrRgb.load();
+                glUniform3f(app.uKeyColor, ((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f);
+            }
             { const float full[4] = {0, 0, 1, 1}; setFilter(app, true, full, 1.f / std::max(1, g_vw), 1.f / std::max(1, g_vh)); }
             glUniform1i(app.uStereo, g_vw >= 2 ? 1 : 0);
             const bool upscale = wantSgsr && s.w >= app.sgsrEyeWidth && s.h >= app.sgsrHeight &&
@@ -12029,7 +12099,9 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    if ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown && app.ptRunning)) && !showVideo) {
+    const bool ptFrame = ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown && app.ptRunning)) && !showVideo)
+                         || (showVideo && g_mrOn.load() && app.hasAlphaBlend);   // (Pico: un juego en realidad mixta)
+    if (ptFrame) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         if (app.hasPassthrough && app.ptLayer) {
             ptl.layerHandle = app.ptLayer;
@@ -12426,7 +12498,8 @@ static void renderFrame(App &app) {
 
     XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
     fe.displayTime = fs.predictedDisplayTime;
-    fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    // (Pico: con el cuarto real a la vista lo mezcla el visor; si no, opaco)
+    fe.environmentBlendMode = app.hasAlphaBlend && ptFrame ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fe.layerCount = fs.shouldRender ? nLayers : 0;
     fe.layers = layers;
     xrEndFrame(app.session, &fe);

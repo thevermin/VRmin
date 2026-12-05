@@ -104,7 +104,8 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 
 - A Mac with **Apple Silicon** (M1 or newer), **macOS 14.2** or newer, and Rosetta 2
 - A **Meta Quest 3 or 3S** (recommended). **Quest 2** works too (confirmed by testers); **Quest 1** and **Quest Pro**
-  are experimental: see [Older headsets](#older-headsets)
+  are experimental: see [Older headsets](#older-headsets). **Pico 4** and **Pico Neo 3** work too, with their
+  controllers and passthrough (thanks to [EugeneVM](https://github.com/EugeneVM)): see [Pico headsets](#pico-headsets)
 - The Mac and the Quest on the **same Wi‑Fi** network (5/6 GHz, or the Mac on Ethernet, works best)
 - A Steam account with your VR games, and space for them (VRmin installs its own Steam for Windows: games are
   downloaded again there)
@@ -112,6 +113,12 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 - **Linux PC (beta):** Steam with your VR games (with Proton), X11, PulseAudio or PipeWire, WebKitGTK 4.1, and a
   graphics card that can encode video (VA-API on AMD and Intel, or NVENC on NVIDIA with driver 520 or newer)
 - **Real SteamVR on the Mac (optional, beta):** install SteamVR from VRmin's Steam (Library › Tools)
+
+### Pico headsets
+The same Quest app runs on **Pico 4** and **Pico Neo 3** (install the APK with `adb install`). Their controllers work,
+and so does passthrough (your room, the transitions). On Pico you can also play **SteamVR games in mixed reality**: in
+Settings › Games, turn on *Play in your room*, pick a background color and set the same color in the game; that color
+becomes see-through. Real hands with soft edges and the Quest's camera features aren't available there.
 
 ### Older headsets
 VRmin runs on Quest 1, Quest 2 and Quest Pro. Quest 2 has been confirmed working by testers; Quest 1 and Pro haven't been
