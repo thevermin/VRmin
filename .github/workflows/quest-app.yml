@@ -41,9 +41,10 @@ jobs:
         with:
           name: VRmin-OS-quest-apk
           path: quest-app/app/build/outputs/apk/release/*.apk
-          retention-days: 14
+          # (2 días: el APK se baja enseguida; el espacio de GitHub para guardarlos es chico y se acumula en el mes)
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         with:
           name: VRmin-OS-quest-symbols
           path: quest-app/app/build/intermediates/merged_native_libs/release/**/libqvbclient.so
-          retention-days: 30
+          retention-days: 7
