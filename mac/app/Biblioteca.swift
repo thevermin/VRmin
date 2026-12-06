@@ -91,6 +91,14 @@ func bytesText(_ b: Int64) -> String {
     return idioma() == "es" ? n.replacingOccurrences(of: ".", with: ",") : n
 }
 
+/// Los argumentos de un juego en una línea, con comillas si tienen espacios (los vuelve a separar vrjuegos.py)
+func shellJoined(_ args: [String]) -> String {
+    args.map { a in
+        if !a.isEmpty && a.allSatisfy({ $0.isLetter || $0.isNumber || "-_./:=+@%,".contains($0) }) { return a }
+        return "'" + a.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }.joined(separator: " ")
+}
+
 let STEAM_BLUE = Color(red: 102 / 255, green: 192 / 255, blue: 244 / 255)
 
 // MARK: - Portada (vertical, como la biblioteca de Steam; si el juego no tiene, su imagen horizontal con el nombre)
@@ -419,6 +427,8 @@ struct GameDetail: View {
     @Binding var gameAdv: SteamGame?
     let back: () -> Void
     @State private var size: Int64 = 0
+    @State private var editArgs = false
+    @State private var argsText = ""
 
     private var open: Bool { game.inLibrary && m.openGames.contains(game.installdir.lowercased()) }
     private static let runtimes: [(id: String, name: String)] = [
@@ -466,6 +476,11 @@ struct GameDetail: View {
         .onAppear {
             let acf = (game.library ?? m.steamapps).appendingPathComponent("appmanifest_\(game.id).acf")
             size = Int64(parseACF(acf)["SizeOnDisk"] ?? "") ?? 0
+        }
+        .sheet(isPresented: $editArgs) {
+            LaunchArgsSheet(game: game, text: $argsText, included: m.vr[game.id]?.perfil.argsIncluidos ?? []) { text in
+                m.setVR(game.id, "args", text)
+            }
         }
     }
 
@@ -601,6 +616,11 @@ struct GameDetail: View {
                     ForEach(ESTADOS_JUEGO, id: \.self) { e in Text({ let t = L(e); return t.prefix(1).uppercased() + String(t.dropFirst()) }()).tag(e) }
                 }
                 Divider()
+                Button(L("Parámetros de inicio…")) {
+                    argsText = shellJoined(v.perfil.argsUsuario ?? [])
+                    editArgs = true
+                }
+                Divider()
                 Section(L("Detectado")) {
                     Text(L("APIs: ") + (v.deteccion.apis.isEmpty ? L("ninguna conocida") : v.deteccion.apis.joined(separator: ", ")))
                     Text(L("Motor: %@", L(v.deteccion.motor)) + (v.deteccion.graficos.isEmpty ? "" : L(" · gráficos: ") + v.deteccion.graficos.joined(separator: ", ")))
@@ -641,6 +661,38 @@ struct GameDetail: View {
             Text(value).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Text(label).font(.caption).foregroundStyle(Theme.text2)
         }
+    }
+}
+
+/// Parámetros de inicio de un juego (lo que se le pasa al ejecutable, como las opciones de inicio de Steam)
+struct LaunchArgsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let game: SteamGame
+    @Binding var text: String
+    let included: [String]
+    let save: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Parámetros de inicio")).font(.system(size: 20, weight: .bold))
+            Text(game.name).font(.callout).foregroundStyle(Theme.text2).lineLimit(1)
+            Text(L("Se le pasan al juego al abrirlo, como en las opciones de inicio de Steam. Separá cada uno con un espacio; si alguno lleva espacios, ponelo entre comillas. Por ejemplo: -vrmode openvr -novid"))
+                .font(.callout).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            TextField(L("Por ejemplo: -novid -windowed"), text: $text)
+                .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+            if !included.isEmpty {
+                Text(L("El juego ya usa estos (no se editan acá): %@", included.joined(separator: " ")))
+                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(L("Se aplican la próxima vez que abras el juego.")).font(.caption).foregroundStyle(Theme.text2)
+            HStack {
+                Button(L("Cancelar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L("Listo")) { save(text); dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22).frame(width: 480)
+        .background(Theme.bg).foregroundStyle(Theme.text).tint(Theme.amber).preferredColorScheme(.dark)
     }
 }
 

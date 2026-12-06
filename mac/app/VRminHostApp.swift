@@ -34,6 +34,7 @@ struct VRDeteccion: Decodable, Equatable {
 }
 struct VRPerfil: Decodable, Equatable {
     let pedido: String; let runtime: String; let avisos: [String]; let args: [String]
+    let argsIncluidos: [String]?; let argsUsuario: [String]?
     let lanzar: String; let exe: String; let diagnostico: Bool; let estado: String; let nota: String
 }
 struct VRJuego: Decodable, Equatable {

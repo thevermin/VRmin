@@ -500,4 +500,13 @@ private let EN: [String: String] = [
     "Importando %@ desde GameHub": "Importing %@ from GameHub",
     "▶︎ Cerrando Steam y los juegos": "▶︎ Closing Steam and games",
     "■ Steam y juegos cerrados": "■ Steam and games closed",
+
+    // Parámetros de inicio de un juego
+    "Parámetros de inicio…": "Launch parameters…",
+    "Parámetros de inicio": "Launch parameters",
+    "Se le pasan al juego al abrirlo, como en las opciones de inicio de Steam. Separá cada uno con un espacio; si alguno lleva espacios, ponelo entre comillas. Por ejemplo: -vrmode openvr -novid":
+        "Passed to the game when it opens, like Steam launch options. Separate each one with a space; if one contains spaces, put it in quotes. For example: -vrmode openvr -novid",
+    "Por ejemplo: -novid -windowed": "For example: -novid -windowed",
+    "El juego ya usa estos (no se editan acá): %@": "The game already uses these (not edited here): %@",
+    "Se aplican la próxima vez que abras el juego.": "They apply the next time you open the game.",
 ]
