@@ -8956,7 +8956,8 @@ static std::map<int, float> g_groupR;       // (el radio de la curva de cada gru
 /// Las que se pueden pegar: ventanas planas que se mueven (no los widgets, ni la pantalla fija de un lugar)
 static bool gluable(const UiPanel *p) {
     if (!windowLike(p) || !p->placed || !p->ready || p->pinned || !panelShown(p)) return false;
-    if (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) return false;
+    // (las apps de VRmin OS —0x90 a 0x9F— sí; los widgets, el Inicio, los consejos y demás, no)
+    if (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100 && !(p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F)) return false;
     if (p->curved || p->curveAmt > 0.01f || (p->tv && fixedScreenEnv())) return false;
     return true;
 }
@@ -9027,8 +9028,10 @@ static UiPanel *snapFind(const UiPanel *g, const float gp[3], const XrQuaternion
             float gap, along, lim;
             if (s < 2) { gap = (s == 0 ? lx : -lx) - (q->wm + g->wm) / 2; along = ly; lim = (q->hm + g->hm) / 2 * 0.8f; }
             else { gap = (s == 3 ? ly : -ly) - (q->hm + g->hm) / 2; along = lx; lim = (q->wm + g->wm) / 2 * 0.8f; }
-            const float want = s < 2 ? gapX : gapY, e = fabsf(gap - want);
-            if (fabsf(along) > lim || gap < -0.08f || e > SNAP_NEAR || e >= dist) continue;
+            // (más cerca de lo justo —hasta encimarse un poco— también vale: si no, al acercarla de más se soltaba)
+            const float want = s < 2 ? gapX : gapY;
+            const float e = gap >= want ? gap - want : std::max(0.f, (want - gap) - 0.12f);
+            if (fabsf(along) > lim || gap < -0.2f || e > SNAP_NEAR || e >= dist) continue;
             // (pegada al lado y centrada con la otra)
             const float px = s == 0 ? (q->wm + g->wm) / 2 + want : s == 1 ? -((q->wm + g->wm) / 2 + want) : 0.f;
             const float py = s == 3 ? (q->hm + g->hm) / 2 + want : s == 2 ? -((q->hm + g->hm) / 2 + want) : 0.f;
@@ -10706,11 +10709,16 @@ void main() {
     }
     if (stars > 0.5) {
         // las estrellas más brillantes titilan, cada una a su ritmo
+        // (solo los puntos que brillan más que lo de alrededor: en el centro de la galaxia, que es todo claro, titilaba
+        //  a parches y parecían píxeles rotos; cada estrella titila entera, con un mismo ritmo)
         float l = dot(c, vec3(0.3333));
-        float tw = smoothstep(0.12, 0.45, l);
+        float around = dot(textureGrad(pano, texUv(suv), texD(dx) * 12.0, texD(dy) * 12.0).rgb, vec3(0.3333));
+        float tw = smoothstep(0.10, 0.35, l - around);
         if (tw > 0.0) {
-            vec2 cell = floor(suv * vec2(4096.0, 2048.0));
-            float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+            vec2 cell = floor(suv * vec2(2048.0, 1024.0));
+            vec3 p3 = fract(vec3(cell.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            float h = fract((p3.x + p3.y) * p3.z);
             c *= 1.0 + tw * 0.5 * sin(time * (1.3 + 2.6 * h) + h * 6.2831853);
         }
         // una estrella fugaz cada 75 s, en un lugar distinto del cielo (dura menos de un segundo)
