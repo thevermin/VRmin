@@ -549,7 +549,8 @@ def resolver_juego(juego, det=None):
     return {
         "id": appid, "nombre": juego["nombre"], "carpeta": juego["carpeta"],
         "pedido": pedido, "runtime": runtime, "avisos": avisos,
-        "args": args, "env": env, "lanzar": lanzar if lanzar in ("steam", "directo") else "steam",
+        "args": args, "argsIncluidos": list(inc.get("args", [])), "argsUsuario": list(usr.get("args", [])),
+        "env": env, "lanzar": lanzar if lanzar in ("steam", "directo") else "steam",
         "exe": exe, "diagnostico": bool(usr.get("diagnostico", False)),
         "estado": usr.get("estado", inc.get("estado", "sin probar")), "nota": usr.get("nota", T(inc.get("nota", ""))),
     }
