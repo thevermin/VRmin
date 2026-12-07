@@ -2852,9 +2852,8 @@ static bool initXR(App &app) {
         std::vector<XrEnvironmentBlendMode> bm(bmN);
         if (XR_SUCCEEDED(xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, bmN, &bmN, bm.data())))
             for (auto m : bm) if (m == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) app.hasAlphaBlend = true;
-        // (en el Quest el passthrough va con la capa de Meta, que además deja pausarlo: se usa esa)
-        if (app.hasPassthrough) app.hasAlphaBlend = false;
-        else if (app.hasAlphaBlend) app.hasPassthrough = true;
+        // (Pico: aunque ofrezca XR_FB_passthrough, usa su alpha blend nativo; Quest usa la capa de Meta)
+        if (app.hasAlphaBlend) app.hasPassthrough = true;
         g_picoMode = app.hasAlphaBlend;   // (la parte Java muestra los ajustes de realidad mixta solo así)
         LOGI("Passthrough: %s", app.hasAlphaBlend ? "el visor mezcla con el cuarto (alpha blend)" : "capa de Meta");
     }
