@@ -1422,6 +1422,10 @@ static const float ACCENT_RGB[8][3] = {{0.90f, 0.66f, 0.29f}, {0.94f, 0.94f, 0.9
                                        {1.0f, 0.33f, 0.30f}, {0.72f, 0.45f, 1.0f}, {1.0f, 0.45f, 0.75f}, {0.95f, 0.92f, 0.35f}};
 static const float *accentRGB() { return ACCENT_RGB[std::min(7, std::max(0, g_laserColor.load()))]; }
 static std::atomic<float> g_laserGain{1.f};    // intensidad del láser (0,15 a 1,7; 1 = normal)
+// Con esto, el láser del control maneja las ventanas de la Mac (y el mouse de la Mac no entra al visor)
+static std::atomic<bool> g_laserMac{false}, g_laserMacSet{false};   // set = el usuario eligió en Ajustes
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetLaserMac(JNIEnv *, jclass, jboolean on) { g_laserMac = on; g_laserMacSet = true; }
 // Ajustes de imagen (filtros): brillo, contraste, saturación, nitidez, calidez
 static std::mutex g_imgLock;
 static float g_img[5] = {1, 1, 1, 0, 0};
@@ -2116,6 +2120,9 @@ static void networkLoop() {
                         // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
                         std::lock_guard<std::mutex> lk(g_mouseLock);
                         if (t.find("\"off\":true") != std::string::npos) { g_mouseOn = false; g_mouseBtn = 0; }
+                        else if (t.find("\"enter\":true") != std::string::npos && g_laserMac.load()) {
+                            LOGI("VRmin OS mouse: entrada ignorada (manda el láser del control)");
+                        }
                         else if (t.find("\"enter\":true") != std::string::npos) {   // salió por un borde de la pantalla de la Mac
                             g_mouseU = (float)jsonNum(t, "\"u\":"); g_mouseV = (float)jsonNum(t, "\"v\":");
                             g_mouseDeskW = std::max(100.f, (float)jsonNum(t, "\"w\":"));
@@ -2855,7 +2862,9 @@ static bool initXR(App &app) {
         // (Pico: aunque ofrezca XR_FB_passthrough, usa su alpha blend nativo; Quest usa la capa de Meta)
         if (app.hasAlphaBlend) app.hasPassthrough = true;
         g_picoMode = app.hasAlphaBlend;   // (la parte Java muestra los ajustes de realidad mixta solo así)
+        if (!g_laserMacSet.load()) g_laserMac = app.hasAlphaBlend;   // sin elegir: láser en Pico, mouse de la Mac en Quest
         LOGI("Passthrough: %s", app.hasAlphaBlend ? "el visor mezcla con el cuarto (alpha blend)" : "capa de Meta");
+        LOGI("Ventanas de la Mac: %s", g_laserMac.load() ? "láser del control" : "mouse de la Mac");
     }
 
     PFN_xrGetOpenGLESGraphicsRequirementsKHR getReq = nullptr;
@@ -9507,8 +9516,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             if (k == 2 && (p->parent || (p->tv && fixedScreenEnv()))) k = 0;   // las barras de botones y la pantalla principal fija no se mueven
             if (k == 1 && p->noTouch && !menuOnTv) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }
             // VRmin OS, como en visionOS: la pantalla de la Mac se maneja con el mouse y el teclado de la Mac; el láser no la
-            // toca (su barrita, el puntito y las esquinas sí)
-            if (k == 1 && ((p->tv && g_deskVisible) || p->macScreen) && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
+            // toca (su barrita, el puntito y las esquinas sí), salvo que el usuario elija manejarla con el láser
+            if (k == 1 && ((p->tv && g_deskVisible) || p->macScreen) && !r.mouse && !g_laserMac.load()) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
             if (k && t < best) { best = t; hitPanel[h] = p->id; hitKind[h] = k; hu[h] = u; hv[h] = v; }
         }
         // VRmin OS: la píldora de un grupo de ventanas pegadas

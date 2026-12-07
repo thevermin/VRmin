@@ -66,6 +66,7 @@ final class SettingsApp {
             new Entry(1, "Escritorio y ventanas", "ancho pixeles mbps sonido codec monitores", "desk"),
             new Entry(1, "Imagen y filtros", "brillo contraste saturacion calidez filtro noche cine vivido", "image"),
             new Entry(1, "Pantalla en 3D", "3d profundidad sbs lado a lado arriba abajo", "3d"),
+            new Entry(1, "Láser", "laser puntero rayo pointer apuntar clic ventanas mouse mac", "laser"),
             new Entry(2, "Calidad de los juegos", "juegos calidad hz fps mbps foveated sgsr escala campo de vision index vive", "games"),
             new Entry(3, "Espacio", "lugar sala fondo ambiente paisaje entorno playa prado montañas mar", null),
             new Entry(3, "Portal al cuarto real", "portal cuarto real ver afuera passthrough mundo", null),
@@ -299,7 +300,7 @@ final class SettingsApp {
         b.addView(OsScreens.section(c, I18n.t("Conexión")));
         TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.t("Conectar con la Mac"), false, v -> h.openMacApp());
         b.addView(con, OsScreens.wrap(c, 0));
-        advanced(b, new String[]{"Escritorio y ventanas", "Imagen y filtros", "Pantalla en 3D"}, new String[]{"desk", "image", "3d"});
+        advanced(b, new String[]{"Escritorio y ventanas", "Imagen y filtros", "Pantalla en 3D", "Láser"}, new String[]{"desk", "image", "3d", "laser"});
     }
 
     private void games(LinearLayout b) {

@@ -63,6 +63,8 @@ final class MenuUi implements Link.Listener {
         default void setEdgeSoft(float v) { }
         default void setPortal(boolean on) { }
         default void setLaserNoTouch(boolean on) { }
+        /** El láser del control maneja las ventanas de la Mac (en vez del mouse de la Mac). */
+        default void setLaserMac(boolean on) { }
         default void setHandGestures(boolean on) { }
         /** Altura en la sala y en los juegos (0 = la real). */
         default void setHeight(float m) { }
@@ -1260,14 +1262,15 @@ final class MenuUi implements Link.Listener {
         if (portalHint != null) { rootView.removeView(portalHint); portalHint = null; }
     }
 
-    /// El láser toca las pantallas y ventanas (apagado: solo el menú). Antes se guardaba al revés («laserNoTouch»).
-    private boolean laserTouch() { return prefs().getBoolean("laserTouch", !prefs().getBoolean("laserNoTouch", false)); }
+    /// Encendido: el láser del control hace clic en las ventanas de la Mac. Apagado: las maneja el mouse de la Mac.
+    /// En Pico viene encendido (no hay mouse de la Mac); en Quest, apagado (como en visionOS).
+    private boolean laserMac() { return prefs().getBoolean("laserMac", VrActivity.isPico()); }
 
     private void laserToggle() {
-        toggle(content, null, I18n.t("El láser toca las pantallas"),
-                I18n.t("Apagado, el láser solo funciona sobre el menú: así usás el mouse y el teclado de la Mac sin clics sin querer (el menú se abre mirando el borde de la mano o manteniendo el botón de menú izquierdo)."),
-                laserTouch(), on -> { prefs().edit().putBoolean("laserTouch", on).apply(); host.setLaserNoTouch(!on); });
-    }   // el portal no se guarda: se apaga al cerrar la app
+        toggle(content, null, I18n.t("El láser controla las ventanas de la Mac"),
+                I18n.t("Encendido: apuntás y hacés clic con el control. Apagado: llevá el mouse de la Mac contra el borde de la pantalla y usalo (y el teclado) desde el visor."),
+                laserMac(), on -> { prefs().edit().putBoolean("laserMac", on).apply(); host.setLaserMac(on); });
+    }
 
     private void toggle(LinearLayout into, String icon, String title, String hint, boolean on, java.util.function.Consumer<Boolean> set) {
         LinearLayout r = icon != null ? Ui.row(ctx, icon, title, hint) : new LinearLayout(ctx);
@@ -1536,7 +1539,7 @@ final class MenuUi implements Link.Listener {
                 navRow("image", "filter", I18n.t("Imagen"), I18n.t(IMG_NAMES[Math.min(IMG_NAMES.length - 1, prefs().getInt("imgPreset", 0))]));
                 navRow("hands", "hand", I18n.t("Manos"), I18n.t(prefs().getBoolean("realHands", true) ? "Manos reales" : "Solo el láser"));
                 navRow("gestures", "hand", I18n.t("Gestos"), I18n.t("Sin controles: clic, moverte y jugar con las manos"));
-                navRow("laser", "sliders", I18n.t("Láser"), I18n.t(laserTouch() ? "Toca las pantallas" : "Solo el menú"));
+                navRow("laser", "sliders", I18n.t("Láser"), I18n.t(laserMac() ? "Controla las ventanas" : "Mouse de la Mac"));
                 toggle(content, "stats", I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora"), prefs().getBoolean("hud", false),
                         on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
             }

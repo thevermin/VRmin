@@ -549,6 +549,11 @@ final class I18nEn {
         m.put("Abrir el menú mirando la mano", "Open the menu by looking at your hand");
         m.put("Color de las manos", "Hand color");
         m.put("El láser toca las pantallas", "Laser touches screens");
+        m.put("El láser controla las ventanas de la Mac", "Laser controls Mac windows");
+        m.put("Encendido: apuntás y hacés clic con el control. Apagado: llevá el mouse de la Mac contra el borde de la pantalla y usalo (y el teclado) desde el visor.",
+                "On: point and click with the controller. Off: push the Mac's mouse against the edge of the screen and use it (and the keyboard) from the headset.");
+        m.put("Controla las ventanas", "Controls windows");
+        m.put("Mouse de la Mac", "Mac mouse");
         m.put("Apagado, el láser solo funciona sobre el menú: así usás el mouse y el teclado de la Mac sin clics sin querer (el menú se abre mirando el borde de la mano o manteniendo el botón de menú izquierdo).", "When off, the laser only works on the menu, so you can use the Mac's mouse and keyboard without accidental clicks (open the menu by looking at the edge of your hand or holding the left menu button).");
         m.put("Opciones rápidas", "Quick options");
         m.put("Generar cuadros", "Generate frames");

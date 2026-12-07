@@ -62,6 +62,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeRecenter();
     static native void nativeSetFrameGen(int mode);
     static native void nativeSetLaserNoTouch(boolean on);
+    static native void nativeSetLaserMac(boolean on);
     static native void nativeSetPortal(boolean on);
     static native void nativeSetImage(float b, float c, float s, float sharp, float warm);
     static native void nativeSetSgsr(boolean on);
@@ -219,6 +220,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetSaver(prefs().getBoolean("saver", true));
         nativeSetGaze(prefs().getBoolean("gazePinch", false));
         applyMr(prefs());   // (Pico: juegos en realidad mixta)
+        if (prefs().contains("laserMac")) nativeSetLaserMac(prefs().getBoolean("laserMac", false));   // (sin elegir: lo decide initXR según el visor)
         ui.postDelayed(this::batteryLog, 30000);
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
@@ -913,6 +915,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /** El portal quedó listo (llega en el hilo de dibujo). */
     void onPortalDone() { runOnUiThread(() -> { MenuUi.portalDone(); closePortalHint(); }); }   // (listo: el cartel se va)
     @Override public void setLaserNoTouch(boolean on) { nativeSetLaserNoTouch(on); }
+    @Override public void setLaserMac(boolean on) { nativeSetLaserMac(on); }
     @Override public void setHandGestures(boolean on) { nativeSetHandGestures(on); }
     @Override public void setHeight(float m) { nativeSetHeight(m); nativeSetVigiaHeight(MenuUi.vigiaHeight(prefs())); }
     @Override public void setHandMove(boolean on) { nativeSetHandMove(on); }
