@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" android:installLocation="auto">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- VRmin OS: Presentation.show() al abrir una app desde el inicio (sin esto, SecurityException en Pico) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- VRmin OS: la app Fotos muestra las fotos y capturas del Quest -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
