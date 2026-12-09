@@ -2338,7 +2338,7 @@ struct App {
     // La batería de los controles (si el Quest la cuenta)
     bool hasBatteryExt = false;
     double pressAt[2] = {0, 0};   // cuándo apretó cada mano sobre un panel (el punto del láser «late»)
-    double gameTransAt = 0;       // cuándo se entró o se salió de un juego (la imagen se abre desde el centro)
+    double gameTransAt = 0;       // cuándo se entró o se salió de un juego (lo nuevo crece desde una ventana: applyWindowOpen)
     Swapchain listSc, deskSc, overlay[2];
     bool listReady = false, deskReady = false, deskNew = false;
     float deskSx = 1, deskSy = 1, deskOx = 0, deskOy = 0;
@@ -2407,6 +2407,11 @@ struct App {
     float revealFwd[3] = {0, 0, -1};
     GLuint maskProg = 0, glowProg = 0;
     GLint gTan = -1, gRot = -1, gFwd = -1, gAng = -1, gStr = -1;
+    // Entrar o salir de un juego (como una app de visionOS que pasa a ocupar todo): lo nuevo aparece en una ventana
+    // delante tuyo y la ventana crece hasta rodearte; afuera, el vacío oscuro, y el borde brilla en ámbar
+    GLuint winProg = 0;
+    GLint wTan = -1, wRot = -1, wFwd = -1, wRgt = -1, wHalf = -1, wRad = -1, wStr = -1, wFill = -1;
+    float transFwd[3] = {0, 0, -1};   // hacia dónde mirabas al empezar la transición (la ventana queda ahí)
     GLint mTan = -1, mRot = -1, mFwd = -1, mAng = -1;
     GLuint lakeProg = 0; GLint lTan = -1, lRot = -1, lFwd = -1, lRgt = -1, lTime = -1;   // VRmin OS: el lago
     GLuint panoProg = 0, panoTex = 0; int panoEnv = -1; float panoYaw = 0;   // VRmin OS: la foto del lugar
@@ -10991,6 +10996,44 @@ void main() {
     app.gFwd = glGetUniformLocation(app.glowProg, "fwd");
     app.gAng = glGetUniformLocation(app.glowProg, "ang");
     app.gStr = glGetUniformLocation(app.glowProg, "str");
+    // La ventana que crece (ver applyWindowOpen): adentro lo nuevo, afuera el vacío; se mezcla encima de lo ya dibujado
+    const char *wfs = R"(#version 300 es
+precision highp float;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 fwd, rgt;
+uniform vec2 halfSz;
+uniform float rad, str, fill;
+in vec2 uv;
+out vec4 o;
+void main() {
+    vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    vec3 dw = rot * dv;
+    // (una ventana plana delante tuyo, a 1 m: bordes rectos; lo de atrás se completa con «fill» al final)
+    float fz = dot(dw, fwd);
+    vec2 p = fz > 0.05 ? vec2(dot(dw, rgt), dw.y) / fz : vec2(1e3);
+    vec2 q = abs(p) - (halfSz - rad);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;   // > 0: afuera
+    float m = max(1.0 - smoothstep(-0.006, 0.006, d), fill);
+    float x = d / 0.010;
+    float ring = exp(-x * x) * str * (1.0 - fill);
+    vec3 vacio = vec3(0.036, 0.031, 0.026);   // (el negro cálido de la pantalla de carga)
+    vec3 c = vacio * (1.0 - m) + vec3(1.0, 0.68, 0.30) * ring * 0.55;
+    c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0 * (1.0 - m);
+    o = vec4(c, 1.0 - m);
+})";
+    app.winProg = glCreateProgram();
+    glAttachShader(app.winProg, compileShader(GL_VERTEX_SHADER, vs));
+    glAttachShader(app.winProg, compileShader(GL_FRAGMENT_SHADER, wfs));
+    glLinkProgram(app.winProg);
+    app.wTan = glGetUniformLocation(app.winProg, "tanLRDU");
+    app.wRot = glGetUniformLocation(app.winProg, "rot");
+    app.wFwd = glGetUniformLocation(app.winProg, "fwd");
+    app.wRgt = glGetUniformLocation(app.winProg, "rgt");
+    app.wHalf = glGetUniformLocation(app.winProg, "halfSz");
+    app.wRad = glGetUniformLocation(app.winProg, "rad");
+    app.wStr = glGetUniformLocation(app.winProg, "str");
+    app.wFill = glGetUniformLocation(app.winProg, "fill");
 }
 
 /// El borde brillante de la transición (se dibuja encima, sumando luz)
@@ -11013,17 +11056,24 @@ static void applyGlow(App &app, const XrView &view, float r) {
 }
 
 /// Entrar o salir de un juego: la imagen nueva se abre desde el centro de la vista (afuera, negro)
-static void applyOpenFromCenter(App &app, const XrView &view, float k) {
-    glUseProgram(app.maskProg);
-    glUniform4f(app.mTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+static void applyWindowOpen(App &app, const XrView &view, float t) {
+    // 0–0,18: lo nuevo se ve en una ventana del tamaño de la tarjeta de carga; después la ventana crece hasta rodearte
+    float k = std::min(1.f, std::max(0.f, (t - 0.18f) / 0.82f));
+    k = k * k * k * (k * (6 * k - 15) + 10);
+    // (en el plano a 1 m: empieza del tamaño de la tarjeta de carga y termina más allá de lo que ves; al final se completa todo)
+    const float hx = 0.31f + k * (4.0f - 0.31f), hy = 0.19f + k * (2.6f - 0.19f);
+    glUseProgram(app.winProg);
+    glUniform4f(app.wTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
     float m[9]; quatToMat(view.pose.orientation, m);
-    glUniformMatrix3fv(app.mRot, 1, GL_FALSE, m);
-    const float f0[3] = {0, 0, -1};
-    float fw[3]; rotate(view.pose.orientation, f0, fw);
-    glUniform3fv(app.mFwd, 1, fw);
-    glUniform1f(app.mAng, 0.15f + k * 1.9f);
+    glUniformMatrix3fv(app.wRot, 1, GL_FALSE, m);
+    glUniform3fv(app.wFwd, 1, app.transFwd);
+    glUniform3f(app.wRgt, -app.transFwd[2], 0, app.transFwd[0]);
+    glUniform2f(app.wHalf, hx, hy);
+    glUniform1f(app.wRad, 0.03f + k * 0.6f);
+    glUniform1f(app.wStr, 1.f - k);
+    glUniform1f(app.wFill, std::min(1.f, std::max(0.f, (k - 0.7f) / 0.3f)));
     glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_ZERO, GL_SRC_COLOR, GL_ZERO, GL_ONE);   // (oscurece el color; el alfa queda: negro, no tu cuarto)
+    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // (el alfa queda: con passthrough, igual que antes)
     glBindVertexArray(app.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
@@ -11818,6 +11868,10 @@ static void renderFrame(App &app) {
     if (showVideo != g_inGameNow) {
         g_inGameNow = showVideo;
         app.gameTransAt = nowMs();
+        {   // (la ventana de la transición queda hacia donde mirás, a la altura de los ojos)
+            float l = sqrtf(app.headFwd[0] * app.headFwd[0] + app.headFwd[2] * app.headFwd[2]);
+            if (l > 1e-3f) { app.transFwd[0] = app.headFwd[0] / l; app.transFwd[1] = 0; app.transFwd[2] = app.headFwd[2] / l; }
+        }
         if (!showVideo && g_gameMenu) { g_gameMenu = false; javaBool(g_jGameMenu, false); }
         javaBool(g_jGameState, showVideo);
         sendLog(showVideo ? "Juego VR: la sala se apaga (menú del juego: mantener el botón de menú izquierdo)" : "Juego VR cerrado: vuelve la sala");
@@ -12060,11 +12114,9 @@ static void renderFrame(App &app) {
             glClear(GL_COLOR_BUFFER_BIT);
         }
         if (!g_inGameNow) drawSpatial(app, views[e]);   // VRmin OS: la foto espacial, detrás del marco de su ventana
-        // Al entrar o salir de un juego, la imagen nueva se abre desde el centro (0,6 s)
-        if (app.gameTransAt > 0 && nowMs() - app.gameTransAt < 600) {
-            float x = (float)((nowMs() - app.gameTransAt) / 600.0);
-            applyOpenFromCenter(app, views[e], x * x * (3.f - 2.f * x));
-        }
+        // Al entrar o salir de un juego, lo nuevo aparece en una ventana delante tuyo y crece hasta rodearte (1,2 s)
+        if (app.gameTransAt > 0 && nowMs() - app.gameTransAt < 1200)
+            applyWindowOpen(app, views[e], (float)((nowMs() - app.gameTransAt) / 1200.0));
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(s.handle, &ri);
