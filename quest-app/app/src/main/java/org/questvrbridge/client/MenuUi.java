@@ -132,6 +132,8 @@ final class MenuUi implements Link.Listener {
             "Graba un video en la Mac (y el visor, si está por cable)"};
     /** Grabando (lo graba VRmin Host en la Mac). */
     private static boolean recOn = false;
+    static boolean recording() { return recOn; }
+    static void toggleRecording() { recOn = !recOn; Link.I.send("{\"type\":\"record\",\"on\":" + recOn + "}"); }
     private java.util.Set<String> quickItems() {
         String sv = prefs().getString("quickItems3", "front,hands,portal,keyboard,move,hud,rec");
         return new java.util.LinkedHashSet<>(java.util.Arrays.asList(sv.isEmpty() ? new String[0] : sv.split(",")));
@@ -159,7 +161,7 @@ final class MenuUi implements Link.Listener {
             case "palm": { boolean on = !quickOn(id); pr.edit().putBoolean("palmMenu", on).apply(); host.setWatch(on); break; }
             case "hud": { boolean on = !quickOn(id); pr.edit().putBoolean("hud", on).apply(); host.setHud(on); break; }
             case "cable": { boolean on = !quickOn(id); pr.edit().putBoolean("cableOnly", on).apply(); host.setCableOnly(on); break; }
-            case "rec": recOn = !recOn; Link.I.send("{\"type\":\"record\",\"on\":" + recOn + "}"); break;
+            case "rec": toggleRecording(); break;
         }
         drawnKey = "";
         render();

@@ -454,7 +454,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     void onGameMenu(boolean open) { runOnUiThread(() -> { if (open) openGameMenu(); else closeGameMenuPanel(false); }); }
 
     /// Durante el juego, las ventanas de la sala dejan de recibir imagen (la Mac deja de mandarla) y vuelven al salir
+    /** Cuándo empezó el juego que se está viendo (para «Jugando hace…» en su menú); 0 sin juego. */
+    static volatile long gameSince = 0;
+
     private void setGameState(boolean on) {
+        if (on != inGameNow) gameSince = on ? SystemClock.uptimeMillis() : 0;
         inGameNow = on;
         loading.onGameState(on);
         for (Panel p : panels.values()) {
@@ -487,7 +491,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             @Override public void applyGestures() { VrActivity.this.applyGestures(); }
             @Override public void handCalibrate(java.util.function.IntConsumer done) { VrActivity.this.handCalibrate(done); }
             @Override public void resetHandCal() { prefs().edit().remove("handCal").remove("handCal2").apply(); applyHandAngles(); }
-            @Override public void toMainMenu() { gameHidden = true; nativeSetGameHidden(true); closeGameMenuPanel(true); }
         });
         show(p, gameMenu.view());
         gameMenu.start();

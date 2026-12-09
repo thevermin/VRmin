@@ -7,7 +7,6 @@ final class I18nEn {
     private I18nEn() { }
 
     static void fill(Map<String, String> m) {
-        m.put("Menú principal", "Main menu");
         m.put("Espacio", "Space");
         m.put("Espacios", "Spaces");
         m.put("Juego", "Game");
@@ -592,7 +591,6 @@ final class I18nEn {
         m.put("pulgar sobre la palma", "thumb on palm");
         m.put("Tus manos con la cámara del visor, encima del juego", "Your hands from the headset camera, on top of the game");
         m.put("Cuadros por segundo, Wi-Fi y demora", "Frames per second, Wi-Fi and latency");
-        m.put("Para abrir o cerrar este menú: mantené el botón de menú del control izquierdo (o el pellizco del meñique izquierdo). Mientras está abierto, el juego no recibe los botones.", "To open or close this menu: hold the left controller's menu button (or a left little-finger pinch). While it's open, the game doesn't get your button presses.");
         m.put("Juegos", "Games");
         m.put("Jugar con las manos", "Play with your hands");
         m.put("Sin controles, tus manos hacen de control: pellizco con el índice = gatillo · cerrar mayor, anular y meñique = agarre · pellizco con el mayor = B/Y · pellizco con el anular = A/X · pellizco con el meñique izquierdo = menú (mantenelo para este menú) · pulgar sobre la palma = apretar el joystick · puño con el pulgar encima y mover la mano = joystick", "Without controllers, your hands act as controllers: index pinch = trigger · close middle, ring and little fingers = grip · middle pinch = B/Y · ring pinch = A/X · left little-finger pinch = menu (hold it for this menu) · thumb on palm = joystick click · fist with thumb on top and move your hand = joystick");
@@ -602,7 +600,6 @@ final class I18nEn {
         m.put("Juego en curso", "Game in progress");
         m.put("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú. Mientras está abierto, el juego no recibe los botones.", "Hold the menu button on the left controller to open or close this menu. While it's open, the game doesn't get your button presses.");
         m.put("Seguir jugando", "Keep playing");
-        m.put("Tocá de nuevo para cerrar", "Tap again to close");
         m.put("Cerrar el juego", "Close the game");
         m.put("Ventanas y monitores de la Mac", "Mac windows and displays");
         m.put("Se abren delante tuyo y quedan flotando durante el juego. Para moverlas, abrí este menú y arrastralas de la barrita.", "They open in front of you and float during the game. To move them, open this menu and drag them by the bar.");
@@ -1007,5 +1004,14 @@ final class I18nEn {
         m.put("Cuando tocás un lugar para escribir en la Mac.", "When you tap a text field on the Mac.");
         m.put("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi).", "Games and screens always go through the cable (no Wi-Fi).");
         m.put(" · en la Mac: VRmin Host", " · on the Mac: VRmin Host");
+        // Menú del juego (pestañas)
+        m.put("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú. Para recentrar, mantené el botón de Meta.", "Hold the left controller's menu button to open or close this menu. To recenter, hold the Meta button.");
+        m.put("Recién empezado", "Just started");
+        m.put("Jugando hace %d min", "Playing for %d min");
+        m.put("Jugando hace %d h %d min", "Playing for %d h %d min");
+        m.put("Detener grabación", "Stop recording");
+        m.put("Tocá de nuevo para salir", "Tap again to quit");
+        m.put("Salir del juego", "Quit game");
+        m.put("Vos", "You");
     }
 }

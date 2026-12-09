@@ -35,8 +35,6 @@ final class GameMenuUi implements Link.Listener {
         default void vigiaCalibrate() { }
         default void applyHeight() { }
         default void applyGestures() { }
-        /** «Menú principal»: el juego sigue abierto y se ve la sala (se vuelve desde Juegos). */
-        default void toMainMenu() { }
         /** Calibrar las manos (con los controles agarrados): avisa qué manos quedaron (bit 0 izquierda, bit 1 derecha; 8 = no se pudo). */
         default void handCalibrate(java.util.function.IntConsumer done) { }
         default void resetHandCal() { }
@@ -49,7 +47,7 @@ final class GameMenuUi implements Link.Listener {
     private boolean confirmQuit = false;
     private String drawnKey = "";
 
-    private final LinearLayout left, right, head;
+    private final LinearLayout left, right, head, actions, tabs;
     private boolean showGestures = false;
     // Imagen del juego (se guarda en la Mac): lo elegido acá hasta tocar «Aplicar»
     private static final int[] EYES = {1024, 1280, 1536, 1832, 2048, 2304, 2560}, FPSS = {72, 90, 120}, MBPSS = {40, 70, 100, 150, 200};
@@ -57,33 +55,54 @@ final class GameMenuUi implements Link.Listener {
     private boolean showDetail = false, applied = false;
     private int custEye = -1, custFps = -1, custMbps = -1;   // lo último personalizado
     private int qAll = -1;                 // la imagen se cambia para: 1 = todos los juegos · 0 = este juego (-1 = según tenga la suya)
-    private boolean screensPage = false;   // página «Ventanas y pantallas»
-    private boolean advPage = false;       // página «Avanzado» (de este juego)
+    // Pestañas (como la barra lateral de visionOS): 0 Juego · 1 Mac · 2 Imagen · 3 Controles. Siempre abre en «Juego»
+    private static final String[] TAB_ICONS = {"gamepad", "laptop", "photo", "hand"};
+    private static final String[] TAB_NAMES = {"Juego", "Mac", "Imagen", "Controles"};
+    private int tab = 0;
+    private boolean advPage = false;       // página «Avanzado» (de este juego), dentro de «Imagen»
     private boolean advAll = false;        // en «Avanzado»: configurando todos los juegos en vez de este
-    private boolean handsPage = false;     // página «Manos y láser»
-    private boolean gesturesPage = false;  // página «Gestos de las manos»
+    private boolean gesturesPage = false;  // página «Gestos de las manos», dentro de «Controles»
     private int gestureProfile = 1;        // (en el menú del juego empieza en «Juegos»)
-    private boolean showVigia = false;     // instrucciones del Modo Centinela desplegadas
     private String calMsg = null;          // calibración de las manos: lo que se muestra mientras dura
+    private TextView headSub;              // «Jugando hace 12 min · 90 cps · 8 ms» (se actualiza cada segundo)
+    private final Runnable tick = new Runnable() {
+        @Override public void run() { updateSub(); root.postDelayed(this, 1000); }
+    };
 
     GameMenuUi(Context c, Host h) {
         ctx = c; host = h;
         root = new FrameLayout(c);
         root.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout outer = new LinearLayout(c);   // la barra de pestañas a la izquierda, afuera del vidrio (un «ornamento»)
+        outer.setOrientation(LinearLayout.HORIZONTAL);
+        outer.setGravity(Gravity.CENTER_VERTICAL);
+        tabs = new LinearLayout(c);
+        tabs.setOrientation(LinearLayout.VERTICAL);
+        tabs.setBackground(Ui.glass(c, 999, 238));
+        tabs.setPadding(dp(c, 8), dp(c, 8), dp(c, 8), dp(c, 8));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.rightMargin = dp(c, 16);
+        outer.addView(tabs, tlp);
         LinearLayout card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(Ui.glass(c, 28, 238));
         card.setPadding(dp(c, 30), dp(c, 24), dp(c, 30), dp(c, 20));
-        // Arriba: título y las dos acciones principales
+        outer.addView(card, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        // Arriba: el juego (o el título de la página) y las acciones grandes
         head = new LinearLayout(c);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         card.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        // Debajo: dos columnas (pantallas de la Mac · ajustes), cada una con su desplazamiento
+        actions = new LinearLayout(c);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(c, 18);
+        card.addView(actions, alp);
+        // Debajo: dos columnas, cada una con su desplazamiento
         LinearLayout cols = new LinearLayout(c);
         cols.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        clp.topMargin = dp(c, 18);
+        clp.topMargin = dp(c, 8);
         card.addView(cols, clp);
         left = new LinearLayout(c); left.setOrientation(LinearLayout.VERTICAL);
         right = new LinearLayout(c); right.setOrientation(LinearLayout.VERTICAL);
@@ -94,17 +113,17 @@ final class GameMenuUi implements Link.Listener {
         lp2.leftMargin = dp(c, 26);
         cols.addView(ls, lp1);
         cols.addView(rs, lp2);
-        TextView foot = Ui.label(c, I18n.t("Para abrir o cerrar este menú: mantené el botón de menú del control izquierdo (o el pellizco del meñique izquierdo). Mientras está abierto, el juego no recibe los botones."), 13, Ui.TEXT3, false);
+        TextView foot = Ui.label(c, I18n.t("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú. Para recentrar, mantené el botón de Meta."), 13, Ui.TEXT3, false);
         foot.setPadding(dp(c, 4), dp(c, 12), 0, 0);
         card.addView(foot);
         list = left;   // (compatibilidad con el resto de la clase)
-        root.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(outer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         render();
     }
 
     View view() { return root; }
-    void start() { Link.I.addListener(this); Tutorials.auto(root, "juego_menu"); }
-    void stop() { Link.I.removeListener(this); }
+    void start() { Link.I.addListener(this); Tutorials.auto(root, "juego_menu"); root.post(tick); }
+    void stop() { Link.I.removeListener(this); root.removeCallbacks(tick); }
 
     private SharedPreferences prefs() { return ctx.getSharedPreferences("qvb", Context.MODE_PRIVATE); }
 
@@ -112,7 +131,6 @@ final class GameMenuUi implements Link.Listener {
     @Override public void onConnection(boolean connected, String name) { render(); }
 
     /// Fila de una pantalla: ícono, nombre, y a la derecha «Abrir» o «Abierta»
-    private void screenRow(String icon, String title, String sub, boolean open, Runnable act) { screenRow(left, icon, title, sub, open, act); }
     private void screenRow(LinearLayout into, String icon, String title, String sub, boolean open, Runnable act) {
         LinearLayout r = Ui.row(ctx, icon, title, sub);
         TextView chip = open ? Ui.pill(ctx, I18n.t("Abierta")) : Ui.primary(ctx, I18n.t("Abrir"));
@@ -125,40 +143,98 @@ final class GameMenuUi implements Link.Listener {
         into.addView(r);
     }
 
+    /// «Jugando hace 12 min · 90 cps · 8 ms»
+    private void updateSub() {
+        if (headSub == null) return;
+        StringBuilder b = new StringBuilder();
+        long since = VrActivity.gameSince;
+        if (since > 0) {
+            long min = (android.os.SystemClock.uptimeMillis() - since) / 60000;
+            b.append(min < 1 ? I18n.t("Recién empezado") : min < 60 ? String.format(I18n.t("Jugando hace %d min"), min)
+                    : String.format(I18n.t("Jugando hace %d h %d min"), min / 60, min % 60));
+        }
+        try {
+            JSONObject o = new JSONObject(VrActivity.nativeWidgetStats());
+            if (o.optBoolean("connected")) {
+                if (b.length() > 0) b.append("  ·  ");
+                b.append(o.optInt("fps")).append(" fps  ·  ").append(o.optInt("latency")).append(" ms");
+            }
+        } catch (Exception ignored) { }
+        headSub.setText(b.toString());
+    }
+
+    /// Botón grande de la fila de acciones: ícono arriba y el nombre abajo
+    private TextView bigButton(String icon, String text, boolean primary) {
+        TextView b = primary ? Ui.primary(ctx, text) : Ui.pill(ctx, text);
+        b.setTextSize(15);
+        b.setPadding(dp(ctx, 10), dp(ctx, 14), dp(ctx, 10), dp(ctx, 14));
+        b.setCompoundDrawablesRelativeWithIntrinsicBounds(null, Icons.of(ctx, icon, 28, primary ? Ui.ACCENT_DARK : Ui.TEXT), null, null);
+        b.setCompoundDrawablePadding(dp(ctx, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (actions.getChildCount() > 0) lp.leftMargin = dp(ctx, 12);
+        actions.addView(b, lp);
+        return b;
+    }
+
+    /// La barra de pestañas: la elegida en ámbar
+    private void renderTabs() {
+        tabs.removeAllViews();
+        for (int i = 0; i < TAB_ICONS.length; i++) {
+            final int k = i;
+            boolean on = i == tab;
+            TextView t = new TextView(ctx);
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(Ui.hoverable(ctx, on ? Ui.ACCENT_SEL : Color.TRANSPARENT, 999, true));
+            t.setForeground(Icons.of(ctx, TAB_ICONS[i], 26, on ? Ui.ACCENT : Ui.TEXT2));
+            t.setForegroundGravity(Gravity.CENTER);
+            t.setContentDescription(I18n.t(TAB_NAMES[i]));
+            t.setClickable(true);
+            t.setOnClickListener(v -> {
+                if (tab == k && !advPage && !gesturesPage) return;
+                int dir = k > tab ? 1 : -1;
+                tab = k; advPage = false; gesturesPage = false; drawnKey = ""; render(); slide(dir);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(ctx, 60), dp(ctx, 60));
+            if (i > 0) lp.topMargin = dp(ctx, 6);
+            tabs.addView(t, lp);
+        }
+    }
+
     private void render() {
         JSONObject st = Link.I.state();
-        String key = (st == null ? "" : String.valueOf(st.optJSONArray("windows")) + st.optJSONArray("displays") + st.optJSONObject("mainDisplay")) + confirmQuit + showGestures + screensPage + advPage + (st == null ? "" : String.valueOf(st.optJSONObject("adv"))) + handsPage + advAll + gesturesPage + gestureProfile + showVigia + host.vigia()
-                + prefs().getBoolean("gameHands", false) + prefs().getBoolean("handGestures", true) + prefs().getBoolean("hud", false) + prefs().getInt(handKey("handPitchOffL"), 0) + prefs().getInt(handKey("handRollOffL"), 0) + prefs().getInt(handKey("handPitchOffR"), 0) + prefs().getInt(handKey("handRollOffR"), 0) + handKey("")
+        String key = (st == null ? "" : String.valueOf(st.optJSONArray("windows")) + st.optJSONArray("displays") + st.optJSONObject("mainDisplay")) + confirmQuit + showGestures + tab + advPage + gesturesPage + MenuUi.recording() + (st == null ? "" : st.optString("gameName") + st.optJSONObject("adv"))
+                + prefs().getBoolean("gameHands", false) + prefs().getBoolean("handGestures", true) + prefs().getBoolean("hud", false) + prefs().getInt(handKey("handPitchOffL"), 0) + prefs().getInt(handKey("handRollOffL"), 0)
+                + prefs().getInt("posture", 0) + prefs().getFloat("heightM", 1.75f) + prefs().getBoolean("standReal", true) + host.vigia()
                 + selEye + selFps + selMbps + selFov + selFovC + showDetail + applied + qAll + (st == null ? "" : String.valueOf(st.optJSONObject("cfg")))
                 + host.isWindowOpen(WindowUi.MONITOR_ID) + calMsg;
         if (key.equals(drawnKey)) return;
         drawnKey = key;
-        head.removeAllViews(); left.removeAllViews(); right.removeAllViews();
+        head.removeAllViews(); actions.removeAllViews(); left.removeAllViews(); right.removeAllViews();
+        renderTabs();
+        list = left;
 
-        // Arriba
-        if (screensPage || handsPage || gesturesPage || advPage) {
+        // Arriba: en una página interna, «Volver» y su título; si no, el juego que está abierto
+        headSub = null;
+        if (advPage || gesturesPage) {
             TextView back = Ui.pill(ctx, I18n.t("‹ Volver"));
-            back.setOnClickListener(v -> { if (gesturesPage) { gesturesPage = false; handsPage = true; } else { screensPage = false; handsPage = false; advPage = false; } drawnKey = ""; render(); slide(-1); });
+            back.setOnClickListener(v -> { advPage = false; gesturesPage = false; drawnKey = ""; render(); slide(-1); });
             head.addView(back);
-            TextView title = Ui.label(ctx, "  " + I18n.t(advPage ? "Avanzado" : gesturesPage ? "Gestos de las manos" : handsPage ? "Manos y láser" : "Ventanas y pantallas"), 28, Ui.TEXT, true);
+            TextView title = Ui.label(ctx, "  " + I18n.t(advPage ? "Avanzado" : "Gestos de las manos"), 28, Ui.TEXT, true);
             head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         } else {
-            TextView title = Ui.label(ctx, I18n.t("Juego en curso"), 28, Ui.TEXT, true);
-            head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView quit = Ui.pill(ctx, confirmQuit ? I18n.t("Tocá de nuevo para cerrar") : I18n.t("Cerrar el juego"));
-            if (confirmQuit) quit.setTextColor(Ui.ACCENT_TEXT);
-            quit.setOnClickListener(v -> {
-                if (!confirmQuit) { confirmQuit = true; render(); quit.postDelayed(() -> { confirmQuit = false; drawnKey = ""; render(); }, 4000); return; }
-                confirmQuit = false;
-                Link.I.send("{\"type\":\"quitgame\"}");
-                host.closeGameMenu();
-            });
-            head.addView(quit);
-            TextView main = Ui.pill(ctx, I18n.t("Menú principal"));
-            main.setOnClickListener(v -> host.toMainMenu());
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mlp.leftMargin = dp(ctx, 12);
-            head.addView(main, mlp);
+            head.addView(Ui.iconTile(ctx, "gamepad"), new LinearLayout.LayoutParams(dp(ctx, 56), dp(ctx, 56)));
+            LinearLayout col = new LinearLayout(ctx);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(ctx, 16), 0, 0, 0);
+            String game = st == null ? "" : st.optString("gameName", "");
+            TextView title = Ui.label(ctx, game.isEmpty() ? I18n.t("Juego en curso") : game, 26, Ui.TEXT, true);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(title);
+            headSub = Ui.label(ctx, "", 14, Ui.TEXT2, false);
+            col.addView(headSub);
+            head.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            updateSub();
         }
         TextView help = Ui.circle(ctx, "");   // Ayuda: todos los tutoriales
         Icons.on(help, "help", 24);
@@ -166,51 +242,33 @@ final class GameMenuUi implements Link.Listener {
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(ctx, 46), dp(ctx, 46));
         hlp.leftMargin = dp(ctx, 12);
         head.addView(help, hlp);
-        TextView resume = Ui.primary(ctx, I18n.t("Seguir jugando"));
-        resume.setOnClickListener(v -> host.closeGameMenu());
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.leftMargin = dp(ctx, 12);
-        head.addView(resume, rlp);
 
-        if (screensPage) { renderScreens(st); return; }
+        // Las acciones grandes: seguir, grabar y salir (salir pide un segundo toque)
+        bigButton("play", I18n.t("Seguir jugando"), true).setOnClickListener(v -> host.closeGameMenu());
+        boolean rec = MenuUi.recording();
+        bigButton("record", rec ? I18n.t("Detener grabación") : I18n.t("Grabar"), false).setOnClickListener(v -> { MenuUi.toggleRecording(); drawnKey = ""; render(); });
+        TextView quit = bigButton("exit", confirmQuit ? I18n.t("Tocá de nuevo para salir") : I18n.t("Salir del juego"), false);
+        quit.setTextColor(confirmQuit ? Ui.ACCENT_TEXT : Ui.TEXT);
+        quit.setOnClickListener(v -> {
+            if (!confirmQuit) { confirmQuit = true; drawnKey = ""; render(); root.postDelayed(() -> { confirmQuit = false; drawnKey = ""; render(); }, 4000); return; }
+            confirmQuit = false;
+            Link.I.send("{\"type\":\"quitgame\"}");
+            host.closeGameMenu();
+        });
+
         if (advPage) { renderAdvanced(st); return; }
         if (gesturesPage) { renderGestures(); return; }
-        if (handsPage) { renderHands(); return; }
-
-        // Izquierda: ventanas y pantallas (en su propia página) y ajustes
-        list = left;
-        int open = 0, total = 0;
-        if (st != null) {
-            JSONObject md = st.optJSONObject("mainDisplay");
-            if (md != null) { total++; if (host.isWindowOpen(md.optInt("id"))) open++; }
-            JSONArray ds = st.optJSONArray("displays"), ws = st.optJSONArray("windows");
-            for (int i = 0; ds != null && i < ds.length(); i++) { total++; if (host.isWindowOpen(ds.optJSONObject(i).optInt("id"))) open++; }
-            for (int i = 0; ws != null && i < ws.length(); i++) { total++; if (host.isWindowOpen(ws.optJSONObject(i).optInt("id"))) open++; }
+        switch (tab) {
+            case 1: renderScreens(st); return;
+            case 2: renderImage(st); return;
+            case 3: renderHands(); return;
+            default: renderGame(); return;
         }
-        if (host.isWindowOpen(WindowUi.MONITOR_ID)) open++;
-        left.addView(Ui.section(ctx, I18n.t("Tu Mac")));
-        LinearLayout nav = Ui.row(ctx, "window", I18n.t("Ventanas y pantallas"),
-                st == null ? I18n.t("Sin conexión con la Mac") : open > 0 ? I18n.t("Abiertas: ") + open : I18n.t("Abrí tu pantalla o una ventana encima del juego"));
-        nav.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
-        nav.setOnClickListener(v -> { screensPage = true; drawnKey = ""; render(); slide(1); });
-        left.addView(nav);
-        TextView hint = Ui.label(ctx, I18n.t("Quedan flotando mientras jugás. Para moverlas, arrastralas de la barrita con este menú abierto."), 13, Ui.TEXT2, false);
-        hint.setPadding(dp(ctx, 4), dp(ctx, 6), 0, 0);
-        left.addView(hint);
+    }
 
-        left.addView(Ui.section(ctx, I18n.t("Ajustes")));
-        // (Pico) los mismos ajustes de realidad mixta que en Ajustes, sin salir del juego
-        if (VrActivity.isPico()) MrUi.add(ctx, left, prefs(), () -> { drawnKey = ""; render(); });
-        LinearLayout hn = Ui.row(ctx, "hand", I18n.t("Manos y láser"),
-                prefs().getBoolean("handGestures", true) ? I18n.t("Jugar con las manos · ángulo de las manos del juego") : I18n.t("Jugar con las manos: apagado"));
-        hn.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
-        hn.setOnClickListener(v -> { handsPage = true; drawnKey = ""; render(); slide(1); });
-        left.addView(hn);
-        toggle(I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Wi-Fi y demora"),
-                prefs().getBoolean("hud", false), on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
-
-        // Tu altura (la misma que en Ajustes de la sala): se aplica al instante
-        left.addView(Ui.section(ctx, I18n.t("Tu altura")));
+    /// Pestaña «Juego»: vos (postura y altura) a la izquierda; los modos a la derecha
+    private void renderGame() {
+        left.addView(Ui.section(ctx, I18n.t("Vos")));
         {
             android.content.SharedPreferences pr = prefs();
             boolean standing = pr.getInt("posture", pr.getFloat("heightM", 1.75f) <= 0.5f ? 1 : 0) == 1;
@@ -236,9 +294,10 @@ final class GameMenuUi implements Link.Listener {
         }
 
         // Modo Centinela: jugar sin el visor puesto, mirando la Mac
-        left.addView(Ui.section(ctx, I18n.t("Modos")));
+        list = right;
+        right.addView(Ui.section(ctx, I18n.t("Modos")));
         if (!host.vigia()) {
-            // Como en la barra lateral: tocarlo muestra su tutorial (con «Empezar»); si lo apagaste, empieza directo
+            // Tocarlo muestra su tutorial (con «Empezar»); si lo apagaste, empieza directo
             LinearLayout vg = Ui.row(ctx, "eye", I18n.t("Modo Centinela"), I18n.t("Jugá sin el visor puesto: el juego se ve en la Mac"));
             TextView go = Ui.primary(ctx, I18n.t("Empezar"));
             go.setTextSize(14);
@@ -247,16 +306,28 @@ final class GameMenuUi implements Link.Listener {
             Runnable start = () -> Tutorials.orStart(root, "centinela", I18n.t("Empezar el Modo Centinela"), () -> host.setVigia(true));
             vg.setOnClickListener(v -> start.run());
             go.setOnClickListener(v -> start.run());
-            left.addView(vg);
+            right.addView(vg);
         } else {
             LinearLayout cal = Ui.row(ctx, "recenter", I18n.t("Calibrar la altura"), I18n.t("Parate derecho con los controles delante del pecho: en 3 segundos se toma tu posición"));
             cal.setOnClickListener(v -> host.vigiaCalibrate());
-            left.addView(cal);
+            right.addView(cal);
             toggle(I18n.t("Modo Centinela"), I18n.t("Encendido: el juego se ve en la Mac"), true, on -> { if (!on) host.setVigia(false); });
         }
+        toggle(I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Wi-Fi y demora"),
+                prefs().getBoolean("hud", false), on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
+        list = left;
+    }
 
-        // Derecha: imagen del juego
+    /// Pestaña «Imagen»: la calidad a la derecha; a la izquierda lo avanzado (y en Pico, la realidad mixta)
+    private void renderImage(JSONObject st) {
         gameQuality(st);
+        left.addView(Ui.section(ctx, I18n.t("Más ajustes")));
+        LinearLayout adv = Ui.row(ctx, "sliders", I18n.t("Avanzado"), I18n.t("Escala de render, campo de visión, controles de Index"));
+        adv.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
+        adv.setOnClickListener(v -> { advPage = true; drawnKey = ""; render(); slide(1); });
+        left.addView(adv);
+        // (Pico) la realidad mixta del juego, sin la opacidad: cuánto se ve tu cuarto se elige en Ajustes, no jugando
+        if (VrActivity.isPico()) MrUi.add(ctx, left, prefs(), () -> { drawnKey = ""; render(); }, false);
     }
 
     /// Página «Avanzado»: lo de este juego (se guarda en la Mac y se usa la próxima vez que lo abras)
@@ -324,7 +395,7 @@ final class GameMenuUi implements Link.Listener {
                 prefs().getBoolean("handGestures", true), on -> { prefs().edit().putBoolean("handGestures", on).apply(); host.setHandGestures(on); });
         LinearLayout gn = Ui.row(ctx, "hand", I18n.t("Gestos de las manos"), I18n.t("Joystick virtual, qué hace cada gesto y macros (con dibujos)"));
         gn.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
-        gn.setOnClickListener(v -> { handsPage = false; gesturesPage = true; drawnKey = ""; render(); slide(1); });
+        gn.setOnClickListener(v -> { gesturesPage = true; drawnKey = ""; render(); slide(1); });
         left.addView(gn);
         if (prefs().getBoolean("handGestures", true)) {
             LinearLayout cr = Ui.row(ctx, "hand", I18n.t("Calibrar las manos"), I18n.t("Con los controles en la mano: después, sin controles, el juego ve tus manos como si los tuvieras agarrados"));
@@ -590,11 +661,6 @@ final class GameMenuUi implements Link.Listener {
             n.setPadding(dp(ctx, 4), 0, 0, dp(ctx, 6));
             right.addView(n);
         }
-        // Avanzado: escala de render, campo de visión y controles de Index de este juego
-        LinearLayout adv = Ui.row(ctx, "sliders", I18n.t("Avanzado"), I18n.t("Escala de render, campo de visión, controles de Index"));
-        adv.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
-        adv.setOnClickListener(v -> { advPage = true; drawnKey = ""; render(); slide(1); });
-        right.addView(adv);
     }
 
     /// Fila de opciones (pastillas): título, ayuda y una opción elegida

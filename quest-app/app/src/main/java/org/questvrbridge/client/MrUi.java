@@ -26,7 +26,10 @@ final class MrUi {
     private static final int[] PRESETS = {0x00FF00, 0x0000FF, 0xFF00FF, 0xFF0000, 0x000000, 0xFFFFFF};
     private static final String[] PRESET_NAMES = {"Verde", "Azul", "Magenta", "Rojo", "Negro", "Blanco"};
 
-    static void add(Context c, LinearLayout into, SharedPreferences pr, Runnable redraw) {
+    static void add(Context c, LinearLayout into, SharedPreferences pr, Runnable redraw) { add(c, into, pr, redraw, true); }
+
+    /** withOpacity: el menú del juego no la muestra (cuánto se ve tu cuarto no se cambia jugando). */
+    static void add(Context c, LinearLayout into, SharedPreferences pr, Runnable redraw, boolean withOpacity) {
         into.addView(Ui.section(c, I18n.t("Realidad mixta (Pico 4)")));
 
         final TextView[] hexLabel = {null};
@@ -133,7 +136,7 @@ final class MrUi {
                 I18n.t("Ancho del borde entre el fondo y los objetos."), "mrSoft", 7);
         stepper(c, into, pr, I18n.t("Quitar el halo de color"),
                 I18n.t("Si los objetos tienen un borde verde, subilo hasta que desaparezca."), "mrSpill", 80);
-        stepper(c, into, pr, I18n.t("Opacidad"),
+        if (withOpacity) stepper(c, into, pr, I18n.t("Opacidad"),
                 I18n.t("100%: el fondo desaparece del todo. Menos: se mezcla con tu cuarto."), "mrOpa", 100);
     }
 
