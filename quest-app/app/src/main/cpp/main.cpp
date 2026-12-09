@@ -2852,11 +2852,15 @@ static bool initXR(App &app) {
         std::vector<XrEnvironmentBlendMode> bm(bmN);
         if (XR_SUCCEEDED(xrEnumerateEnvironmentBlendModes(app.instance, app.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, bmN, &bmN, bm.data())))
             for (auto m : bm) if (m == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) app.hasAlphaBlend = true;
-        // (en el Quest el passthrough va con la capa de Meta, que además deja pausarlo: se usa esa)
-        if (app.hasPassthrough) app.hasAlphaBlend = false;
+        // (en el Quest el passthrough va con la capa de Meta, que además deja pausarlo. Se decide por el runtime
+        //  y no por la extensión: el Pico 4 también ofrece XR_FB_passthrough, pero ahí va su alpha blend — #47)
+        XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
+        xrGetInstanceProperties(app.instance, &ip);
+        bool meta = strstr(ip.runtimeName, "Oculus") || strstr(ip.runtimeName, "Meta");
+        if (meta) app.hasAlphaBlend = false;
         else if (app.hasAlphaBlend) app.hasPassthrough = true;
         g_picoMode = app.hasAlphaBlend;   // (la parte Java muestra los ajustes de realidad mixta solo así)
-        LOGI("Passthrough: %s", app.hasAlphaBlend ? "el visor mezcla con el cuarto (alpha blend)" : "capa de Meta");
+        LOGI("Passthrough: %s (runtime %s)", app.hasAlphaBlend ? "el visor mezcla con el cuarto (alpha blend)" : "capa de Meta", ip.runtimeName);
     }
 
     PFN_xrGetOpenGLESGraphicsRequirementsKHR getReq = nullptr;
