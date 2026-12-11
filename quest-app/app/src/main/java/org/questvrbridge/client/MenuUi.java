@@ -69,10 +69,6 @@ final class MenuUi implements Link.Listener {
         default void setCableOnly(boolean on) { }
         default void applyGestures() { }
         default void setHandMove(boolean on) { }
-        /** Un juego sigue abierto pero se dejó para ir a la sala (desde «Menú principal» del menú del juego). */
-        default boolean gameHidden() { return false; }
-        /** Volver a ver el juego que quedó abierto. */
-        default void showGame() { }
         /** Cerrar la app del todo. */
         default void quitApp() { }
         /** Girar la sala y las ventanas para que queden delante de donde mirás. */
@@ -2000,10 +1996,9 @@ final class MenuUi implements Link.Listener {
         if (st.optBoolean("game")) {
             String gn = st.optString("gameName");
             LinearLayout card = Ui.row(ctx, "gamepad", gn.isEmpty() ? I18n.t("Hay un juego abierto") : gn,
-                    !host.inVR() ? I18n.t("Para verlo, entrá en Studio.") : host.gameHidden() ? I18n.t("Sigue abierto mientras estás en la sala. Tocá «Volver al juego».")
-                            : I18n.t("Se vuelve a ver solo en unos segundos. Si no, tocá «Volver al juego».")); 
+                    !host.inVR() ? I18n.t("Para verlo, entrá en Studio.") : I18n.t("Se vuelve a ver solo en unos segundos. Si no, tocá «Volver al juego».")); 
             TextView back = Ui.primary(ctx, I18n.t(host.inVR() ? "Volver al juego" : "Entrar en Studio"));
-            back.setOnClickListener(v -> { if (host.gameHidden()) host.showGame(); else if (host.inVR()) Link.I.send("{\"type\":\"rejoin\"}"); else host.enterVR(); });
+            back.setOnClickListener(v -> { if (host.inVR()) Link.I.send("{\"type\":\"rejoin\"}"); else host.enterVR(); });
             card.addView(back);
             TextView quit = Ui.pill(ctx, I18n.t("Cerrar el juego"));
             quit.setOnClickListener(v -> Link.I.send("{\"type\":\"quitgame\"}"));
@@ -2092,7 +2087,6 @@ final class MenuUi implements Link.Listener {
         t.addView(l);
         Runnable play = () -> {
             Link.I.send("{\"type\":\"launch\",\"game\":\"" + id + "\"}");
-            host.showGame();   // (si había un juego dejado para ir a la sala, se vuelve a ver)
             // El juego necesita el visor en VR para dibujar: pasar ya a la parte inmersiva
             if (!host.inVR()) t.postDelayed(this::goVR, 300);
         };

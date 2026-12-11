@@ -960,7 +960,6 @@ static std::string javaAuth(const std::string &mac) {
 // manos reales dentro del juego (experimental)
 static const int GAME_MENU_ID = 0x2FFFFFD0;
 static std::atomic<bool> g_gameMenu{false};      // el menú del juego está abierto (el juego no recibe los botones)
-static std::atomic<bool> g_gameHidden{false};    // «Menú principal» desde el menú del juego: el juego sigue abierto, se ve la sala
 static std::atomic<bool> g_gameHands{false};     // manos reales también durante el juego (experimental)
 static std::atomic<bool> g_steamVR{false};       // el juego corre con SteamVR real (lo avisa la Mac): se le mandan los dedos
 static std::atomic<bool> g_handGestures{true};
@@ -1200,8 +1199,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetGameHands(JNIEnv *, jclass, jboolean on) { g_gameHands = on; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeCloseGameMenu(JNIEnv *, jclass) { g_gameMenu = false; }
-extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetGameHidden(JNIEnv *, jclass, jboolean on) { g_gameHidden = on; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetHandGestures(JNIEnv *, jclass, jboolean on) { g_handGestures = on; }
 // Altura en la sala y en los juegos (0 = la real del visor). Se mide al elegirla y al recentrar.
@@ -2120,7 +2117,6 @@ static void networkLoop() {
                     else if (t.find("\"lobby2d\"") != std::string::npos) {
                         parseLL(t.c_str());
                         g_gameActive = t.find("\"game\":true") != std::string::npos;
-                        if (!g_gameActive) g_gameHidden = false;   // (el próximo juego se ve)
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
@@ -4897,7 +4893,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
             // Sin control: la mano hace de control con gestos (si está activado y la mano se ve)
             const RealHands::Hand &H = g_rh.h[h];
             if (g_handGestures && H.active && H.aimValid && !g_ctlInUse) {
-                const bool blk = g_gameMenu.load() || g_gameHidden.load();
+                const bool blk = g_gameMenu.load();
                 add(1);
                 for (int k = 0; k < 2; k++) {   // agarre (desde la palma) y rayo (el de la mano), con el ajuste del usuario
                     XrPosef p = (k == 0 && H.gGripOk) ? H.gGripPose : H.aim;
@@ -5000,7 +4996,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
             add(p->orientation.x); add(p->orientation.y); add(p->orientation.z); add(p->orientation.w);
         }
         // con el menú del juego abierto, el juego no recibe los botones (solo la posición de los controles)
-        const bool blk = g_gameMenu.load() || g_gameHidden.load();
+        const bool blk = g_gameMenu.load();
         XrVector2f st = blk ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
         add(blk ? 0.f : getFloat(app, app.aTrigger, h)); add(blk ? 0.f : getFloat(app, app.aSqueeze, h));
         add(st.x); add(st.y);
@@ -11930,7 +11926,7 @@ static void renderFrame(App &app) {
 
     bool live = app.haveFrame && nowMs() - app.lastFrameMs < 1500;
     // Con un juego abierto se ve el video de la Mac; si no, el living (dibujado acá)
-    bool showVideo = live && g_gameActive && !g_gameHidden;
+    bool showVideo = live && g_gameActive;
     // Entrar o salir de un juego: la parte Java pausa lo que no se ve (ventanas de la sala, menú) y lo reanuda al volver
     if (showVideo != g_inGameNow) {
         g_inGameNow = showVideo;
@@ -12335,8 +12331,8 @@ static void renderFrame(App &app) {
     // Durante un juego la sala se esconde. En la transición, la TV y las ventanas aparecen (y se van) de a poco,
     // con el mismo borde que abre la sala; solo se pueden usar cuando la transición terminó.
     bool smoothPanels = app.hasColorScale;
-    bool showPanels = (!g_gameActive || !live || g_gameHidden) && (smoothPanels ? reveal > 0.f : reveal > 0.85f && app.exitStart == 0);
-    bool showUi = (!g_gameActive || !live || g_gameHidden) && reveal >= 1.f && app.exitStart == 0;
+    bool showPanels = (!g_gameActive || !live) && (smoothPanels ? reveal > 0.f : reveal > 0.85f && app.exitStart == 0);
+    bool showUi = (!g_gameActive || !live) && reveal >= 1.f && app.exitStart == 0;
     XrCompositionLayerSettingsFB settings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
     settings.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
     XrCompositionLayerQuad quads[MAXL];

@@ -51,7 +51,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetPanelInGame(int id, boolean on);
     static native void nativeSetGameHands(boolean on);
     static native void nativeCloseGameMenu();
-    static native void nativeSetGameHidden(boolean on);
     static native void nativeSetVersion(String v);
     static native void nativeSetCrashFile(String path);
     static native void nativeSetMicAllowed(boolean ok);
@@ -871,9 +870,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     @Override public boolean inVR() { return true; }
     @Override public void enterVR() { }
-    private boolean gameHidden = false;   // «Menú principal» desde el menú del juego: el juego sigue abierto detrás
-    @Override public boolean gameHidden() { return gameHidden; }
-    @Override public void showGame() { if (gameHidden) { gameHidden = false; nativeSetGameHidden(false); } }
     @Override public void exitVR() { nativeExitVR(); }
     /// «Cerrar VRmin» desde Studio: el panel (MainActivity) corre en otro proceso y quedaba abierto. Se cierran
     /// todas las tareas de la app y los otros procesos suyos, y después este.
@@ -1835,10 +1831,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         @Override public void play(String gameId) {
             lastGameId = gameId;
             Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}");
-            showGame(); closePanel(GAMES_ID);
+            closePanel(GAMES_ID);
             windowsAway();
         }
-        @Override public void backToGame() { if (gameHidden) showGame(); else Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
+        @Override public void backToGame() { Link.I.send("{\"type\":\"rejoin\"}"); closePanel(GAMES_ID); }
         @Override public void quitGame() {
             showAlert(3, I18n.t("¿Cerrar el juego?"), I18n.t("Lo que no guardaste se pierde."), I18n.t("Cancelar"), I18n.t("Cerrar"),
                     () -> Link.I.send("{\"type\":\"quitgame\"}"));

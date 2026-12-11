@@ -136,7 +136,6 @@ final class I18nEn {
         m.put("¿No está tu juego? Abrilo directamente desde Steam (en la Mac o desde el escritorio de la Mac acá en el visor).", "Game not listed? Open it directly from Steam (on the Mac, or from the Mac desktop here in the headset).");
         m.put("¿Cerrar VRmin?", "Quit VRmin?");
         m.put("La app se cierra del todo. Si hay un juego abierto en la Mac, sigue abierto.", "The app closes completely. If a game is open on the Mac, it stays open.");
-        m.put("Sigue abierto mientras estás en la sala. Tocá «Volver al juego».", "It stays open while you're in the room. Tap “Back to the game”.");
         m.put("Calibrar las manos", "Calibrate your hands");
         m.put("Para que la mano y el láser del juego apunten como tu mano", "So the game's hand and laser point like your hand");
         m.put("Calibrar", "Calibrate");
