@@ -2410,7 +2410,7 @@ struct App {
     // Entrar o salir de un juego (como una app de visionOS que pasa a ocupar todo): lo nuevo aparece en una ventana
     // delante tuyo y la ventana crece hasta rodearte; afuera, el vacío oscuro, y el borde brilla en ámbar
     GLuint winProg = 0;
-    GLint wTan = -1, wRot = -1, wFwd = -1, wRgt = -1, wHalf = -1, wRad = -1, wStr = -1, wFill = -1;
+    GLint wTan = -1, wRot = -1, wFwd = -1, wRgt = -1, wHalf = -1, wRad = -1, wStr = -1, wFill = -1, wAppear = -1;
     float transFwd[3] = {0, 0, -1};   // hacia dónde mirabas al empezar la transición (la ventana queda ahí)
     GLint mTan = -1, mRot = -1, mFwd = -1, mAng = -1;
     GLuint lakeProg = 0; GLint lTan = -1, lRot = -1, lFwd = -1, lRgt = -1, lTime = -1;   // VRmin OS: el lago
@@ -11003,7 +11003,7 @@ uniform vec4 tanLRDU;
 uniform mat3 rot;
 uniform vec3 fwd, rgt;
 uniform vec2 halfSz;
-uniform float rad, str, fill;
+uniform float rad, str, fill, appear;
 in vec2 uv;
 out vec4 o;
 void main() {
@@ -11014,9 +11014,9 @@ void main() {
     vec2 p = fz > 0.05 ? vec2(dot(dw, rgt), dw.y) / fz : vec2(1e3);
     vec2 q = abs(p) - (halfSz - rad);
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;   // > 0: afuera
-    float m = max(1.0 - smoothstep(-0.006, 0.006, d), fill);
+    float m = max((1.0 - smoothstep(-0.006, 0.006, d)) * appear, fill);
     float x = d / 0.010;
-    float ring = exp(-x * x) * str * (1.0 - fill);
+    float ring = exp(-x * x) * str * appear * (1.0 - fill);
     vec3 vacio = vec3(0.036, 0.031, 0.026);   // (el negro cálido de la pantalla de carga)
     vec3 c = vacio * (1.0 - m) + vec3(1.0, 0.68, 0.30) * ring * 0.55;
     c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0 * (1.0 - m);
@@ -11034,6 +11034,7 @@ void main() {
     app.wRad = glGetUniformLocation(app.winProg, "rad");
     app.wStr = glGetUniformLocation(app.winProg, "str");
     app.wFill = glGetUniformLocation(app.winProg, "fill");
+    app.wAppear = glGetUniformLocation(app.winProg, "appear");
 }
 
 /// El borde brillante de la transición (se dibuja encima, sumando luz)
@@ -11057,11 +11058,15 @@ static void applyGlow(App &app, const XrView &view, float r) {
 
 /// Entrar o salir de un juego: la imagen nueva se abre desde el centro de la vista (afuera, negro)
 static void applyWindowOpen(App &app, const XrView &view, float t) {
-    // 0–0,18: lo nuevo se ve en una ventana del tamaño de la tarjeta de carga; después la ventana crece hasta rodearte
-    float k = std::min(1.f, std::max(0.f, (t - 0.18f) / 0.82f));
-    k = k * k * k * (k * (6 * k - 15) + 10);
+    // (t en segundos) 0–0,45: lo nuevo aparece de a poco en una ventana del tamaño de la tarjeta de carga, que se
+    // agranda apenas; 0,45–1,9: la ventana crece hasta rodearte, arrancando y terminando despacio
+    float a = std::min(1.f, t / 0.45f);
+    const float appear = a * a * (3 - 2 * a);
+    float k = std::min(1.f, std::max(0.f, (t - 0.45f) / 1.45f));
+    k = k < 0.5f ? 4 * k * k * k : 1 - powf(-2 * k + 2, 3) / 2;
     // (en el plano a 1 m: empieza del tamaño de la tarjeta de carga y termina más allá de lo que ves; al final se completa todo)
-    const float hx = 0.31f + k * (4.0f - 0.31f), hy = 0.19f + k * (2.6f - 0.19f);
+    const float s0 = 0.92f + 0.08f * appear;
+    const float hx = 0.31f * s0 + k * (4.0f - 0.31f), hy = 0.19f * s0 + k * (2.6f - 0.19f);
     glUseProgram(app.winProg);
     glUniform4f(app.wTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
     float m[9]; quatToMat(view.pose.orientation, m);
@@ -11071,7 +11076,8 @@ static void applyWindowOpen(App &app, const XrView &view, float t) {
     glUniform2f(app.wHalf, hx, hy);
     glUniform1f(app.wRad, 0.03f + k * 0.6f);
     glUniform1f(app.wStr, 1.f - k);
-    glUniform1f(app.wFill, std::min(1.f, std::max(0.f, (k - 0.7f) / 0.3f)));
+    glUniform1f(app.wFill, std::min(1.f, std::max(0.f, (k - 0.75f) / 0.25f)));
+    glUniform1f(app.wAppear, appear);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // (el alfa queda: con passthrough, igual que antes)
     glBindVertexArray(app.vao);
@@ -12091,7 +12097,9 @@ static void renderFrame(App &app) {
             glClear(GL_COLOR_BUFFER_BIT);
             if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo de tu cuarto
         } else if (app.anchor && app.roomProg) {
-            if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }
+            // (con una foto espacial abierta, a resolución completa: se dibuja acá mismo y a 90 % perdía mucho detalle)
+            if (g_spOn) { }
+            else if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }
             // VRmin OS: los lugares con foto, al 90 % (a 85 % se veían borrosos; la foto tiene menos detalle que el visor):
             // un 19 % menos de puntos para dibujar, menos batería. Las ventanas van aparte, a resolución completa.
             else if (!showVideo) { rw = (int)(s.w * 0.90f) & ~1; rh = (int)(s.h * 0.90f) & ~1; }
@@ -12114,9 +12122,9 @@ static void renderFrame(App &app) {
             glClear(GL_COLOR_BUFFER_BIT);
         }
         if (!g_inGameNow) drawSpatial(app, views[e]);   // VRmin OS: la foto espacial, detrás del marco de su ventana
-        // Al entrar o salir de un juego, lo nuevo aparece en una ventana delante tuyo y crece hasta rodearte (1,2 s)
-        if (app.gameTransAt > 0 && nowMs() - app.gameTransAt < 1200)
-            applyWindowOpen(app, views[e], (float)((nowMs() - app.gameTransAt) / 1200.0));
+        // Al entrar o salir de un juego, lo nuevo aparece en una ventana delante tuyo y crece hasta rodearte (1,9 s)
+        if (app.gameTransAt > 0 && nowMs() - app.gameTransAt < 1900)
+            applyWindowOpen(app, views[e], (float)((nowMs() - app.gameTransAt) / 1000.0));
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(s.handle, &ri);
