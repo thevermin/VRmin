@@ -1,0 +1,10 @@
+Panoramic photos (assets/panos) from Poly Haven — https://polyhaven.com
+License: CC0 1.0 (public domain). No attribution required; credited with thanks.
+  Spiaggia di Mondello — Andreas Mischok
+  Umhlanga Sunrise — Greg Zaal
+  Alps Field — Andreas Mischok
+  Birchwood — Sergej Majboroda
+  Bellapais Abbey Cloister — Dimitrios Savva (photography), Jarod Guest (processing)
+  Rogland Clear Night — Greg Zaal (darkened)
+  (all from Poly Haven's 8K tonemapped JPGs, ETC2-compressed; the cloister also has a hidden back layer, made from
+  the same photo, for what shows behind the columns when you move your head)
