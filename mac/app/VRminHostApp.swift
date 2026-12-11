@@ -756,9 +756,21 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Registro
+    /// Las líneas nuevas se juntan y se muestran de a tandas, 4 veces por segundo como mucho: instalando un juego llegan
+    /// cientos por segundo y la lista se rehacía con cada una; en macOS 15, con el mouse encima, eso cerraba la app (#44)
+    private var logPending: [String] = []
     func append(_ line: String) {
-        log.append(idioma() == "es" ? line : LogEn.translate(line))
-        if log.count > 800 { log.removeFirst(log.count - 800) }
+        guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.append(line) }; return }
+        logPending.append(idioma() == "es" ? line : LogEn.translate(line))
+        if logPending.count > 1 { return }   // (ya hay una tanda esperando)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            var l = self.log
+            l.append(contentsOf: self.logPending)
+            self.logPending.removeAll()
+            if l.count > 800 { l.removeFirst(l.count - 800) }
+            self.log = l
+        }
     }
 
     private func ingest(_ s: String, tag: String) {
