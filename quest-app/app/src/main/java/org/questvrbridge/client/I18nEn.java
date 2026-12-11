@@ -1040,5 +1040,12 @@ final class I18nEn {
         m.put("Tus notas", "Your notes");
         m.put("Tus pantallas", "Your screens");
         m.put("Un grupo como una sola pantalla", "A group as one screen");
+        // La app Música
+        m.put("Preguntando a la Mac…", "Asking your Mac…");
+        m.put("Conectá la Mac para ver qué está sonando.", "Connect your Mac to see what's playing.");
+        m.put("La Mac necesita permiso para manejar %s: aceptalo en la Mac (Ajustes del Sistema › Privacidad y seguridad › Automatización).", "Your Mac needs permission to control %s: allow it on the Mac (System Settings › Privacy & Security › Automation).");
+        m.put("Abrí Spotify o Música en tu Mac y poné algo.", "Open Spotify or Music on your Mac and play something.");
+        m.put("Sonando en tu Mac, en %s", "Playing on your Mac, in %s");
+        m.put("Nada sonando", "Nothing playing");
     }
 }

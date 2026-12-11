@@ -719,6 +719,86 @@ final class MacNotes {
     }
 }
 
+/// VRmin OS: la app Música del visor maneja la música de la Mac (Spotify o Música): qué suena, pausar, saltar y adelantar.
+/// Solo con una de las dos ya abierta: preguntarle algo a una app cerrada la abre (y eso no lo pediste).
+final class MacMusic {
+    static let shared = MacMusic()
+    var send: (String) -> Void = { _ in }
+    private let q = DispatchQueue(label: "musica")
+    private static let apps = [("Spotify", "com.spotify.client"), ("Music", "com.apple.Music")]
+
+    private static let statusJS = """
+    function run(argv) {
+      const a = Application(argv[0]);
+      const st = a.playerState();
+      if (st === 'stopped') return JSON.stringify({state: 'stopped', app: argv[0]});
+      const t = a.currentTrack;
+      let dur = t.duration(), art = '';
+      if (argv[0] === 'Spotify') { dur = dur / 1000; try { art = t.artworkUrl(); } catch (e) {} }
+      return JSON.stringify({state: st, app: argv[0], title: t.name(), artist: t.artist(), album: t.album(),
+                             pos: a.playerPosition(), dur: dur, art: art});
+    }
+    """
+    private static let cmdJS = """
+    function run(argv) {
+      const a = Application(argv[0]);
+      if (argv[1] === 'playpause') a.playpause();
+      else if (argv[1] === 'next') a.nextTrack();
+      else if (argv[1] === 'prev') a.previousTrack();
+      else if (argv[1] === 'seek') a.playerPosition = parseFloat(argv[2]);
+      return 'ok';
+    }
+    """
+
+    private func osa(_ js: String, _ args: [String]) -> (String?, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", "JavaScript", "-e", js] + args
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out; p.standardError = err
+        do { try p.run() } catch { return (nil, "\(error)") }
+        let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus == 0 ? String(data: o, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                String(data: e, encoding: .utf8) ?? "")
+    }
+
+    /// La que está abierta (si están las dos, la que está sonando; si ninguna suena, Spotify)
+    private func openApps() -> [String] {
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
+        return Self.apps.filter { running.contains($0.1) }.map { $0.0 }
+    }
+
+    private func status() -> [String: Any] {
+        let open = openApps()
+        if open.isEmpty { return ["type": "music", "state": "none"] }
+        var first: [String: Any]?
+        for name in open {
+            let (r, e) = osa(Self.statusJS, [name])
+            if r == nil, e.contains("-1743") { return ["type": "music", "state": "permiso", "app": name] }
+            guard let r, let d = r.data(using: .utf8), var o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            o["type"] = "music"
+            if (o["state"] as? String) == "playing" { return o }
+            if first == nil { first = o }
+        }
+        return first ?? ["type": "music", "state": "none"]
+    }
+
+    private func reply(_ o: [String: Any]) {
+        if let d = try? JSONSerialization.data(withJSONObject: o), let js = String(data: d, encoding: .utf8) { send(js) }
+    }
+
+    func handle(_ m: InMsg) {
+        q.async { [self] in
+            if let c = m.msg, c != "status", let app = (m.game ?? openApps().first) {
+                _ = osa(Self.cmdJS, [app, c, String(m.off ?? 0)])
+                print("[música] \(app): \(c)")
+            }
+            reply(status())
+        }
+    }
+}
+
 final class ClipSync {
     static let shared = ClipSync()
     var send: (String) -> Void = { _ in }
@@ -4325,6 +4405,7 @@ final class Lobby {
         DeskEncoder.depthHook = { [weak self] pb, sid in self?.depth3D.submit(pb, sid: sid) }
         ClipSync.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
@@ -5559,6 +5640,8 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         MacPhotos.shared.handle(m)
     } else if m.type == "notes" {   // VRmin OS: las notas de la Mac en el visor
         MacNotes.shared.handle(m)
+    } else if m.type == "music" {   // VRmin OS: la música de la Mac (la app Música del visor)
+        MacMusic.shared.handle(m)
     } else if m.type == "clip", let t = m.text {   // VRmin OS: lo que copiaste en el visor
         ClipSync.shared.fromQuest(t)
     } else if m.type == "kb" {
