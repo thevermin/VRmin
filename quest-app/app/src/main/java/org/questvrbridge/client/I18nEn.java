@@ -1017,5 +1017,28 @@ final class I18nEn {
         m.put("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host.", "Version %s is out. To install it, connect the headset to your Mac with the cable and click Update in VRmin Host.");
         m.put("Más tarde", "Later");
         m.put("Recentrar", "Recenter");
+        // La app Consejos
+        m.put("Acercá el borde de una ventana a otra: aparecen unos puntitos y el control vibra. Al soltarla, quedan pegadas.", "Bring a window's edge close to another one: little dots show up and the controller buzzes. Let go and they snap together.");
+        m.put("El menú del juego", "The game menu");
+        m.put("El otro puntito abre los efectos de la pantalla: 3D, curva y forma (normal, ancha, ultra ancha).", "The other dot opens the screen's effects: 3D, curve, and shape (normal, wide, ultrawide).");
+        m.put("El puntito al lado de la píldora cierra la ventana.", "The dot next to the pill closes the window.");
+        m.put("Elegir un espacio", "Pick a space");
+        m.put("En Fotos, abrí una foto y tocá Espacial (con la Mac conectada): la foto toma profundidad, como una ventana a ese lugar.", "In Photos, open a photo and tap Spatial (with your Mac connected): the photo gains depth, like a window into that place.");
+        m.put("En el Inicio, tocá Espacios. Señalá uno para ver dónde es y quién sacó la foto.", "In Home, tap Spaces. Point at one to see where it is and who took the photo.");
+        m.put("En el Inicio, tocá Juegos y elegí uno. Corre en tu Mac y lo jugás en el visor.", "In Home, tap Games and pick one. It runs on your Mac and you play it in the headset.");
+        m.put("En el Inicio, tocá Mac: abrís la pantalla de tu Mac y el monitor virtual.", "In Home, tap Mac to open your Mac's screen and the virtual monitor.");
+        m.put("Fotos espaciales", "Spatial photos");
+        m.put("Grabar, en el menú del juego, guarda un video en la Mac (en Películas › VRmin).", "Record, in the game menu, saves a video on your Mac (in Movies › VRmin).");
+        m.put("Jugá sin el visor puesto: apoyalo mirándote y el juego se ve en la Mac. Está en el menú del juego, en la pestaña Juego.", "Play without wearing the headset: set it down facing you and the game shows on your Mac. It's in the game menu, in the Game tab.");
+        m.put("La perilla mezcla el espacio con tu cuarto real: de a poco o del todo.", "The dial mixes the space with your real room: a little or all the way.");
+        m.put("La píldora larga debajo de un grupo lo mueve entero, y su puntito lo curva a tu alrededor. La píldora de una ventana la saca del grupo.", "The long pill under a group moves all of it, and its dot curves it around you. A window's own pill takes it out of the group.");
+        m.put("Lo básico", "The basics");
+        m.put("Mientras jugás, mantené el botón de menú del control izquierdo: seguir, recentrar, grabar o salir, y los ajustes de la imagen.", "While you play, hold the left controller's menu button: keep playing, recenter, record, or quit, plus the image settings.");
+        m.put("Notas comparte tus notas con la app Notas de la Mac: lo que escribís en un lado aparece en el otro.", "Notes shares your notes with your Mac's Notes app: what you write on one shows up on the other.");
+        m.put("Pegar ventanas", "Snap windows");
+        m.put("Si quedaste mirando para otro lado, tocá Recentrar en el menú del juego: volvés al medio, mirando hacia adelante.", "If you ended up facing the wrong way, tap Recenter in the game menu: you're back in the middle, facing forward.");
+        m.put("Tus notas", "Your notes");
+        m.put("Tus pantallas", "Your screens");
+        m.put("Un grupo como una sola pantalla", "A group as one screen");
     }
 }
