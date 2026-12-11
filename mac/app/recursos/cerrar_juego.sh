@@ -56,3 +56,11 @@ P2=$(juego)
 P3=$(juego)
 [ -n "$P3" ] && kill -9 $P3 2>/dev/null
 say "Juego cerrado." "Game closed."
+# Con SteamVR real abierto para este juego: se cierra ya (lo cerraste vos, desde VRmin: se vuelve a VRmin, no a la sala
+# de SteamVR). Si no, lo cerraba el que vigila el juego, 30 a 45 segundos después. En segundo plano: se cierra bien
+# (hasta 15 s) sin hacerte esperar
+if pgrep -f 'vrserver\.exe' >/dev/null 2>&1; then
+  source "$RES/runtime.sh"
+  [ -f "$Q/.vigia_steamvr" ] && ( cerrar_steamvr; esconder_steam ) > /dev/null 2>&1 < /dev/null &
+  disown 2>/dev/null || true
+fi
