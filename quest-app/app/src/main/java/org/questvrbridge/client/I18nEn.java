@@ -1047,5 +1047,13 @@ final class I18nEn {
         m.put("Abrí Spotify o Música en tu Mac y poné algo.", "Open Spotify or Music on your Mac and play something.");
         m.put("Sonando en tu Mac, en %s", "Playing on your Mac, in %s");
         m.put("Nada sonando", "Nothing playing");
+        // Espacios que se bajan
+        m.put("Se baja al elegirlo (%d MB)", "Downloads when you pick it (%d MB)");
+        m.put("Bajando %d %%", "Downloading %d %%");
+        m.put("¿Bajar «%s»?", "Download “%s”?");
+        m.put("Este espacio no viene con la app: se baja una vez (%d MB) y queda guardado en el visor.", "This space doesn't come with the app: it downloads once (%d MB) and stays on the headset.");
+        m.put("Bajar", "Download");
+        m.put("No se pudo bajar el espacio", "Couldn't download the space");
+        m.put("Revisá la conexión a internet del visor y probá de nuevo.", "Check the headset's internet connection and try again.");
     }
 }

@@ -212,6 +212,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // Arranca directo en el espacio de la última vez, entero (la Playa la primera vez; si estabas en tu cuarto, tu cuarto)
         int env0 = prefs().getInt("env", 10);
         if (env0 != Panos.ROOM && !Panos.isPlace(env0)) env0 = Panos.isPlace(prefs().getInt("lastPlace", 10)) ? prefs().getInt("lastPlace", 10) : 10;
+        if (!Panos.available(this, env0)) env0 = 10;   // (uno que ya no viene en la app y todavía no se bajó: la Playa)
         prefs().edit().putInt("env", env0).putInt("envBlend", 100).apply();
         if (Panos.isPlace(env0)) prefs().edit().putInt("lastPlace", env0).apply();
         prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
@@ -300,6 +301,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
         try { nativeSetVersion(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Exception ignored) { }
         crashReport();
+        Link.macMusicChanged = this::onMacMusic;
         new Thread(this::checkUpdate, "vrmin-actualizacion").start();
     }
 
@@ -1177,8 +1179,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             items = new HomeUi.Item[all.length];
             for (int k = 0; k < all.length; k++) {
                 final int e = all[k];
-                items[k] = new HomeUi.Item(e == Panos.ROOM ? "eye" : "mountain", Panos.name(e), e == env, () -> { pickEnvironment(e); showHome(p); })
-                        .image(Panos.thumb(this, e)).info(Panos.info(e));
+                // (los que no vienen en la app: se bajan al elegirlos; mientras, cuánto falta)
+                Integer pct = dlPct.get(e);
+                String[] inf = Panos.info(e);
+                if (inf != null && !Panos.available(this, e) && pct == null)
+                    inf = new String[]{inf[0], inf[1] + "\n" + String.format(I18n.t("Se baja al elegirlo (%d MB)"), Panos.sizeMb(e))};
+                String nm = pct != null ? String.format(I18n.t("Bajando %d %%"), pct) : Panos.name(e);
+                items[k] = new HomeUi.Item(e == Panos.ROOM ? "eye" : "mountain", nm, e == env, () -> { pickEnvironment(e); showHome(p); })
+                        .image(Panos.thumb(this, e)).info(inf);
             }
         } else {
             // Las apps, como en visionOS (las que todavía no andan, apagadas)
@@ -1317,6 +1325,40 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     private void openControl() { openControl(false); }
 
+    // ------------------------------------------------------------------ la música de la Mac en el centro de control
+    private String macArtUrl = "";
+    private android.graphics.Bitmap macArtImg;
+    /** La tapa del disco (Spotify da su dirección): se baja una vez y se vuelve a dibujar el centro de control. */
+    private android.graphics.Bitmap macArt(String url) {
+        if (url == null || url.isEmpty()) return null;
+        if (url.equals(macArtUrl)) return macArtImg;
+        macArtUrl = url; macArtImg = null;
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                h.setConnectTimeout(8000); h.setReadTimeout(8000);
+                try (java.io.InputStream in = h.getInputStream()) {
+                    android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeStream(in);
+                    ui.post(() -> { if (url.equals(macArtUrl)) { macArtImg = b; Panel cp = panels.get(CONTROL_ID); if (cp != null) showControl(cp); } });
+                }
+            } catch (Exception ignored) { }
+        }, "musica-tapa").start();
+        return null;
+    }
+    private void macMusic(String cmd, String app) {
+        try { Link.I.send(new org.json.JSONObject().put("type", "music").put("msg", cmd).put("game", app).toString()); } catch (Exception ignored) { }
+    }
+    /** Lo que suena en la Mac cambió: el centro de control abierto se vuelve a dibujar (si cambió algo que se ve). */
+    private String macMusicKey = "";
+    private void onMacMusic() {
+        org.json.JSONObject mm = Link.macMusic;
+        String k = mm == null ? "" : mm.optString("state") + mm.optString("title") + mm.optString("artist") + mm.optString("art");
+        if (k.equals(macMusicKey)) return;
+        macMusicKey = k;
+        Panel cp = panels.get(CONTROL_ID);
+        if (cp != null) showControl(cp);
+    }
+
     /** mac: abre directo en la pantalla virtual de la Mac (conectarse, su tamaño, desconectarse) */
     private void openControl(boolean mac) {
         closePanel(CHEVRON_ID);
@@ -1326,6 +1368,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             p = createPanel(CONTROL_ID, HomeUi.controlW(), HomeUi.controlH(), meters(HomeUi.controlW(), 1.0f), false);
             if (p == null) return;
             OsLog.i("Centro de control abierto");
+            if (Link.I.isConnected()) macMusic("status", "");   // (qué suena en la Mac: llega enseguida)
         }
         showControl(p);
     }
@@ -1373,6 +1416,20 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             d.npNext = () -> br.mediaControl("next");
             d.npPrev = () -> br.mediaControl("prev");
             d.npDetach = () -> { closePanel(CONTROL_ID); bringApp(PLAYER_ID); };
+        } else if (Link.I.isConnected() && Link.macMusic != null
+                && ("playing".equals(Link.macMusic.optString("state")) || "paused".equals(Link.macMusic.optString("state")))) {
+            // si no, lo que suena en tu Mac (Spotify o Música), como en la app Música
+            org.json.JSONObject mm = Link.macMusic;
+            BrowserApp.Media m = new BrowserApp.Media();
+            m.title = mm.optString("title"); m.artist = mm.optString("artist"); m.playing = "playing".equals(mm.optString("state"));
+            m.art = mm.optString("art");
+            m.image = macArt(m.art);
+            final String app = mm.optString("app");
+            d.np = m;
+            d.npToggle = () -> macMusic("playpause", app);
+            d.npNext = () -> macMusic("next", app);
+            d.npPrev = () -> macMusic("prev", app);
+            d.npDetach = () -> { closePanel(CONTROL_ID); bringApp(MUSIC_ID); };
         }
         d.volume = am.getStreamVolume(vs);
         d.volumeMax = am.getStreamMaxVolume(vs);
@@ -1389,7 +1446,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             int[] all = Panos.all();
             int i = 0;
             for (int k = 0; k < all.length; k++) if (all[k] == env) i = k;
-            pickEnvironment(all[(i + 1) % all.length]);
+            // (el siguiente que ya está en el visor: los que hay que bajar se eligen en el Inicio, con su aviso)
+            int nx = all[(i + 1) % all.length];
+            for (int k = 1; k < all.length && !Panos.available(this, nx); k++) nx = all[(i + 1 + k) % all.length];
+            pickEnvironment(nx);
             showControl(p);
         };
         d.close = () -> closePanel(CONTROL_ID);
@@ -1441,7 +1501,35 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     /// Elegir un lugar (tu cuarto o el lago). Al elegir el lago, el ambiente vuelve a verse entero.
+    // Los espacios que se bajan al elegirlos: cuánto va de cada uno, y el último que pediste (se pone al terminar)
+    private final java.util.Map<Integer, Integer> dlPct = new java.util.HashMap<>();
+    private int dlWant = -1;
+
+    private void askDownload(int e) {
+        if (Panos.downloading(e)) { dlWant = e; return; }
+        showAlert(3, String.format(I18n.t("¿Bajar «%s»?"), Panos.name(e)),
+                String.format(I18n.t("Este espacio no viene con la app: se baja una vez (%d MB) y queda guardado en el visor."), Panos.sizeMb(e)),
+                I18n.t("Cancelar"), I18n.t("Bajar"), () -> startDownload(e));
+    }
+    private void startDownload(int e) {
+        dlWant = e;
+        dlPct.put(e, 0);
+        refreshSpaces();
+        OsLog.i("Bajando el espacio " + Panos.name(e));
+        Panos.download(this, e, pct -> { dlPct.put(e, pct); refreshSpaces(); }, ok -> {
+            dlPct.remove(e);
+            refreshSpaces();
+            if (ok) { if (dlWant == e) { dlWant = -1; pickEnvironment(e); } }
+            else showAlert(3, I18n.t("No se pudo bajar el espacio"), I18n.t("Revisá la conexión a internet del visor y probá de nuevo."),
+                    I18n.t("Cancelar"), I18n.t("Reintentar"), () -> startDownload(e));
+        });
+    }
+    /** El Inicio, si está mostrando los espacios: con cuánto va la descarga. */
+    private void refreshSpaces() { Panel h = panels.get(HOME_ID); if (h != null && homeTab == 2) showHome(h); }
+
     private void pickEnvironment(int e) {
+        if (!Panos.available(this, e)) { askDownload(e); return; }
+        dlWant = -1;
         prefs().edit().putInt("env", e).apply();
         if (Panos.isPlace(e)) prefs().edit().putInt("lastPlace", e).apply();
         if (e != 3) { prefs().edit().putInt("envBlend", 100).apply(); nativeSetEnvBlend(1f); }

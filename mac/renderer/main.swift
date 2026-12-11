@@ -790,7 +790,7 @@ final class MacMusic {
 
     func handle(_ m: InMsg) {
         q.async { [self] in
-            if let c = m.msg, c != "status", let app = (m.game ?? openApps().first) {
+            if let c = m.msg, c != "status", let app = (m.game.flatMap { $0.isEmpty ? nil : $0 } ?? openApps().first) {
                 _ = osa(Self.cmdJS, [app, c, String(m.off ?? 0)])
                 print("[música] \(app): \(c)")
             }

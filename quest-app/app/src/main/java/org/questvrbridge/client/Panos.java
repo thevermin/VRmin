@@ -35,6 +35,77 @@ final class Panos {
             {"Rogaland (Noruega), de noche", "Foto 360 de Greg Zaal · Poly Haven (CC0)"},
             {"Toda la galaxia, vista desde la Tierra", "Mapa de estrellas de NASA/Goddard (SVS), con datos de Gaia (ESA)"},
     };
+    // Los espacios que no vienen en la app se bajan la primera vez que los elegís (solo la Playa viene adentro: la app
+    // pesaba 190 MB). Están en la rama «espacios» del repositorio público de VRmin; acá quedan en files/panos.
+    private static final String REMOTE = "https://raw.githubusercontent.com/thevermin/VRmin/espacios/";
+    private static final String[] PARTS = {".pack", "_fx.png", "_fx2.png", "_bg.png"};   // (la foto, y lo que tenga)
+    private static final int[] SIZE_MB = {0, 25, 25, 25, 42, 26, 22};   // (lo que se baja, para avisarlo)
+    private static java.io.File dir(Context c) { return new java.io.File(c.getFilesDir(), "panos"); }
+    private static boolean bundled(Context c, int i) {
+        try (android.content.res.AssetFileDescriptor fd = c.getAssets().openFd("panos/" + FILES[i] + ".pack")) { return true; }
+        catch (Exception e) { return false; }
+    }
+    /** ¿Ya está en el visor (en la app, o bajado)? Tu cuarto siempre. */
+    static boolean available(Context c, int env) {
+        int i = idx(env);
+        return i < 0 || bundled(c, i) || new java.io.File(dir(c), FILES[i] + ".pack").isFile();
+    }
+    /** Cuántos MB se bajan para ese espacio. */
+    static int sizeMb(int env) { int i = idx(env); return i < 0 ? 0 : SIZE_MB[i]; }
+    private static final java.util.Set<Integer> downloading = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    static boolean downloading(int env) { return downloading.contains(env); }
+
+    /** Baja un espacio (en otro hilo): progress con el porcentaje y done con si salió bien (los dos en el hilo principal).
+     *  Cada archivo se baja a uno temporal y se renombra al terminar: uno cortado no queda como si estuviera. */
+    static void download(Context c, int env, java.util.function.IntConsumer progress, java.util.function.Consumer<Boolean> done) {
+        int i = idx(env);
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (i < 0 || !downloading.add(env)) return;
+        final java.io.File d = dir(c.getApplicationContext());
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                d.mkdirs();
+                long total = Math.max(1, SIZE_MB[i]) * 1024L * 1024L, got = 0;
+                // (la foto al final: es la que dice que el espacio está completo)
+                String[] order = {PARTS[1], PARTS[2], PARTS[3], PARTS[0]};
+                for (String part : order) {
+                    java.io.File f = new java.io.File(d, FILES[i] + part), tmp = new java.io.File(d, FILES[i] + part + ".bajando");
+                    java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(REMOTE + FILES[i] + part).openConnection();
+                    h.setConnectTimeout(15000); h.setReadTimeout(30000);
+                    int code = h.getResponseCode();
+                    if (code == 404 && !part.equals(".pack")) { h.disconnect(); continue; }   // (ese espacio no lo tiene)
+                    if (code != 200) throw new java.io.IOException("HTTP " + code + " en " + part);
+                    try (InputStream in = h.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[1 << 16];
+                        int n, last = -1;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                            got += n;
+                            int pct = (int) Math.min(99, got * 100 / total);
+                            if (pct != last) { last = pct; final int pp = pct; ui.post(() -> progress.accept(pp)); }
+                        }
+                    }
+                    if (!tmp.renameTo(f)) throw new java.io.IOException("no se pudo guardar " + f.getName());
+                }
+                ok = true;
+                OsLog.i("Espacio bajado: " + FILES[i] + " (" + (got >> 20) + " MB)");
+            } catch (Exception e) {
+                OsLog.i("No se pudo bajar el espacio " + FILES[i] + ": " + e);
+                new java.io.File(d, FILES[i] + ".pack").delete();   // (incompleto: la próxima vez empieza de nuevo)
+            }
+            downloading.remove(env);
+            final boolean fin = ok;
+            ui.post(() -> done.accept(fin));
+        }, "espacio-" + FILES[i]).start();
+    }
+
+    /** Un archivo del espacio: de la app si viene adentro, si no el que se bajó. */
+    private static InputStream open(Context c, String name) throws java.io.IOException {
+        try { return c.getAssets().open("panos/" + name); }
+        catch (java.io.IOException e) { return new java.io.FileInputStream(new java.io.File(dir(c), name)); }
+    }
+
     /** De dónde es el lugar y de dónde sale su foto (traducido), o null (tu cuarto). */
     static String[] info(int env) { int i = idx(env); return i < 0 ? null : new String[]{I18n.t(INFO[i][0]), I18n.t(INFO[i][1])}; }
 
@@ -74,7 +145,16 @@ final class Panos {
                 long at = fd.getStartOffset();   // (el archivo es el APK entero: la foto empieza ahí)
                 while (astc.hasRemaining()) { int n = ch.read(astc, at + astc.position()); if (n <= 0) break; }
                 astc.rewind();
-            } catch (java.io.IOException ignored) { }   // (no tiene: va la foto JPG)
+            } catch (java.io.IOException ignored) {   // (no viene en la app: la que se bajó; si tampoco, va la foto JPG)
+                java.io.File f = new java.io.File(dir(app), FILES[i] + ".pack");
+                if (f.isFile()) try (java.io.FileInputStream fi = new java.io.FileInputStream(f)) {
+                    astc = ByteBuffer.allocateDirect((int) f.length());
+                    java.nio.channels.FileChannel ch = fi.getChannel();
+                    while (astc.hasRemaining()) { if (ch.read(astc) <= 0) break; }
+                    astc.rewind();
+                } catch (java.io.IOException e2) { astc = null; }
+                catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
+            }
             catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
             if (astc != null && wanted != env) { ui.post(() -> { if (loading == env) loading = -1; }); return; }
             if (astc != null) {
@@ -84,7 +164,7 @@ final class Panos {
                 ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
                 return;
             }
-            try (InputStream in = app.getAssets().open("panos/" + FILES[i] + ".jpg")) {
+            try (InputStream in = open(app, FILES[i] + ".jpg")) {
                 // la foto es de 8K (8192 × 4096): se lee de a franjas directo a la memoria de la textura, así no hay
                 // dos copias enteras a la vez (serían 270 MB)
                 android.graphics.BitmapRegionDecoder dec = android.graphics.BitmapRegionDecoder.newInstance(in);
@@ -121,10 +201,10 @@ final class Panos {
     private static void sendFx(Context app, int env, int i) {
         // las capas (si tiene): la distancia de la capa de atrás, antes que lo demás (con capas, la de adelante va entera)
         int[] bs = new int[2];
-        ByteBuffer bg = dep16(app, "panos/" + FILES[i] + "_bg.png", bs);
+        ByteBuffer bg = dep16(app, FILES[i] + "_bg.png", bs);
         VrActivity.nativeSetPanoBg(env, bg, bs[0], bs[1]);
         ByteBuffer sky = null, dep = null; int fw = 0, fh = 0;
-        try (InputStream mi = app.getAssets().open("panos/" + FILES[i] + "_fx.png")) {
+        try (InputStream mi = open(app, FILES[i] + "_fx.png")) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPremultiplied = false;
             o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
@@ -144,17 +224,17 @@ final class Panos {
         } catch (Exception ignored) { }   // (sin efectos: la foto sola)
         // como visionOS: cerca tuyo, el piso en 3D de verdad (su forma, para el pasto) y su textura de detalle
         int[] gs = new int[2], ds = new int[2];
-        ByteBuffer ground = sky == null ? null : gray(app, "panos/" + FILES[i] + "_ground.png", gs);
-        ByteBuffer detail = ground == null ? null : gray(app, "panos/grass_detail.png", ds);
+        ByteBuffer ground = sky == null ? null : gray(app, FILES[i] + "_ground.png", gs);
+        ByteBuffer detail = ground == null ? null : gray(app, "grass_detail.png", ds);
         // dónde hay plantas y árboles (se mueven apenas) y agua (sus reflejos se mueven)
         int[] ms = new int[2];
-        ByteBuffer mask = sky == null ? null : rg(app, "panos/" + FILES[i] + "_fx2.png", ms);
+        ByteBuffer mask = sky == null ? null : rg(app, FILES[i] + "_fx2.png", ms);
         VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1], mask, ms[0], ms[1]);
     }
 
     /** Una distancia de 16 bits (verde el byte alto, azul el bajo), o null si no está. */
     private static ByteBuffer dep16(Context app, String path, int[] size) {
-        try (InputStream in = app.getAssets().open(path)) {
+        try (InputStream in = open(app, path)) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPremultiplied = false;
             o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
@@ -173,7 +253,7 @@ final class Panos {
 
     /** Rojo y verde de una imagen (dos bytes por punto), o null si no está. */
     private static ByteBuffer rg(Context app, String path, int[] size) {
-        try (InputStream in = app.getAssets().open(path)) {
+        try (InputStream in = open(app, path)) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPremultiplied = false;
             Bitmap m = BitmapFactory.decodeStream(in, null, o);
@@ -191,7 +271,7 @@ final class Panos {
 
     /** Una imagen en grises (un byte por punto), o null si no está. */
     private static ByteBuffer gray(Context app, String path, int[] size) {
-        try (InputStream in = app.getAssets().open(path)) {
+        try (InputStream in = open(app, path)) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPremultiplied = false;
             Bitmap m = BitmapFactory.decodeStream(in, null, o);
