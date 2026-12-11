@@ -169,7 +169,9 @@ func fixSteamVRBindings(gameDir: URL) -> [String] {
 // MARK: - Modelo
 final class AppModel: ObservableObject {
     let res: URL        // archivos de la app (dentro del .app)
-    let data: URL       // datos del usuario
+    let data: URL       // anchor estable: siempre ~/Library/Application Support/QuestVRBridge (symlink al storage si se eligió otra carpeta)
+    @Published var storageDir: String = ""   // carpeta física donde viven los datos (la que ve el usuario)
+    var movingStorage = false                // bloquea cleanup al reiniciar durante un cambio de carpeta
 
     @Published var log: [String] = []
     @Published var serverRunning = false
@@ -583,33 +585,98 @@ final class AppModel: ObservableObject {
     @Published var installAsk: InstallAsk? = nil
     var runtimeLog: URL { data.appendingPathComponent("prefijo/drive_c/questvrbridge/questvrbridge_log.txt") }
 
+    static func defaultAnchor() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/QuestVRBridge")
+    }
+
     init() {
         let fm = FileManager.default
         res = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("qvb")
-        // Carpeta de datos: la elegida antes, o el prototipo existente, o Application Support
+        let anchor = Self.defaultAnchor()
+        data = anchor
         let home = fm.homeDirectoryForCurrentUser
         let proto = home.appendingPathComponent("Documents/QuestVRBridge/prototipo")
-        if let saved = UserDefaults.standard.string(forKey: "dataDir") {
-            data = URL(fileURLWithPath: saved)
+
+        // La carpeta física elegida se guarda en «storageDir»: «dataDir» ya lo usa VRmin OS
+        // para la ruta que usa la app, así que no hay que cambiarle el significado.
+        // Si «storageDir» todavía no existe, migramos una vez el valor anterior de «dataDir».
+        let saved = UserDefaults.standard.string(forKey: "storageDir")
+            ?? UserDefaults.standard.string(forKey: "dataDir")
+        let storage: URL
+        if let saved, !saved.isEmpty {
+            storage = URL(fileURLWithPath: saved)
         } else if fm.fileExists(atPath: proto.appendingPathComponent("motor").path) {
-            data = proto
+            storage = proto
         } else {
-            data = home.appendingPathComponent("Library/Application Support/QuestVRBridge")
+            storage = anchor
         }
-        try? fm.createDirectory(at: data, withIntermediateDirectories: true)
+        storageDir = storage.path
+        UserDefaults.standard.set(storageDir, forKey: "storageDir")
+        // Si el anchor ya es symlink a otra carpeta válida, respetar eso
+        if (try? fm.destinationOfSymbolicLink(atPath: anchor.path)) != nil {
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: anchor.path) {
+                let resolved = dest.hasPrefix("/") ? dest : anchor.deletingLastPathComponent().appendingPathComponent(dest).path
+                storageDir = resolved
+                UserDefaults.standard.set(storageDir, forKey: "storageDir")
+            }
+        }
+        Self.ensureAnchor(anchor: anchor, storage: URL(fileURLWithPath: storageDir))
+        // VRmin OS sigue usando «dataDir» para la ruta con la que corre la app (ahora, el anchor).
         UserDefaults.standard.set(data.path, forKey: "dataDir")
+        let storageURL = URL(fileURLWithPath: storageDir)
+        var sdir: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: storageURL.path, isDirectory: &sdir) {
+            append(L("La carpeta de datos no está disponible: %@. Elegí otra carpeta en Ajustes.", storageDir))
+        }
+
         writeSteamFriendsFile()
         writeSteamWindowFile()
         writeSteamVRResolutionFile()
         if !fm.fileExists(atPath: res.appendingPathComponent("servidor.sh").path) {
             append(L("ATENCIÓN: faltan archivos dentro de la app (%@). Volvé a crearla con crear_app.sh", res.path))
         }
-        append(L("Datos en: %@", data.path))
+        append(L("Datos en: %@", storageDir))
+        if storageDir != data.path { append(L("Enlace: %@ → %@", data.path, storageDir)) }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
         checkUpdates()
         _ = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
         startRemoteStart()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.checkPendingOldDataCleanup() }
+    }
+
+    func checkPendingOldDataCleanup() {
+        guard let old = UserDefaults.standard.string(forKey: "storageDirOldPendingDelete"), !old.isEmpty else { return }
+        let oldURL = URL(fileURLWithPath: old).standardizedFileURL
+        let cur = URL(fileURLWithPath: storageDir).standardizedFileURL
+        let anchor = Self.defaultAnchor().standardizedFileURL
+        if oldURL.path == cur.path || oldURL.path == anchor.path {
+            UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
+            return
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: oldURL.path, isDirectory: &isDir), isDir.boolValue else {
+            UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = L("¿Borrar los datos antiguos?")
+        alert.informativeText = L("Los datos se copiaron a la nueva carpeta. La carpeta antigua todavía existe: %@. Podés borrarla ahora para liberar espacio o dejarla por si querés revisar algo.", oldURL.path)
+        alert.addButton(withTitle: L("Borrar carpeta antigua"))
+        alert.addButton(withTitle: L("Dejar por ahora"))
+        let r = alert.runModal()
+        if r == .alertFirstButtonReturn {
+            do {
+                try FileManager.default.removeItem(at: oldURL)
+                UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
+                append(L("Carpeta antigua borrada"))
+            } catch {
+                append(L("No se pudo borrar la carpeta antigua: %@", error.localizedDescription))
+            }
+        } else {
+            UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
+            append(L("Carpeta antigua conservada en: %@", oldURL.path))
+        }
     }
 
     /// La versión del motor que espera esta app (MARCA_MOTOR en recursos/entorno.sh)
@@ -618,6 +685,259 @@ final class AppModel: ObservableObject {
         guard let r = s.range(of: "MARCA_MOTOR=\"[^\"]*\"", options: .regularExpression) else { return "" }
         return String(s[r]).replacingOccurrences(of: "MARCA_MOTOR=", with: "").replacingOccurrences(of: "\"", with: "")
     }()
+
+    // MARK: Carpeta de datos (anchor estable + storage físico)
+    static func ensureAnchor(anchor: URL, storage: URL) {
+        let fm = FileManager.default
+        let parent = anchor.deletingLastPathComponent()
+        try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let a = anchor.path
+        let s = storage.standardizedFileURL.path
+        let aNorm = anchor.standardizedFileURL.path
+        let existingLink = (try? fm.destinationOfSymbolicLink(atPath: a))
+        if s == aNorm {
+            if existingLink != nil { try? fm.removeItem(atPath: a) }
+            var isDir: ObjCBool = false
+            if !fm.fileExists(atPath: a, isDirectory: &isDir) {
+                try? fm.createDirectory(atPath: a, withIntermediateDirectories: true)
+            }
+            return
+        }
+        try? fm.createDirectory(atPath: s, withIntermediateDirectories: true)
+        if let cur = existingLink {
+            let curAbs = cur.hasPrefix("/") ? cur : anchor.deletingLastPathComponent().appendingPathComponent(cur).path
+            if URL(fileURLWithPath: curAbs).standardizedFileURL.path == s { return }
+            try? fm.removeItem(atPath: a)
+        } else {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: a, isDirectory: &isDir) {
+                if isDir.boolValue {
+                    let bak = anchor.deletingLastPathComponent().appendingPathComponent(anchor.lastPathComponent + ".old-\(Int(Date().timeIntervalSince1970))")
+                    try? fm.moveItem(at: anchor, to: bak)
+                } else {
+                    try? fm.removeItem(at: anchor)
+                }
+            }
+        }
+        try? fm.createSymbolicLink(atPath: a, withDestinationPath: s)
+    }
+
+    static func isVRminDataDir(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        let has = { (n: String) in fm.fileExists(atPath: url.appendingPathComponent(n).path) }
+        return has("motor") || has("prefijo") || has("logs") || has("juegos_propios.json") || has("vr_config.json")
+    }
+
+    static func dirIsEmpty(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(atPath: url.path) else { return false }
+        return items.filter { $0 != ".DS_Store" }.isEmpty
+    }
+
+    func chooseStorageDir() {
+        guard busyTask == nil else { return }
+        let panel = NSOpenPanel()
+        panel.title = L("Elegí dónde guardar los datos de VRmin")
+        panel.prompt = L("Elegir")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.begin { [weak self] result in
+            guard result == .OK, let url = panel.url, let self else { return }
+            DispatchQueue.main.async { self.applyStorageDir(url) }
+        }
+    }
+
+    func resetStorageDir() {
+        applyStorageDir(Self.defaultAnchor())
+    }
+
+    private func applyStorageDir(_ chosen: URL) {
+        let fm = FileManager.default
+        let target = chosen.standardizedFileURL
+        let anchor = Self.defaultAnchor().standardizedFileURL
+        let current = URL(fileURLWithPath: storageDir).standardizedFileURL
+        if target.path == current.path { append(L("Esa carpeta ya está en uso")); return }
+        if target.path.hasPrefix(Bundle.main.bundlePath + "/") { append(L("No podés usar una carpeta dentro de la app")); return }
+        if target.path.hasPrefix(anchor.path + "/") || anchor.path.hasPrefix(target.path + "/") {
+            append(L("La carpeta elegida no puede estar dentro de la carpeta actual")); return
+        }
+
+        let hasData = Self.isVRminDataDir(anchor)
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: target.path, isDirectory: &isDir)
+        if exists && !isDir.boolValue { append(L("Eso no es una carpeta")); return }
+        if !exists { try? fm.createDirectory(at: target, withIntermediateDirectories: true) }
+        // comprobar que el destino admite symlinks y escritura
+        let probe = target.appendingPathComponent(".vrmin_probe_\(UUID().uuidString)")
+        do {
+            try Data("1".utf8).write(to: probe)
+            let link = probe.path + ".lnk"
+            try? fm.removeItem(atPath: link)
+            try fm.createSymbolicLink(atPath: link, withDestinationPath: probe.path)
+            try? fm.removeItem(atPath: link)
+            try? fm.removeItem(at: probe)
+        } catch {
+            try? fm.removeItem(at: probe)
+            append(L("Esa carpeta no sirve para los datos de VRmin (tiene que permitir symlinks y escritura)"))
+            return
+        }
+        let empty = Self.dirIsEmpty(target)
+        let targetHasData = Self.isVRminDataDir(target)
+
+        if !empty && !targetHasData {
+            append(L("La carpeta no está vacía y no parece tener datos de VRmin"))
+            return
+        }
+        if targetHasData && !hasData {
+            // usar datos existentes en destino
+            switchToStorage(target, mode: "use")
+            return
+        }
+        if !hasData {
+            // primer arranque / no hay nada instalado
+            switchToStorage(target, mode: "fresh")
+            return
+        }
+        // hay datos en anchor actual
+        if targetHasData {
+            let alert = NSAlert()
+            alert.messageText = L("Se encontraron datos de VRmin en esa carpeta")
+            alert.informativeText = L("Podés usar esos datos o cancelar. Los datos actuales se guardarán aparte.")
+            alert.addButton(withTitle: L("Usar datos encontrados"))
+            alert.addButton(withTitle: L("Cancelar"))
+            if alert.runModal() == .alertFirstButtonReturn { switchToStorage(target, mode: "use") }
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = L("¿Qué hacer con los datos actuales?")
+        alert.informativeText = L("Al cambiar la carpeta, todas las aplicaciones de VRmin se cerrarán. Podés copiar los datos actuales a la nueva carpeta o empezar de nuevo. Después de copiar, se va a poder borrar la carpeta antigua.")
+        alert.addButton(withTitle: L("Copiar datos"))
+        alert.addButton(withTitle: L("Empezar de nuevo"))
+        alert.addButton(withTitle: L("Cancelar"))
+        let r = alert.runModal()
+        if r == .alertFirstButtonReturn { switchToStorage(target, mode: "move") }
+        else if r == .alertSecondButtonReturn { switchToStorage(target, mode: "fresh") }
+    }
+
+    private func switchToStorage(_ target: URL, mode: String) {
+        guard busyTask == nil else { append(L("Esperá a que termine la tarea actual")); return }
+        let fm = FileManager.default
+        let anchor = Self.defaultAnchor().standardizedFileURL
+        let target = target.standardizedFileURL
+        movingStorage = true
+        busyTask = L("Cambiando carpeta de datos")
+        append("▶︎ \(busyTask ?? "")")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let fail: (String) -> Void = { msg in
+                DispatchQueue.main.async {
+                    self.movingStorage = false; self.busyTask = nil
+                    self.append("✗ \(msg)"); self.taskFailures += 1
+                }
+            }
+            DispatchQueue.main.sync { self.stopServer(wait: true) }
+            self.shell("QVB_DATA='\(anchor.path.replacingOccurrences(of: "'", with: "'\\''"))' bash '\(self.res.appendingPathComponent("cerrar.sh").path.replacingOccurrences(of: "'", with: "'\\''"))'", timeout: 20)
+            self.shell("pkill -f '\(self.adbPath.path.replacingOccurrences(of: "'", with: "'\\''"))'; true", timeout: 2)
+
+            do {
+                try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                let anchorIsLink = (try? fm.destinationOfSymbolicLink(atPath: anchor.path)) != nil
+                let currentReal: URL
+                if anchorIsLink {
+                    let dest = (try? fm.destinationOfSymbolicLink(atPath: anchor.path)) ?? anchor.path
+                    let abs = dest.hasPrefix("/") ? dest : anchor.deletingLastPathComponent().appendingPathComponent(dest).path
+                    currentReal = URL(fileURLWithPath: abs).standardizedFileURL
+                } else {
+                    currentReal = anchor
+                }
+                let currentHasData = Self.isVRminDataDir(currentReal)
+
+                var oldToCleanup: String? = nil
+                if mode == "move" && currentHasData && currentReal.path != target.path {
+                    let items = (try? fm.contentsOfDirectory(at: currentReal, includingPropertiesForKeys: nil)) ?? []
+                    for it in items where it.lastPathComponent != ".DS_Store" {
+                        let dst = target.appendingPathComponent(it.lastPathComponent)
+                        if fm.fileExists(atPath: dst.path) { continue }
+                        try fm.copyItem(at: it, to: dst)
+                    }
+                    oldToCleanup = currentReal.path
+                }
+
+                // si anchor es carpeta real con datos y no los movimos al target, apartarla
+                if currentHasData && !anchorIsLink && currentReal.path == anchor.path && target.path != anchor.path && mode != "move" {
+                    let bak = anchor.deletingLastPathComponent().appendingPathComponent("QuestVRBridge.previous-\(Int(Date().timeIntervalSince1970))")
+                    try? fm.moveItem(at: anchor, to: bak)
+                }
+
+                // recrear anchor apuntando a target (los datos viejos se apartan, no se borran)
+                if (try? fm.destinationOfSymbolicLink(atPath: anchor.path)) != nil { try? fm.removeItem(at: anchor) }
+                if fm.fileExists(atPath: anchor.path) {
+                    let left = ((try? fm.contentsOfDirectory(atPath: anchor.path)) ?? []).filter { $0 != ".DS_Store" }
+                    if left.isEmpty { try? fm.removeItem(at: anchor) }
+                    else {
+                        let bak = anchor.deletingLastPathComponent().appendingPathComponent("QuestVRBridge.previous-\(Int(Date().timeIntervalSince1970))")
+                        if (try? fm.moveItem(at: anchor, to: bak)) != nil { oldToCleanup = bak.path }
+                    }
+                }
+                if target.path == anchor.path {
+                    if !fm.fileExists(atPath: anchor.path) { try fm.createDirectory(at: anchor, withIntermediateDirectories: true) }
+                } else {
+                    try? fm.createDirectory(at: anchor.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.createSymbolicLink(atPath: anchor.path, withDestinationPath: target.path)
+                }
+
+                let oldPaths = [currentReal.path, target.path].filter { $0 != anchor.path }
+                for old in oldPaths { Self.normalizePaths(in: target, old: old, new: anchor.path) }
+                // ofrecer borrar los datos viejos DESPUÉS de reiniciar (nunca durante la copia)
+                let cleanupPath = oldToCleanup
+
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(target.path, forKey: "storageDir")
+                    self.storageDir = target.path
+                    self.append(L("✓ Carpeta de datos cambiada. Reiniciando…"))
+                    self.busyTask = nil
+                    if let old = cleanupPath {
+                        UserDefaults.standard.set(old, forKey: "storageDirOldPendingDelete")
+                    }
+                    self.relaunchApp()
+                }
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    private static func normalizePaths(in storage: URL, old: String, new: String) {
+        guard old != new, !old.isEmpty else { return }
+        let fm = FileManager.default
+        let oldZ = "Z:" + old.replacingOccurrences(of: "/", with: "\\")
+        let newZ = "Z:" + new.replacingOccurrences(of: "/", with: "\\")
+        var files: [URL] = []
+        let pref = storage.appendingPathComponent("prefijo")
+        for n in ["system.reg", "user.reg", "userdef.reg"] { let u = pref.appendingPathComponent(n); if fm.fileExists(atPath: u.path) { files.append(u) } }
+        let perfiles = storage.appendingPathComponent("perfiles")
+        if let items = try? fm.contentsOfDirectory(at: perfiles, includingPropertiesForKeys: nil) {
+            files.append(contentsOf: items.filter { $0.pathExtension == "json" })
+        }
+        for f in files {
+            let s = (try? String(contentsOf: f, encoding: .utf8)) ?? (try? String(contentsOf: f, encoding: .isoLatin1))
+            guard let s else { continue }
+            var out = s.replacingOccurrences(of: oldZ, with: newZ)
+            out = out.replacingOccurrences(of: old, with: new)
+            if out != s { try? out.write(to: f, atomically: true, encoding: .utf8) }
+        }
+    }
+
+    func relaunchApp() {
+        let url = Bundle.main.bundleURL
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", url.path]
+        try? task.run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+    }
 
     // MARK: Estado
     func refresh() {
@@ -1344,7 +1664,9 @@ final class AppModel: ObservableObject {
         append(L("▶︎ Cerrando Steam y los juegos"))
         DispatchQueue.global().async { [weak self] in
             guard let self else { return }
-            self.shell("QVB_DATA='\(self.data.path)' bash '\(self.res.appendingPathComponent("cerrar.sh").path)'")
+            let qvb = self.data.path.replacingOccurrences(of: "'", with: "'\\''")
+            let sh = self.res.appendingPathComponent("cerrar.sh").path.replacingOccurrences(of: "'", with: "'\\''")
+            self.shell("QVB_DATA='\(qvb)' bash '\(sh)'")
             DispatchQueue.main.async { self.steamStuck = false; self.append(L("■ Steam y juegos cerrados")); self.refresh(); then?() }
         }
     }
@@ -2347,10 +2669,19 @@ struct SettingsView: View {
                 if let w = m.wifiNote {
                     Text(w).font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    Text(m.data.path).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button(L("Mostrar datos")) { m.openData() }.buttonStyle(Pill())
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Carpeta de datos")).font(.callout)
+                    HStack {
+                        Text(m.storageDir).font(.caption).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button(L("Cambiar…")) { m.chooseStorageDir() }.buttonStyle(Pill()).disabled(m.busyTask != nil)
+                        if m.storageDir != AppModel.defaultAnchor().path {
+                            Button(L("Predeterminada")) { m.resetStorageDir() }.buttonStyle(Pill()).disabled(m.busyTask != nil)
+                        }
+                        Button(L("Mostrar datos")) { m.openData() }.buttonStyle(Pill())
+                    }
+                    Text(L("Al cambiar la carpeta, todas las aplicaciones de VRmin se cerrarán."))
+                        .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Text(L("Quest emparejados con esta Mac")).font(.callout)
@@ -2623,6 +2954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (si algo se traba al apagar, la app igual se cierra del todo a los 4 s: no queda en segundo plano.
         //  _exit y no exit: exit corre los destructores, y alguno puede quedar esperando a otro hilo)
         DispatchQueue.global().asyncAfter(deadline: .now() + 4) { _exit(0) }
+        if model?.movingStorage == true { _exit(0) }
         model?.stopServer(wait: true)
         // El renderizador está dentro de esta app: si sigue vivo, macOS muestra VRmin Host «en segundo plano»
         model?.killAllHelpers()
