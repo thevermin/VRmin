@@ -1104,6 +1104,25 @@ static void vigiaXf(XrPosef &p) {
         p.orientation = {w3 * o.x + s3 * o.z, w3 * o.y + s3 * o.w, w3 * o.z - s3 * o.x, w3 * o.w - s3 * o.y};
     }
 }
+// Recentrar en un juego (botón del menú del juego): el juego pasa a creer que estás en el centro, mirando hacia
+// adelante. Se corre todo lo que se le manda (cabeza, controles, manos), como hace el Modo Centinela; la imagen que
+// vuelve se muestra con tu pose real (la del historial), así que no hay que deshacer nada. Se olvida al cerrar el juego
+// y con el recentrado de Meta (ese cambia el espacio del visor).
+struct GameRc { bool on = false; float c[2] = {0, 0}, yaw0 = 0; };
+static GameRc g_rc;
+static std::atomic<bool> g_rcWant{false};
+static void rcXf(XrPosef &p) {
+    if (!g_rc.on) return;
+    const float th = -g_rc.yaw0, cs = cosf(th), sn = sinf(th);
+    const float x = p.position.x - g_rc.c[0], z = p.position.z - g_rc.c[1];
+    p.position.x = x * cs + z * sn;
+    p.position.z = -x * sn + z * cs;
+    const float s = sinf(th * 0.5f), w = cosf(th * 0.5f);
+    const XrQuaternionf b = p.orientation;
+    p.orientation = {w * b.x + s * b.z, w * b.y + s * b.w, w * b.z - s * b.x, w * b.w - s * b.y};
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeGameRecenter(JNIEnv *, jclass) { g_rcWant = true; }
 static void vigiaSay(const char *msg) {
     std::string t = "{\"type\":\"vigia\",\"msg\":\"";
     t += msg; t += "\"}";
@@ -4863,6 +4882,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
     const bool vg = g_vigia.load();
     XrView vv[2] = {views[0], views[1]};
     if (vg) { vigiaXf(vv[0].pose); vigiaXf(vv[1].pose); views = vv; }
+    else if (g_rc.on) { rcXf(vv[0].pose); rcXf(vv[1].pose); views = vv; }   // (recentrado desde el menú del juego)
     for (int e = 0; e < 2; e++) {
         float P[16], V[16];
         projMatrix(views[e].fov, P);
@@ -4901,7 +4921,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
                     // 85° hacia adelante y el giro de cada mano; el agarre ya lo trae). Encima va el ajuste del usuario.
                     if (!handCalApply(h, k, H, p) && !(k == 0 && H.gGripOk)) p.orientation = adjustPose(p.orientation, -85.f, h == 0 ? -130.f : 80.f, h);
                     p.orientation = adjustPose(p.orientation, g_gripPitch[h].load(), g_gripRoll[h].load(), h);
-                    if (vg) vigiaXf(p);
+                    if (vg) vigiaXf(p); else rcXf(p);
                     add(p.position.x); add(p.position.y); add(p.position.z);
                     add(p.orientation.x); add(p.orientation.y); add(p.orientation.z); add(p.orientation.w);
                 }
@@ -4920,7 +4940,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
                     hj += h ? ",\"hj1\":[" : ",\"hj0\":[";
                     for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; j++) {
                         XrPosef p = jl[j].pose;
-                        if (vg) vigiaXf(p);
+                        if (vg) vigiaXf(p); else rcXf(p);
                         if (j) hj += ',';
                         const float v7[7] = {p.position.x, p.position.y, p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
                         for (int k = 0; k < 7; k++) { if (k) hj += ','; appendNum(hj, v7[k]); }
@@ -4989,7 +5009,7 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
                 for (XrPosef *pp : {&g.pose, &a.pose}) if (pp->position.y > chest) pp->position.y = chest + (pp->position.y - chest) * 1.3f;
             }
             vigiaXf(g.pose); vigiaXf(a.pose);
-        }
+        } else { rcXf(g.pose); rcXf(a.pose); }
         add(1);
         for (const XrPosef *p : {&g.pose, &a.pose}) {
             add(p->position.x); add(p->position.y); add(p->position.z);
@@ -11920,7 +11940,22 @@ static void renderFrame(App &app) {
         g_vg.headTracked = (vs.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
         vigiaViews(app, fs.predictedDisplayTime, views[0], fv);
         sendPose(app, fv, fs.predictedDisplayTime);
-    } else if (valid) sendPose(app, views, fs.predictedDisplayTime);
+    } else if (valid) {
+        if (!g_gameActive) g_rc.on = false;   // (cada juego empieza sin recentrar)
+        if (g_rcWant.exchange(false) && g_gameActive) {
+            // el centro: entre los dos ojos; adelante: hacia donde mirás (sin la inclinación)
+            float m[9]; quatToMat(views[0].pose.orientation, m);
+            const float fx = -m[6], fz = -m[8], l = sqrtf(fx * fx + fz * fz);
+            if (l > 1e-3f) {
+                g_rc.c[0] = (views[0].pose.position.x + views[1].pose.position.x) * 0.5f;
+                g_rc.c[1] = (views[0].pose.position.z + views[1].pose.position.z) * 0.5f;
+                g_rc.yaw0 = atan2f(-fx / l, -fz / l);
+                g_rc.on = true;
+                sendLog("Juego: recentrado hacia donde mirás");
+            }
+        }
+        sendPose(app, views, fs.predictedDisplayTime);
+    }
     applyRefreshRate(app);
     latchFrame(app);
 
@@ -12715,6 +12750,7 @@ static void pollXrEvents(App &app) {
         } else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
             // recentrado (botón de Meta): medir de nuevo la altura; en el Modo Centinela (visor apoyado) la altura no se
             // mide (es la elegida) y se recentra el juego hacia donde estás mirando
+            g_rc.on = false;   // (el recentrado de Meta reemplaza el del menú del juego)
             if (g_vigia) { g_vg.needFrame = true; vigiaSay("recentrado"); }
             else {
                 // (el visor avisa antes de que el cambio pase: se trae todo al frente recién cuando ya pasó; si no, se medía

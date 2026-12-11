@@ -1004,7 +1004,7 @@ final class I18nEn {
         m.put("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi).", "Games and screens always go through the cable (no Wi-Fi).");
         m.put(" · en la Mac: VRmin Host", " · on the Mac: VRmin Host");
         // Menú del juego (pestañas)
-        m.put("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú. Para recentrar, mantené el botón de Meta.", "Hold the left controller's menu button to open or close this menu. To recenter, hold the Meta button.");
+        m.put("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú.", "Hold the left controller's menu button to open or close this menu.");
         m.put("Recién empezado", "Just started");
         m.put("Jugando hace %d min", "Playing for %d min");
         m.put("Jugando hace %d h %d min", "Playing for %d h %d min");
@@ -1016,5 +1016,6 @@ final class I18nEn {
         m.put("Hay una versión nueva de VRmin", "A new version of VRmin is available");
         m.put("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host.", "Version %s is out. To install it, connect the headset to your Mac with the cable and click Update in VRmin Host.");
         m.put("Más tarde", "Later");
+        m.put("Recentrar", "Recenter");
     }
 }

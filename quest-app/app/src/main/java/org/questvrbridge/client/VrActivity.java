@@ -98,6 +98,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetHandCal(float[] q);
     static native void nativeSetKeyboardAnchor(int id);
     static native void nativeSetVigia(boolean on);
+    static native void nativeGameRecenter();
     static native void nativeVigiaCalibrate();
     static native void nativeSetVigiaHeight(float m);
     static native void nativeSetCableOnly(boolean on);
@@ -536,6 +537,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         gameMenu = new GameMenuUi(p.pres.getContext(), new GameMenuUi.Host() {
             @Override public void closeGameMenu() { closeGameMenuPanel(true); }
+            @Override public void recenterGame() { nativeGameRecenter(); }
             @Override public void openGameWindow(int id, String app, String title, int w, int h) { VrActivity.this.openGameWindow(id, app, title, w, h); }
             @Override public boolean isWindowOpen(int id) { Panel q = panels.get(id); return q != null && q.inGame; }
             @Override public void setHud(boolean on) { VrActivity.this.setHud(on); }

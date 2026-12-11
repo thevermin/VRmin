@@ -24,6 +24,8 @@ import static org.questvrbridge.client.Ui.dp;
 final class GameMenuUi implements Link.Listener {
     interface Host {
         void closeGameMenu();
+        /** El juego pasa a creer que estás en el centro, mirando hacia adelante (ver nativeGameRecenter). */
+        void recenterGame();
         void openGameWindow(int id, String app, String title, int w, int h);
         boolean isWindowOpen(int id);
         void setHud(boolean on);
@@ -113,7 +115,7 @@ final class GameMenuUi implements Link.Listener {
         lp2.leftMargin = dp(c, 26);
         cols.addView(ls, lp1);
         cols.addView(rs, lp2);
-        TextView foot = Ui.label(c, I18n.t("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú. Para recentrar, mantené el botón de Meta."), 13, Ui.TEXT3, false);
+        TextView foot = Ui.label(c, I18n.t("Mantené el botón de menú del control izquierdo para abrir o cerrar este menú."), 13, Ui.TEXT3, false);
         foot.setPadding(dp(c, 4), dp(c, 12), 0, 0);
         card.addView(foot);
         list = left;   // (compatibilidad con el resto de la clase)
@@ -243,8 +245,9 @@ final class GameMenuUi implements Link.Listener {
         hlp.leftMargin = dp(ctx, 12);
         head.addView(help, hlp);
 
-        // Las acciones grandes: seguir, grabar y salir (salir pide un segundo toque)
+        // Las acciones grandes: seguir, recentrar, grabar y salir (salir pide un segundo toque)
         bigButton("play", I18n.t("Seguir jugando"), true).setOnClickListener(v -> host.closeGameMenu());
+        bigButton("recenter", I18n.t("Recentrar"), false).setOnClickListener(v -> { host.recenterGame(); host.closeGameMenu(); });
         boolean rec = MenuUi.recording();
         bigButton("record", rec ? I18n.t("Detener grabación") : I18n.t("Grabar"), false).setOnClickListener(v -> { MenuUi.toggleRecording(); drawnKey = ""; render(); });
         TextView quit = bigButton("exit", confirmQuit ? I18n.t("Tocá de nuevo para salir") : I18n.t("Salir del juego"), false);
