@@ -1647,6 +1647,11 @@ Java_org_questvrbridge_client_VrActivity_nativeStats(JNIEnv *env, jclass) {
 static std::mutex g_layoutLock;
 static std::string g_layoutPath;
 static std::map<int, XrPosef> g_layout;
+// (y si estaba pegada a otras: su grupo, su lugar en el grupo y la curva del grupo; al volver a abrir quedan pegadas)
+struct LayoutGlue { int glue; float gx, gy, R; };
+static std::map<int, LayoutGlue> g_layoutGlue;
+static int g_glueNext = 1;
+static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
@@ -1658,13 +1663,18 @@ static void saveLayout(const UiPanel *p) {
     if (!layoutKeeps(p)) return;
     std::lock_guard<std::mutex> lk(g_layoutLock);
     g_layout[p->id] = p->pose;
+    if (p->glue) g_layoutGlue[p->id] = {p->glue, p->gx, p->gy, g_groupR.count(p->glue) ? g_groupR[p->glue] : 0.f};
+    else g_layoutGlue.erase(p->id);
     if (g_layoutPath.empty()) return;
     FILE *f = fopen((g_layoutPath + ".nuevo").c_str(), "w");
     if (!f) return;
     for (auto &kv : g_layout) {
         const XrPosef &q = kv.second;
-        fprintf(f, "%d %.4f %.4f %.4f %.5f %.5f %.5f %.5f\n", kv.first, q.position.x, q.position.y, q.position.z,
+        fprintf(f, "%d %.4f %.4f %.4f %.5f %.5f %.5f %.5f", kv.first, q.position.x, q.position.y, q.position.z,
                 q.orientation.x, q.orientation.y, q.orientation.z, q.orientation.w);
+        auto g = g_layoutGlue.find(kv.first);
+        if (g != g_layoutGlue.end()) fprintf(f, " %d %.4f %.4f %.4f", g->second.glue, g->second.gx, g->second.gy, g->second.R);
+        fprintf(f, "\n");
     }
     fclose(f);
     rename((g_layoutPath + ".nuevo").c_str(), g_layoutPath.c_str());
@@ -1683,12 +1693,18 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLayoutFile(JNIEnv *env, jclass
     std::lock_guard<std::mutex> lk(g_layoutLock);
     g_layoutPath = c ? c : "";
     env->ReleaseStringUTFChars(path, c);
-    g_layout.clear();
+    g_layout.clear(); g_layoutGlue.clear();
     FILE *f = fopen(g_layoutPath.c_str(), "r");
     if (!f) return;
-    int id; XrPosef q;
-    while (fscanf(f, "%d %f %f %f %f %f %f %f", &id, &q.position.x, &q.position.y, &q.position.z,
-                  &q.orientation.x, &q.orientation.y, &q.orientation.z, &q.orientation.w) == 8) g_layout[id] = q;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        int id; XrPosef q; LayoutGlue gl{};
+        const int n = sscanf(line, "%d %f %f %f %f %f %f %f %d %f %f %f", &id, &q.position.x, &q.position.y, &q.position.z,
+                             &q.orientation.x, &q.orientation.y, &q.orientation.z, &q.orientation.w, &gl.glue, &gl.gx, &gl.gy, &gl.R);
+        if (n < 8) continue;
+        g_layout[id] = q;
+        if (n == 12 && gl.glue > 0) { g_layoutGlue[id] = gl; g_glueNext = std::max(g_glueNext, gl.glue + 1); }
+    }
     fclose(f);
 }
 
@@ -4742,13 +4758,20 @@ static XrVector2f getVec2(App &app, XrAction a, int h) {
 // VRmin OS: qué está gastando batería ahora (para el registro de la batería, que arma Java cada 30 s)
 static std::atomic<int> g_pwrHz{0}, g_pwrPerf{-1};
 static std::atomic<bool> g_pwrPt{false};
+static std::atomic<int> g_pwrPtWhy{0};   // (por qué está prendido: 1 transición · 2 manos sin las cámaras de VRmin · 4 tu cuarto · 8 perilla · 16 teclado · 32 Pico MR)
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
-    char m[300];
+    char m[340];
     const float bl = g_envBlend.load();
+    char pt[48] = "no";
+    if (g_pwrPt.load()) {
+        const int w = g_pwrPtWhy.load();
+        snprintf(pt, sizeof pt, "sí (%s%s%s%s%s%s)", w & 1 ? "transición " : "", w & 2 ? "manos " : "", w & 4 ? "cuarto " : "",
+                 w & 8 ? "perilla " : "", w & 16 ? "teclado " : "", w & 32 ? "MR " : "");
+    }
     snprintf(m, sizeof m, "visor %d Hz · procesador %s · lugar %s · perilla %.0f%% · passthrough %s · cámaras de manos %s · escritorio %u cuadros · juego %s",
              g_pwrHz.load(), g_pwrPerf.load() == XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT ? "ahorro" : "normal",
-             g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, g_pwrPt.load() ? "sí" : "no",
+             g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, pt,
              !g_camActive ? "pausadas" : g_inGameNow ? "2" : "1", g_deskDecoded.load(), g_inGameNow ? "sí" : "no");
     return env->NewStringUTF(m);
 }
@@ -5378,14 +5401,24 @@ struct GpuTimer {
 static GpuTimer g_gtPlace, g_gtPanels, g_gtHands;
 static int g_panelRedraws = 0;
 static double g_panelMpx = 0;
+static std::map<int, double> g_panelMpxById;   // (batería: cuál ventana se redibuja tanto)
 static void gpuReport() {
     static double last = nowMs();
     g_gtPlace.collect(); g_gtPanels.collect(); g_gtHands.collect();
     const double dt = (nowMs() - last) / 1000.0;
     if (dt < 10) return;
-    sendLog("Procesador gráfico (ms por segundo): lugar %.0f · ventanas %.0f (%d redibujadas/s, %.0f Mpx/s) · manos %.0f",
-            g_gtPlace.sumMs / dt, g_gtPanels.sumMs / dt, (int)(g_panelRedraws / dt), g_panelMpx / dt, g_gtHands.sumMs / dt);
-    g_gtPlace.sumMs = g_gtPanels.sumMs = g_gtHands.sumMs = 0; g_panelRedraws = 0; g_panelMpx = 0;
+    // (y las 3 ventanas que más se redibujan, para encontrar una que se redibuja sin que cambie nada)
+    std::vector<std::pair<double, int>> top;
+    for (auto &kv : g_panelMpxById) top.push_back({kv.second, kv.first});
+    std::sort(top.rbegin(), top.rend());
+    char tops[120] = "";
+    for (size_t i = 0; i < top.size() && i < 3; i++) {
+        char one[40]; snprintf(one, sizeof one, "%s%x %.0f", i ? ", " : "", top[i].second, top[i].first / dt);
+        strncat(tops, one, sizeof tops - strlen(tops) - 1);
+    }
+    sendLog("Procesador gráfico (ms por segundo): lugar %.0f · ventanas %.0f (%d redibujadas/s, %.0f Mpx/s: %s) · manos %.0f",
+            g_gtPlace.sumMs / dt, g_gtPanels.sumMs / dt, (int)(g_panelRedraws / dt), g_panelMpx / dt, tops, g_gtHands.sumMs / dt);
+    g_gtPlace.sumMs = g_gtPanels.sumMs = g_gtHands.sumMs = 0; g_panelRedraws = 0; g_panelMpx = 0; g_panelMpxById.clear();
     last = nowMs();
 }
 
@@ -8133,7 +8166,17 @@ static void placePanel(App &app, UiPanel *p) {
         const bool osApp = p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F;
         p->fromLayout = false;
         // (salvo al volver a abrir la app del visor: ahí las que estaban abiertas vuelven donde las dejaste)
-        if ((!osApp || p->restore) && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) { p->pose = saved; p->placed = true; p->fromLayout = true; return; }
+        if ((!osApp || p->restore) && !(p->inGame && g_inGameNow) && savedLayout(p, saved)) {
+            p->pose = saved; p->placed = true; p->fromLayout = true;
+            // (si la habías dejado pegada a otras, vuelve a su grupo: las del grupo vuelven cada una a su lugar guardado)
+            std::lock_guard<std::mutex> lk(g_layoutLock);
+            auto g = g_layoutGlue.find(p->id);
+            if (g != g_layoutGlue.end() && !p->glue) {
+                p->glue = g->second.glue; p->gx = g->second.gx; p->gy = g->second.gy;
+                if (!g_groupR.count(p->glue)) g_groupR[p->glue] = g->second.R;
+            }
+            return;
+        }
     }
     if (p->id == 0x2FFFFFB0) {
         // Cartel de cómo dibujar el portal: delante tuyo, un poco arriba de la vista
@@ -8491,7 +8534,7 @@ static void updateUiPanels(App &app) {
         AImage *img = nullptr;
         if (AImageReader_acquireLatestImage(p->reader, &img) != AMEDIA_OK || !img) {
             if (!redo) continue;
-            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6;
+            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6; g_panelMpxById[p->id] += p->w * (double)p->h / 1e6;
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.uiTex);
             app.imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)p->held.back().egl);
         } else {
@@ -8500,7 +8543,7 @@ static void updateUiPanels(App &app) {
             const EGLint attr[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
             EGLImageKHR egl = app.createImage(app.display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, app.getClientBuffer(hb), attr);
             if (egl == EGL_NO_IMAGE_KHR) { AImage_delete(img); continue; }
-            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6;
+            g_panelRedraws++; g_panelMpx += p->w * (double)p->h / 1e6; g_panelMpxById[p->id] += p->w * (double)p->h / 1e6;
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.uiTex);
             app.imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)egl);
             p->held.push_back({img, egl});
@@ -8952,7 +8995,7 @@ static void monArrange(App &app) {
 // de los costados se giran hacia vos). La barrita de cada una la saca del grupo.
 // Cada ventana del grupo guarda dónde está en el grupo «estirado» (gx, gy, en metros); el grupo tiene un punto de
 // referencia (la ventana con gx = 0) y, si está curvado, el radio de la curva: con eso se acomodan todas.
-static int g_glueNext = 1;
+static int g_snapSaid = -1;   // (diagnóstico de pegar: la ventana de la que ya se anotó por qué; -1 al soltar)
 static const float SNAP_NEAR = 0.12f;   // desde esta distancia (metros, entre los bordes) aparecen los puntitos
 static const float SNAP_LOCK = 0.025f;  // desde acá se pega (multiplicado por el tamaño de la barrita)
 struct SnapFx { float c[3] = {0, 0, 0}, along[3] = {1, 0, 0}, across[3] = {0, 1, 0}; float len = 0, gap = 0, a = 0, tgt = 0, pop = 0, K = 1; bool locked = false; };
@@ -8960,7 +9003,6 @@ static SnapFx g_snapFx;
 struct GroupPill { int glue = 0; UiPanel *lead = nullptr; float c[3], ax[3], ay[3], n[3], hw = 0, hh = 0, K = 1, up = 0; float dot[3]; XrPosef pose; };
 static std::vector<GroupPill> g_groupPills;
 static std::map<int, float> g_groupPillK;   // (0 quieta · 0,5 apuntada · 1 agarrada)
-static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
 
 /// Las que se pueden pegar: ventanas planas que se mueven (no los widgets, ni la pantalla fija de un lugar)
 static bool gluable(const UiPanel *p) {
@@ -9414,7 +9456,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 }
                 g_snapFx.tgt = 0;
                 g_moveAllHeld = false;
-                hp.grab = -1; hp.grabGroup = false; hp.snapTo = -1;
+                hp.grab = -1; hp.grabGroup = false; hp.snapTo = -1; g_snapSaid = -1;
             }
             else {
                 // VRmin OS, como visionOS:
@@ -9483,6 +9525,25 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 g->pose.position = {pos[0], pos[1], pos[2]};
                 g->pose.orientation = facingTilt(pos, hpos);
                 // VRmin OS: cerca del borde de otra ventana, los puntitos; en el lugar justo, el control vibra (se pega al soltarla)
+                {   // (diagnóstico: al arrancar no se pegaba ninguna, después de un juego sí. Una vez por agarre se anota por qué)
+                    if (g_snapSaid != g->id) {
+                        g_snapSaid = g->id;
+                        auto why = [](const UiPanel *p) {
+                            static char b[96];
+                            snprintf(b, sizeof b, "wl%d pl%d rd%d pin%d sh%d cv%d/%.2f tv%d fix%d", windowLike(p), p->placed, p->ready, p->pinned,
+                                     panelShown(p), p->curved, p->curveAmt, p->tv, fixedScreenEnv());
+                            return std::string(b);
+                        };
+                        sendLog("Pegar: agarrada %x (%s)", g->id, why(g).c_str());
+                        const float ez[3] = {0, 0, 1};
+                        float gn[3]; rotate(facingTilt(tgt, hpos), ez, gn);
+                        for (UiPanel *q : g_ui) if (q != g && windowLike(q)) {
+                            float ax[3], ay[3], n[3]; axesOf(q, ax, ay, n);
+                            const float d[3] = {tgt[0] - q->pose.position.x, tgt[1] - q->pose.position.y, tgt[2] - q->pose.position.z};
+                            sendLog("Pegar:   otra %x (%s) dir %.2f lx %.2f ly %.2f lz %.2f", q->id, why(q).c_str(), dot3(gn, n), dot3(d, ax), dot3(d, ay), dot3(d, n));
+                        }
+                    }
+                }
                 if (g->id != WIDGET_BASE_ID + 0x87 && gluable(g)) {
                     int side = 0; float e = 0; XrPosef P;
                     float off[2] = {0, 0};
@@ -11972,9 +12033,11 @@ static void renderFrame(App &app) {
         //  cámaras de VRmin—: hace falta cada vez que tus manos se deberían ver)
         const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
-        bool need = reveal < 1.f || (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing) || (g_env == 3 && !showVideo)
-                    || (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f) || (!showVideo && g_kbWant)
-                    || (g_mrOn.load() && showVideo);   // (Pico: un juego en realidad mixta)
+        const int why = (reveal < 1.f ? 1 : 0) | (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing ? 2 : 0)
+                      | (g_env == 3 && !showVideo ? 4 : 0) | (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f ? 8 : 0)
+                      | (!showVideo && g_kbWant ? 16 : 0) | (g_mrOn.load() && showVideo ? 32 : 0);   // (32: Pico, un juego en realidad mixta)
+        g_pwrPtWhy = why;
+        bool need = why != 0;
         if (app.hasAlphaBlend) app.ptRunning = need;   // (Pico: lo mezcla el visor; no hay nada que prender)
         else {
             if (need && !app.ptRunning && app.ptStart) { app.ptStart(app.pt); app.ptRunning = true; }

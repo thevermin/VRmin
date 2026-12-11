@@ -1013,5 +1013,9 @@ final class I18nEn {
         m.put("Tocá de nuevo para salir", "Tap again to quit");
         m.put("Salir del juego", "Quit game");
         m.put("Vos", "You");
+        // Versión nueva de la app (#36)
+        m.put("Hay una versión nueva de VRmin", "A new version of VRmin is available");
+        m.put("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host.", "Version %s is out. To install it, connect the headset to your Mac with the cable and click Update in VRmin Host.");
+        m.put("Más tarde", "Later");
     }
 }

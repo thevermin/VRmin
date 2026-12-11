@@ -300,6 +300,65 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
         try { nativeSetVersion(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Exception ignored) { }
         crashReport();
+        new Thread(this::checkUpdate, "vrmin-actualizacion").start();
+    }
+
+    // ------------------------------------------------------------------ versión nueva (#36)
+    /// Si hay una versión más nueva de esta app en GitHub (beta si esta es una beta), un aviso una vez por versión.
+    /// La instala VRmin Host por el cable: acá solo se avisa. Lo mismo que hace VRmin Host para sí misma (no manda nada).
+    private void checkUpdate() {
+        try {
+            Thread.sleep(25000);   // (cuando ya te pusiste el visor y está todo abierto)
+            String mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/repos/thevermin/VRmin/releases?per_page=30").openConnection();
+            c.setConnectTimeout(10000); c.setReadTimeout(10000);
+            c.setRequestProperty("Accept", "application/vnd.github+json");
+            if (c.getResponseCode() != 200) return;
+            StringBuilder b = new StringBuilder();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                String l; while ((l = r.readLine()) != null) b.append(l);
+            }
+            org.json.JSONArray rels = new org.json.JSONArray(b.toString());
+            java.util.regex.Pattern apk = java.util.regex.Pattern.compile("^VRmin-([0-9]+(?:\\.[0-9]+)+)\\.apk$");
+            String stable = null, beta = null; boolean mineBeta = false;
+            for (int i = 0; i < rels.length(); i++) {
+                org.json.JSONObject r = rels.getJSONObject(i);
+                if (r.optBoolean("draft")) continue;
+                org.json.JSONArray as = r.optJSONArray("assets");
+                for (int k = 0; as != null && k < as.length(); k++) {
+                    java.util.regex.Matcher m = apk.matcher(as.getJSONObject(k).optString("name"));
+                    if (!m.matches()) continue;
+                    String v = m.group(1);
+                    boolean pre = r.optBoolean("prerelease");
+                    if (pre) { if (beta == null || newer(v, beta)) beta = v; if (v.equals(mine)) mineBeta = true; }
+                    else if (stable == null || newer(v, stable)) stable = v;
+                }
+            }
+            String best = stable;
+            if (mineBeta && beta != null && (best == null || newer(beta, best))) best = beta;   // (con una beta, también las betas)
+            if (best == null || !newer(best, mine)) return;
+            if (best.equals(prefs().getString("updateSeen", ""))) return;
+            final String v = best;
+            OsLog.i("Hay una versión nueva de la app: " + v + " (esta es la " + mine + ")");
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (inGameNow || panels.containsKey(DIALOG_ID)) { ui.postDelayed(this, 30000); return; }   // (jugando o con otra pregunta: después)
+                    showAlert(3, I18n.t("Hay una versión nueva de VRmin"),
+                            String.format(I18n.t("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host."), v),
+                            I18n.t("Más tarde"), I18n.t("Entendido"), () -> prefs().edit().putString("updateSeen", v).apply());
+                }
+            });
+        } catch (Exception e) { OsLog.i("No se pudo ver si hay una versión nueva: " + e.getMessage()); }
+    }
+    /// ¿a es más nueva que b? («1.31» > «1.28», «1.4» < «1.28»)
+    private static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int p = 0, q = 0;
+            try { p = i < x.length ? Integer.parseInt(x[i]) : 0; q = i < y.length ? Integer.parseInt(y[i]) : 0; } catch (NumberFormatException ignored) { }
+            if (p != q) return p > q;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ cierres inesperados
