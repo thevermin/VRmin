@@ -48,6 +48,7 @@ jobs:
       #  necesitan para poder abrirse unos a otros)
       - run: tar -cf burrow-tests.tar -C out .
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
         continue-on-error: true   # (sin espacio para artefactos en GitHub: igual vale como prueba de que compila)
         with: { name: burrow-tests, path: burrow-tests.tar, retention-days: 30 }
   mac:
@@ -107,6 +108,6 @@ jobs:
           otool -L pkg/virgl-prueba pkg/lib/*.dylib | grep -v ':$' | sort -u && cp burrow/tests/probar.sh burrow/tests/alyx.sh burrow/tests/steamvr.sh burrow/tests/steam-arm64.sh burrow/tests/abrir-steam.sh pkg/ && cp -R tests/. pkg/ && chmod +x pkg/elfuse pkg/*.sh pkg/prueba-* pkg/busybox pkg/root/prueba pkg/root/hilos pkg/root/exec-hilos pkg/gpu-root/usr/bin/*
           tar -czf burrow-prueba.tar.gz -C pkg .
       - uses: actions/upload-artifact@v4
-        if: steps.bajar.outcome == 'success'
+        if: github.event_name == 'workflow_dispatch' && steps.bajar.outcome == 'success'
         continue-on-error: true   # (sin espacio para artefactos en GitHub)
         with: { name: burrow-prueba, path: burrow-prueba.tar.gz, retention-days: 30 }
