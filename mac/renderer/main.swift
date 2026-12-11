@@ -456,6 +456,8 @@ final class WindowTear {
             guard (i[kCGWindowLayer as String] as? Int) == 0, let pid = i[kCGWindowOwnerPID as String] as? pid_t, pid != me,
                   let f = Self.frame(i), f.contains(p), f.width >= 200, f.height >= 120,
                   let id = i[kCGWindowNumber as String] as? UInt32 else { continue }
+            // (las que VRmin no muestra en el visor —VRmin Host, el Dock…— no salen: quedaban «conectando» sin imagen)
+            if let b = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, Lobby.hiddenApps.contains(b) { return }
             // (solo agarrando la barra de arriba: ahí se arrastra una ventana)
             guard p.y - f.minY < 52 else { return }
             down = Down(id: id, pid: pid, frame: f, app: i[kCGWindowOwnerName as String] as? String ?? "",
@@ -4296,7 +4298,7 @@ final class Lobby {
             return CGRect(x: vf.minX, y: full.maxY - vf.maxY, width: vf.width, height: vf.height)
         }
     }
-    private static let hiddenApps: Set<String> = ["local.questvrbridge.app", "local.questvrbridge.os", "com.apple.dock", "com.apple.WindowManager",
+    static let hiddenApps: Set<String> = ["local.questvrbridge.app", "local.questvrbridge.os", "com.apple.dock", "com.apple.WindowManager",
         "com.apple.controlcenter", "com.apple.notificationcenterui", "com.apple.Spotlight", "com.apple.systemuiserver"]
 
     private func scanWindows() {

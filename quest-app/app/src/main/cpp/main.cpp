@@ -9050,8 +9050,11 @@ static XrPosef glueLocal(float gx, float gy, float R) {
     XrPosef L; L.orientation = {0, 0, 0, 1}; L.position = {gx, gy, 0};
     if (R > 0.1f) {
         const float th = gx / R;
-        L.position = {R * sinf(th), gy, R * (1.f - cosf(th))};
-        L.orientation = {0, sinf(-th / 2), 0, cosf(-th / 2)};
+        // (las de arriba y abajo, un poco inclinadas hacia vos: una curva más suave que la de los costados)
+        const float Rv = R * 1.6f, ph = gy / Rv, in = Rv * (1.f - cosf(ph));
+        L.position = {R * sinf(th) - sinf(th) * in, Rv * sinf(ph), R * (1.f - cosf(th)) + cosf(th) * in};
+        const XrQuaternionf yaw = {0, sinf(-th / 2), 0, cosf(-th / 2)}, pitch = {sinf(ph / 2), 0, 0, cosf(ph / 2)};
+        L.orientation = qmulq(yaw, pitch);
     }
     return L;
 }
@@ -9183,11 +9186,15 @@ static void glueToggleCurve(int glue, const float head[3]) {
     const float R0 = g_groupR[glue];
     const XrPosef P = gluePivot(lead);
     // la referencia pasa a ser el medio del grupo (así la curva queda pareja de los dos lados)
-    float x0 = 1e9f, x1 = -1e9f;
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); }
-    const float cx = (x0 + x1) / 2;
-    const XrPosef Pc = poseMul(P, glueLocal(cx, 0, R0));
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->gx -= cx;
+    // (y a lo alto: las de arriba y las de abajo se inclinan lo mismo hacia vos)
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) {
+        x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2);
+        y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2);
+    }
+    const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const XrPosef Pc = poseMul(P, glueLocal(cx, cy, R0));
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { m->gx -= cx; m->gy -= cy; }
     const float dx = Pc.position.x - head[0], dz = Pc.position.z - head[2];
     const float R1 = R0 > 0.1f ? 0.f : std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz)));
     GlueAnim an;
@@ -10723,6 +10730,8 @@ uniform float srgbTex;   // (la foto está en una textura sRGB: llega lineal)
 uniform float stars;     // VRmin OS: la Vía Láctea: estrellas que titilan y, de vez en cuando, una estrella fugaz
 uniform float lay;       // VRmin OS: con capas: la textura tiene la foto arriba (2/3) y la capa de atrás abajo
 uniform sampler2D bgd;   // (la distancia de la capa de atrás)
+uniform vec3 dialF;      // VRmin OS: con la perilla a medias, el lugar se ve solo en un círculo desde adelante
+uniform float dialA;     // (su ángulo; afuera se ve tu cuarto: ahí no se dibuja nada, gastaba batería en balde)
 in vec2 uv;
 out vec4 o;
 float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
@@ -10744,6 +10753,7 @@ vec2 texD(vec2 d) { return lay < 0.5 ? d : hole ? d * vec2(0.5, 0.3333333) : d *
 void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
+    if (acos(clamp(dot(dw, dialF), -1.0, 1.0)) > dialA) { gl_FragDepth = 1.0; o = vec4(0.0); return; }
     vec3 s;
     float tHit, dHit = 1000.0;
     if (fx > 0.5) {
@@ -10923,6 +10933,11 @@ void main() {
     glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, fx && g_lay ? g_bgTex : 0);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
     glUniform1f(glGetUniformLocation(P, "stars"), g_env == 17 ? 1.f : 0.f);   // (17: la Vía Láctea, ver Panos.java)
+    {   // (la perilla a medias: lo que queda afuera del círculo —tu cuarto— no se dibuja; el mismo ángulo que applyDial)
+        const float bl = g_envBlend.load();
+        glUniform3fv(glGetUniformLocation(P, "dialF"), 1, app.dialFwd);
+        glUniform1f(glGetUniformLocation(P, "dialA"), bl < 0.999f && app.hasPassthrough ? bl * ((float)M_PI + 0.8f) + 0.02f : 100.f);
+    }
     glUniform1i(glGetUniformLocation(P, "fxm"), 1);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, fx ? g_fxTex : 0);

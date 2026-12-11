@@ -1850,8 +1850,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             return;
         }
         if (id == NOTES_ID) { showCropped(p, new NotesApp(p.pres.getContext(), this::localKeyboard).view()); return; }
-        if (id == TIPS_ID) { showCropped(p, new TipsApp(p.pres.getContext()).view()); return; }
-        if (id == MUSIC_ID) { musicApp = new MusicApp(p.pres.getContext()); showCropped(p, musicApp.view()); return; }
+        // (de tamaño fijo: van enteras; showCropped es para las de tamaño libre, y acá quedaban de 0 × 0, invisibles)
+        if (id == TIPS_ID) { show(p, new TipsApp(p.pres.getContext()).view()); return; }
+        if (id == MUSIC_ID) { musicApp = new MusicApp(p.pres.getContext()); show(p, musicApp.view()); return; }
         if (id == PHOTOS_ID) {
             photos = new PhotosApp(p.pres.getContext(), new PhotosApp.Host() {
                 @Override public void askQuestPhotos(java.util.function.Consumer<Boolean> ok) { askPhotos(ok); }
