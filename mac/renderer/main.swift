@@ -258,6 +258,7 @@ final class MouseBridge {
     private func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(ev)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return pass }
+        if ev.getIntegerValueField(.eventSourceUserData) == WindowTear.mark { return pass }   // (lo mandó VRmin: soltar una ventana)
         lock.lock()
         // (el monitor virtual ya no está: el mouse vuelve a la pantalla principal)
         if monID != 0 && CGDisplayIsOnline(monID) == 0 { monID = 0 }
@@ -268,6 +269,7 @@ final class MouseBridge {
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
+            if type == .leftMouseDown { WindowTear.shared.mouseDown(at: ev.location) }   // (¿agarraste una ventana de su barra?)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
@@ -305,6 +307,10 @@ final class MouseBridge {
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f%@}", u, v, b.width, mon ? ",\"mon\":true" : ""))
             print("[mouse] El mouse pasó al visor")
+            // arrastrando una ventana: sale al visor con el mouse (el botón sigue apretado: lo suelta el visor)
+            if type == .leftMouseDragged && WindowTear.shared.dragOut(at: p) {
+                send("{\"type\":\"vmouse\",\"btn\":1,\"down\":true}")
+            }
             return nil
         }
         switch type {
@@ -417,12 +423,149 @@ final class TypingWatch {
     }
 }
 
+/// VRmin OS: sacar una ventana de la Mac al visor arrastrándola. Mientras arrastrás una ventana (de su barra), el mouse
+/// pasa al visor por el borde de la pantalla: ahí la ventana se suelta en la Mac y pasa a una pantalla escondida («la
+/// guardería»: un monitor virtual que no se ve en ningún lado, ni en la Mac ni en el visor), y en el visor aparece su
+/// ventana de VRmin ya agarrada por el mouse. Al soltar el botón queda donde la dejaste. Al cerrarla en el visor (o al
+/// desconectarse el visor, o al cerrar VRmin Host) vuelve a la pantalla de la Mac, donde estaba.
+final class WindowTear {
+    static let shared = WindowTear()
+    var send: (String) -> Void = { _ in }
+    /// (los eventos que manda VRmin llevan esta marca: el que escucha el mouse los deja pasar)
+    static let mark: Int64 = 0x56524D49
+    private struct Down { let id: UInt32; let pid: pid_t; let frame: CGRect; let app: String; let title: String }
+    private var down: Down?
+    private var park: VirtualMonitor?
+    private var torn: [UInt32: (pid: pid_t, origin: CGPoint)] = [:]
+    private let lock = NSLock()
+
+    private static func info(_ id: UInt32) -> [String: Any]? {
+        (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first
+    }
+    private static func frame(_ i: [String: Any]) -> CGRect? {
+        guard let b = i[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: b)
+    }
+
+    /// Apretaste el botón en la Mac: qué ventana hay debajo (la de más adelante, de una app normal)
+    func mouseDown(at p: CGPoint) {
+        down = nil
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        for i in list {
+            guard (i[kCGWindowLayer as String] as? Int) == 0, let pid = i[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let f = Self.frame(i), f.contains(p), f.width >= 200, f.height >= 120,
+                  let id = i[kCGWindowNumber as String] as? UInt32 else { continue }
+            // (solo agarrando la barra de arriba: ahí se arrastra una ventana)
+            guard p.y - f.minY < 52 else { return }
+            down = Down(id: id, pid: pid, frame: f, app: i[kCGWindowOwnerName as String] as? String ?? "",
+                        title: i[kCGWindowName as String] as? String ?? "")
+            return
+        }
+    }
+
+    /// El mouse pasó al visor arrastrando: si lo que arrastrabas era una ventana (se movió), sale al visor. true si salió.
+    func dragOut(at p: CGPoint) -> Bool {
+        guard let d = down, let i = Self.info(d.id), let f = Self.frame(i) else { return false }
+        down = nil
+        guard abs(f.minX - d.frame.minX) > 3 || abs(f.minY - d.frame.minY) > 3 else { return false }   // (no la estabas moviendo)
+        // se suelta en la Mac (con la marca: si no, el que escucha el mouse se lo quedaba)
+        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
+        up?.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+        up?.post(tap: .cghidEventTap)
+        lock.lock(); torn[d.id] = (d.pid, d.frame.origin); lock.unlock()
+        let o: [String: Any] = ["type": "tear", "id": d.id, "app": d.app, "title": d.title, "w": Int(f.width), "h": Int(f.height)]
+        if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
+        print("[ventanas] «\(d.app)» sale al visor")
+        // y se guarda en la pantalla escondida (un momento después: que la Mac termine de soltarla)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+            guard let b = parkBounds() else { print("[ventanas] No se pudo crear la pantalla escondida: la ventana queda en la Mac"); return }
+            if !Self.move(d.id, pid: d.pid, to: CGPoint(x: b.minX + 40, y: b.minY + 40)) {
+                print("[ventanas] No se pudo mover «\(d.app)» (¿falta el permiso de Accesibilidad?)")
+            }
+        }
+        return true
+    }
+
+    /// La ventana se cerró en el visor: vuelve a la pantalla de la Mac, donde estaba
+    func untear(_ id: UInt32) {
+        lock.lock(); let t = torn.removeValue(forKey: id); lock.unlock()
+        guard let t else { return }
+        DispatchQueue.main.async {
+            let m = CGDisplayBounds(CGMainDisplayID())
+            let o = CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))
+            _ = Self.move(id, pid: t.pid, to: o)
+            print("[ventanas] Una ventana vuelve a la Mac")
+            self.dropParkIfEmpty()
+        }
+    }
+    func untearAll() { lock.lock(); let ids = Array(torn.keys); lock.unlock(); for id in ids { untear(id) } }
+    /// Para que se cierre VRmin Host: de vuelta ya, sin esperar
+    func untearAllNow() {
+        lock.lock(); let all = torn; torn = [:]; lock.unlock()
+        let m = CGDisplayBounds(CGMainDisplayID())
+        for (id, t) in all { _ = Self.move(id, pid: t.pid, to: CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))) }
+    }
+    var parkID: CGDirectDisplayID { park?.displayID ?? 0 }
+    func isTorn(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[id] != nil }
+
+    /// La pantalla escondida: se crea la primera vez y se acomoda en una esquina lejos de las demás (el mouse no llega:
+    /// VRmin no lo deja salir de la pantalla principal)
+    private func parkBounds() -> CGRect? {
+        if park == nil {
+            let v = VirtualMonitor(name: "VRmin (ventanas en el visor)", product: 3, height: 1600)
+            v.alone = true; v.serial = 0x0003
+            v.fixedSize = (2560, 1600)
+            if let e = v.create(aspect: 1.6) { print("[ventanas] \(e)"); return nil }
+            park = v
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            var far = CGPoint(x: 0, y: 0)
+            for d in ids.prefix(Int(n)) where d != v.displayID { let b = CGDisplayBounds(d); far.x = max(far.x, b.maxX); far.y = max(far.y, b.maxY) }
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+                _ = CGConfigureDisplayOrigin(cfg, v.displayID, Int32(far.x), Int32(far.y))
+                if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
+            }
+            print("[ventanas] Pantalla escondida lista (\(v.displayID))")
+        }
+        guard let id = park?.displayID, id != 0 else { return nil }
+        return CGDisplayBounds(id)
+    }
+    private func dropParkIfEmpty() {
+        lock.lock(); let empty = torn.isEmpty; lock.unlock()
+        if empty, park != nil { park?.destroy(); park = nil; print("[ventanas] Pantalla escondida quitada") }
+    }
+
+    /// Mueve una ventana de otra app (con Accesibilidad): se busca entre las de su app la que tiene ese número
+    private typealias GetWin = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWin: GetWin? = {
+        guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(f, to: GetWin.self)
+    }()
+    @discardableResult
+    static func move(_ id: UInt32, pid: pid_t, to p: CGPoint) -> Bool {
+        guard let getWin else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v) == .success, let wins = v as? [AXUIElement] else { return false }
+        for w in wins {
+            var wid: CGWindowID = 0
+            guard getWin(w, &wid) == .success, wid == id else { continue }
+            var pt = p
+            guard let val = AXValueCreate(.cgPoint, &pt) else { return false }
+            return AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val) == .success
+        }
+        return false
+    }
+}
+
 // al cerrar VRmin Host (servidor.sh manda SIGTERM), la pantalla vuelve antes de salir
 var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {
     signal(sg, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sg, queue: .global())
-    src.setEventHandler { BuiltinDim.shared.restoreNow(); MouseBridge.capture(false); exit(0) }
+    src.setEventHandler { BuiltinDim.shared.restoreNow(); MouseBridge.capture(false); WindowTear.shared.untearAllNow(); exit(0) }
     src.resume()
     signalSources.append(src)
 }
@@ -3268,6 +3411,7 @@ final class VirtualMonitor {
     private(set) var displayID: CGDirectDisplayID = 0
     private var modeHeight: UInt32 = 1600
     var hiDPI = true   // (VRmin OS: si macOS no acepta la ultrawide en Retina, se prueba sin)
+    var serial: UInt32?   // (VRmin OS: la pantalla escondida de las ventanas que sacaste al visor, otro número)
     var alone = false  // (VRmin OS: el segundo monitor: nunca en espejo. La principal ultrawide sí tiene a la MacBook de espejo)
     /// La resolución pedida (píxeles): justo después de cambiarla, macOS a veces informa la mitad (sus puntos)
     private(set) var pixels = CGSize.zero
@@ -3305,7 +3449,7 @@ final class VirtualMonitor {
         _ = Self.set(desc, "productID", NSNumber(value: product))
         // (el segundo monitor, otro número de serie: macOS guarda la resolución de cada pantalla por su número y le
         //  devolvía la versión «escalada» a la mitad que le quedó guardada de antes —1866 × 800 en vez de 3732 × 1600—)
-        _ = Self.set(desc, "serialNum", NSNumber(value: UInt32(alone ? 0x0002 : 0x0001)))
+        _ = Self.set(desc, "serialNum", NSNumber(value: serial ?? UInt32(alone ? 0x0002 : 0x0001)))
         let initSel = NSSelectorFromString("initWithDescriptor:")
         guard let raw = (dispCls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
               (raw as AnyObject).responds(to: initSel),
@@ -3928,7 +4072,7 @@ final class Lobby {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         guard CGGetActiveDisplayList(16, &ids, &cnt) == .success else { return [] }
         var out: [[String: Any]] = []
-        for d in ids.prefix(Int(cnt)) where d != CGMainDisplayID() && d != monitor.displayID {
+        for d in ids.prefix(Int(cnt)) where d != CGMainDisplayID() && d != monitor.displayID && d != WindowTear.shared.parkID {   // (la pantalla escondida, nunca)
             let b = CGDisplayBounds(d)
             let name = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d })?.localizedName ?? "Monitor"
             out.append(["id": Self.displayBit | d, "name": name, "w": Int(b.width), "h": Int(b.height)])
@@ -4340,6 +4484,7 @@ final class Lobby {
                 (winStreams[sid] as? WindowStream)?.stop()
                 winStreams[sid] = nil
                 depth3D.setWindow(sid, false)
+                WindowTear.shared.untear(sid)   // (la sacaste al visor: vuelve a la Mac)
             }
         case "wmouse":
             if m.id == VirtualMonitor.streamId, let u = m.u, let v = m.v, monitor.displayID != 0 {
@@ -4406,6 +4551,7 @@ final class Lobby {
         ClipSync.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        WindowTear.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
@@ -4683,6 +4829,7 @@ final class Lobby {
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
     /// (y el monitor virtual se saca: la Mac vuelve a quedar como estaba)
     func deskOff() {
+        WindowTear.shared.untearAll()   // (las ventanas que sacaste al visor vuelven a la Mac)
         if desktopOn { toggleDesktop() }
         if launchingGame() { return }
         if wide.displayID != 0 { setUltrawide(0) }

@@ -239,6 +239,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         };
         startClipboard();
         Link.notif = this::showNotif;
+        // VRmin OS: una ventana de la Mac arrastrada al visor: se abre su ventana (el motor la deja agarrada por el mouse)
+        Link.tear = o -> openWindow(o.optInt("id"), o.optString("app"), o.optString("title"), o.optInt("w", 1200), o.optInt("h", 800));
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)

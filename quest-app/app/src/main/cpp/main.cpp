@@ -1807,6 +1807,9 @@ static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
 static bool g_mouseEnterReq = false;
+// VRmin OS: una ventana de la Mac que arrastraste al visor: su ventana de VRmin aparece ya agarrada por el mouse
+static std::atomic<int> g_tearId{-1};
+static std::atomic<long long> g_tearUntil{0};
 static bool g_mouseOnMon = false;   // VRmin OS: el mouse sale (o vuelve) por el monitor virtual, no por la pantalla de la Mac
 static const int MONITOR_PANEL = 0x7FFF0002;   // (la ventana del monitor virtual: WindowUi.MONITOR_ID)
 static float g_mouseDeskW = 1600;   // (ancho de la pantalla de la Mac en puntos: el puntero va a la misma velocidad que en la Mac)
@@ -2143,6 +2146,13 @@ static void networkLoop() {
                     else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);
                     else if (t.find("\"type\":\"notif\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: una notificación de la Mac   // VRmin OS: la lista de fotos de la Mac
                     else if (t.find("\"clip\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: lo que copiaste en la Mac
+                    // VRmin OS: las notas y la música de la Mac, y una ventana de la Mac que arrastraste al visor (las
+                    // maneja la parte Java; antes estas no le llegaban: las notas y la música nunca se veían)
+                    else if (t.find("\"type\":\"notes\"") != std::string::npos || t.find("\"type\":\"music\"") != std::string::npos
+                             || t.find("\"type\":\"tear\"") != std::string::npos) {
+                        if (t.find("\"type\":\"tear\"") != std::string::npos) { g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000; }
+                        javaPacket(buf.data(), n);
+                    }
                     else if (t.find("\"vmouse\"") != std::string::npos) {
                         // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
                         std::lock_guard<std::mutex> lk(g_mouseLock);
@@ -9386,7 +9396,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         r.hand = h; r.pose = a.pose;
         App::HandPtr &hp = app.hp[h];
         float trigV = byHand ? g_rh.h[h].pinch : getFloat(app, app.aTrigger, h);
-        if (r.mouse) trigV = (g_mouseBtn & 1) ? 1.f : 0.f;   // (el botón izquierdo del mouse)
+        if (r.mouse) trigV = (g_mouseBtn & 1) && g_tearId.load() < 0 ? 1.f : 0.f;   // (el botón izquierdo del mouse; trayendo una ventana, todavía no)
         r.trig = trigV;
         r.quiet = byHand && nowMs() < g_typingUntil.load() - 1500 && trigV < 0.3f;   // escribiendo: el láser de la mano no se ve (pero sigue andando)
         r.squeeze = getFloat(app, app.aSqueeze, h);
@@ -9395,6 +9405,27 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         bool pressed = !hp.trig && trigV > 0.7f, released = hp.trig && trigV < 0.3f;
         if (pressed) hp.trig = true;
         if (released) hp.trig = false;
+        // VRmin OS: la ventana de la Mac que arrastraste al visor: apenas existe, aparece en la punta del puntero y
+        // queda agarrada (se ve transparente mientras la llevás); al soltar el botón queda ahí
+        if (r.mouse && g_tearId.load() >= 0) {
+            UiPanel *tp = nullptr;
+            for (UiPanel *p : g_ui) if (p->id == g_tearId.load() && !p->dead) tp = p;
+            if (tp) {
+                const float T = 1.3f;
+                tp->pose.position = {r.o[0] + r.d[0] * T, r.o[1] + r.d[1] * T, r.o[2] + r.d[2] * T};
+                if (g_mouseBtn & 1) {
+                    if (hp.down >= 0) { javaPointer(hp.down, 3, 0, 0, 0); hp.down = -1; }
+                    hp.trig = true; hp.grabGroup = false; hp.snapTo = -1;
+                    hp.grab = tp->id; hp.grabT = hp.grabT0 = T;
+                    hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
+                    hp.gw0 = tp->wm; hp.gh0 = tp->hm;
+                    { float dx = tp->pose.position.x - hpos[0], dz = tp->pose.position.z - hpos[2]; hp.gd0 = std::max(0.3f, sqrtf(dx * dx + dz * dz)); }
+                    hp.off[0] = hp.off[1] = hp.off[2] = 0;
+                } else saveLayout(tp);
+                sendLog("Ventana de la Mac traída al visor (%x)", tp->id);
+                g_tearId = -1;
+            } else if (nowMs() > g_tearUntil.load()) g_tearId = -1;
+        }
         XrVector2f stick = byHand || r.mouse ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
         if (h == 0 && r.squeeze > 0.6f) stick = {0, 0};   // (grip izquierdo apretado: el joystick es la perilla)
 
