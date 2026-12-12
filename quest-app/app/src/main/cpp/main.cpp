@@ -1668,6 +1668,7 @@ struct LayoutGlue { int glue; float gx, gy, R; };
 static std::map<int, LayoutGlue> g_layoutGlue;
 static int g_glueNext = 1;
 static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
+static std::map<int, float> g_groupEye;     // (a qué altura del grupo están tus ojos: ahí no se inclinan; arriba y abajo, hacia vos)
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
@@ -9046,13 +9047,13 @@ static bool glueShown(const UiPanel *p) {
 }
 /// Dónde queda algo del grupo (gx, gy) respecto de su punto de referencia: plano, o sobre la curva de radio R (girado
 /// hacia el centro de la curva, que está delante, donde estás vos)
-static XrPosef glueLocal(float gx, float gy, float R) {
+static XrPosef glueLocal(float gx, float gy, float R, float eye = 0) {
     XrPosef L; L.orientation = {0, 0, 0, 1}; L.position = {gx, gy, 0};
     if (R > 0.1f) {
         const float th = gx / R;
-        // (las de arriba y abajo, un poco inclinadas hacia vos: una curva más suave que la de los costados)
-        const float Rv = R * 1.6f, ph = gy / Rv, in = Rv * (1.f - cosf(ph));
-        L.position = {R * sinf(th) - sinf(th) * in, Rv * sinf(ph), R * (1.f - cosf(th)) + cosf(th) * in};
+        // (las de arriba y abajo de tus ojos, un poco inclinadas hacia vos: una curva más suave que la de los costados)
+        const float Rv = R * 1.6f, ph = (gy - eye) / Rv, in = Rv * (1.f - cosf(ph));
+        L.position = {R * sinf(th) - sinf(th) * in, eye + Rv * sinf(ph), R * (1.f - cosf(th)) + cosf(th) * in};
         const XrQuaternionf yaw = {0, sinf(-th / 2), 0, cosf(-th / 2)}, pitch = {sinf(ph / 2), 0, 0, cosf(ph / 2)};
         L.orientation = qmulq(yaw, pitch);
     }
@@ -9067,7 +9068,7 @@ static XrPosef poseMul(const XrPosef &A, const XrPosef &B) {
 }
 /// El punto de referencia del grupo, a partir de una de sus ventanas
 static XrPosef gluePivot(const UiPanel *m) {
-    const XrPosef L = glueLocal(m->gx, m->gy, g_groupR[m->glue]);
+    const XrPosef L = glueLocal(m->gx, m->gy, g_groupR[m->glue], g_groupEye[m->glue]);
     XrPosef P; P.orientation = qmulq(m->pose.orientation, qconj(L.orientation));
     float r[3]; const float lp[3] = {L.position.x, L.position.y, L.position.z};
     rotate(P.orientation, lp, r);
@@ -9077,7 +9078,9 @@ static XrPosef gluePivot(const UiPanel *m) {
 /// Acomoda todas las ventanas del grupo según el punto de referencia (y la curva)
 static void glueLayout(int glue, const XrPosef &P) {
     const float R = g_groupR[glue];
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->pose = poseMul(P, glueLocal(m->gx, m->gy, R));
+    if (R > 0.1f) g_groupEye[glue] = std::min(2.f, std::max(-2.f, g_headPosNow[1] - P.position.y));   // (dónde estás vos ahora)
+    const float eye = g_groupEye[glue];
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->pose = poseMul(P, glueLocal(m->gx, m->gy, R, eye));
 }
 /// Saca una ventana de su grupo (si queda una sola, ese grupo deja de existir)
 static void unglue(UiPanel *p) {
@@ -9086,7 +9089,7 @@ static void unglue(UiPanel *p) {
     p->glue = 0;
     UiPanel *last = nullptr; int n = 0;
     for (UiPanel *q : g_ui) if (q->glue == gl && !q->dead) { last = q; n++; }
-    if (n == 1) { last->glue = 0; g_groupR.erase(gl); }
+    if (n == 1) { last->glue = 0; g_groupR.erase(gl); g_groupEye.erase(gl); }
 }
 /// Dónde pegar la ventana g si estuviera en gp (lo que señalás, sin el imán): la otra ventana, el lado (0 a su derecha,
 /// 1 a su izquierda, 2 debajo, 3 encima), cuánto falta (metros), dónde quedaría pegada y su lugar respecto de la otra
@@ -9164,7 +9167,7 @@ static void groupPillsUpdate() {
         for (UiPanel *m : kv.second) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2); }
         gp.K = chromeK(gp.lead);
         const XrPosef P = gluePivot(gp.lead);
-        gp.pose = poseMul(P, glueLocal((x0 + x1) / 2, y0 - 0.052f * gp.K, g_groupR[gp.glue]));
+        gp.pose = poseMul(P, glueLocal((x0 + x1) / 2, y0 - 0.052f * gp.K, g_groupR[gp.glue], g_groupEye[gp.glue]));
         const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
         rotate(gp.pose.orientation, ex, gp.ax); rotate(gp.pose.orientation, ey, gp.ay); rotate(gp.pose.orientation, ez, gp.n);
         gp.c[0] = gp.pose.position.x; gp.c[1] = gp.pose.position.y; gp.c[2] = gp.pose.position.z;
@@ -9186,15 +9189,13 @@ static void glueToggleCurve(int glue, const float head[3]) {
     const float R0 = g_groupR[glue];
     const XrPosef P = gluePivot(lead);
     // la referencia pasa a ser el medio del grupo (así la curva queda pareja de los dos lados)
-    // (y a lo alto: las de arriba y las de abajo se inclinan lo mismo hacia vos)
-    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) {
-        x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2);
-        y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2);
-    }
-    const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const XrPosef Pc = poseMul(P, glueLocal(cx, cy, R0));
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { m->gx -= cx; m->gy -= cy; }
+    float x0 = 1e9f, x1 = -1e9f;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); }
+    // (el nuevo centro, a la altura de tus ojos: ahí la curva no inclina nada, así no salta al empezar)
+    const float cx = (x0 + x1) / 2, ey = g_groupEye[glue];
+    const XrPosef Pc = poseMul(P, glueLocal(cx, ey, R0, ey));
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { m->gx -= cx; m->gy -= ey; }
+    g_groupEye[glue] = 0;
     const float dx = Pc.position.x - head[0], dz = Pc.position.z - head[2];
     const float R1 = R0 > 0.1f ? 0.f : std::min(4.f, std::max(0.6f, sqrtf(dx * dx + dz * dz)));
     GlueAnim an;

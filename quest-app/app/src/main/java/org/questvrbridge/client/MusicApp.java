@@ -50,7 +50,7 @@ final class MusicApp {
         this.c = c;
         root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setGravity(Gravity.CENTER);   // (centrado también a lo alto: sobraba lugar abajo)
         GradientDrawable g = WidgetKit.panel(c);
         g.setCornerRadius(dp(36));
         root.setBackground(g);

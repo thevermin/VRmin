@@ -482,11 +482,17 @@ final class WindowTear {
         // y se guarda en la pantalla escondida (un momento después: que la Mac termine de soltarla)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
             guard let b = parkBounds() else { print("[ventanas] No se pudo crear la pantalla escondida: la ventana queda en la Mac"); return }
-            if !Self.move(d.id, pid: d.pid, to: CGPoint(x: b.minX + 40, y: b.minY + 40)) {
-                print("[ventanas] No se pudo mover «\(d.app)» (¿falta el permiso de Accesibilidad?)")
-            }
+            park(d, to: CGPoint(x: b.minX + 40, y: b.minY + 40), tries: 6)
         }
         return true
+    }
+
+    /// (algunas apps —Safari— no dejan mover la ventana mientras todavía la sienten arrastrada: se reintenta un rato)
+    private func park(_ d: Down, to p: CGPoint, tries: Int) {
+        let r = Self.move(d.id, pid: d.pid, to: p, title: d.title, size: d.frame.size)
+        if r == "" { return }
+        if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.park(d, to: p, tries: tries - 1) }; return }
+        print("[ventanas] No se pudo mover «\(d.app)»: \(r)")
     }
 
     /// La ventana se cerró en el visor: vuelve a la pantalla de la Mac, donde estaba
@@ -517,9 +523,10 @@ final class WindowTear {
         if park == nil {
             let v = VirtualMonitor(name: "VRmin (ventanas en el visor)", product: 3, height: 1600)
             v.alone = true; v.serial = 0x0003
-            v.fixedSize = (2560, 1600)
+            v.fixedSize = (3840, 2400)   // (Retina: 1920 × 1200 puntos al doble de nitidez)
             if let e = v.create(aspect: 1.6) { print("[ventanas] \(e)"); return nil }
             park = v
+            v.forceRetina()
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &n)
             var far = CGPoint(x: 0, y: 0)
@@ -545,20 +552,31 @@ final class WindowTear {
         guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
         return unsafeBitCast(f, to: GetWin.self)
     }()
+    /// "" si la movió; si no, por qué (para el registro)
     @discardableResult
-    static func move(_ id: UInt32, pid: pid_t, to p: CGPoint) -> Bool {
-        guard let getWin else { return false }
+    static func move(_ id: UInt32, pid: pid_t, to p: CGPoint, title: String = "", size: CGSize = .zero) -> String {
+        guard AXIsProcessTrusted() else { return "falta el permiso de Accesibilidad" }
         let app = AXUIElementCreateApplication(pid)
         var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v) == .success, let wins = v as? [AXUIElement] else { return false }
-        for w in wins {
-            var wid: CGWindowID = 0
-            guard getWin(w, &wid) == .success, wid == id else { continue }
-            var pt = p
-            guard let val = AXValueCreate(.cgPoint, &pt) else { return false }
-            return AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val) == .success
+        let e = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v)
+        guard e == .success, let wins = v as? [AXUIElement] else { return "la app no da sus ventanas (error \(e.rawValue))" }
+        // (por su número; si la app no lo dice, la de ese título y tamaño)
+        var target: AXUIElement?
+        for w in wins { var wid: CGWindowID = 0; if let getWin, getWin(w, &wid) == .success, wid == id { target = w; break } }
+        if target == nil, size != .zero {
+            target = wins.first { w in
+                var t: CFTypeRef?, sz: CFTypeRef?, s = CGSize.zero
+                AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t)
+                AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sz)
+                if let sz { AXValueGetValue(sz as! AXValue, .cgSize, &s) }
+                return (t as? String ?? "") == title && abs(s.width - size.width) < 4 && abs(s.height - size.height) < 4
+            }
         }
-        return false
+        guard let w = target else { return "no se encontró la ventana entre las \(wins.count) de la app" }
+        var pt = p
+        guard let val = AXValueCreate(.cgPoint, &pt) else { return "error interno" }
+        let r = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val)
+        return r == .success ? "" : "macOS no dejó moverla (error \(r.rawValue))"
     }
 }
 
@@ -3514,6 +3532,22 @@ final class VirtualMonitor {
         return r == .success
     }
 
+    /// VRmin OS: la pantalla escondida va en Retina (los puntos, la mitad de los píxeles): si no, una ventana sacada al
+    /// visor se veía borrosa
+    func forceRetina() {
+        let id = displayID, w = Int(pixels.width), h = Int(pixels.height)
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode],
+              let pick = all.first(where: { $0.pixelWidth == w && $0.pixelHeight == h && $0.width * 2 == w }) else {
+            print("[monitor] La pantalla escondida no tiene modo Retina"); return
+        }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
+        _ = CGConfigureDisplayWithDisplayMode(cfg, id, pick, nil)
+        let r = CGCompleteDisplayConfiguration(cfg, .forSession)
+        print("[monitor] Pantalla escondida en Retina: \(pick.width)x\(pick.height) puntos (\(r == .success ? "lista" : "macOS no la aceptó"))")
+    }
+
     /// Un monitor virtual es siempre una pantalla aparte, nunca espejo de otra: macOS a veces lo mete en un espejo al
     /// crearlo o al cambiarle la resolución (recuerda cómo estaba una pantalla con el mismo nombre), y se veía la
     /// pantalla principal duplicada. Se revisa un rato y, si está en espejo, se saca.
@@ -3560,7 +3594,11 @@ final class WindowStream: NSObject, SCStreamOutput {
     private static func config(_ w: SCWindow) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
         var scale = 2.0
-        if let m = CGDisplayCopyDisplayMode(CGMainDisplayID()), m.width > 0 { scale = Double(m.pixelWidth) / Double(m.width) }
+        // (la escala de la pantalla donde está la ventana, no la de la principal: una ventana sacada al visor vive en la
+        //  pantalla escondida)
+        var did = CGMainDisplayID(), nd: UInt32 = 0
+        CGGetDisplaysWithRect(w.frame, 1, &did, &nd)
+        if let m = CGDisplayCopyDisplayMode(nd > 0 ? did : CGMainDisplayID()), m.width > 0 { scale = Double(m.pixelWidth) / Double(m.width) }
         var pw = Double(w.frame.width) * scale, ph = Double(w.frame.height) * scale
         let k = min(1.0, Double(DESK_MAX_W) / max(pw, ph, 1))   // a resolución real (Retina), hasta el máximo elegido
         pw *= k; ph *= k
@@ -4986,13 +5024,16 @@ final class Lobby {
         var type: CGEventType? = nil
         if let down { type = down ? .leftMouseDown : .leftMouseUp; mouseDown = down }
         else if abs(p.x - lastMouse.x) > 1 || abs(p.y - lastMouse.y) > 1 { type = mouseDown ? .leftMouseDragged : .mouseMoved }
-        if let type {
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+        // (con la marca de VRmin: si no, el que escucha el mouse los tomaba como movimientos tuyos —con el mouse en el visor, un
+        // clic en una ventana de la pantalla escondida o del monitor virtual hacía saltar el puntero—)
+        if let type, let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left) {
+            e.setIntegerValueField(.eventSourceUserData, value: WindowTear.mark)
+            e.post(tap: .cghidEventTap)
             lastMouse = p
         }
-        if abs(scroll) > 0.25 {
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(scroll * 18), wheel2: 0, wheel3: 0)?
-                .post(tap: .cghidEventTap)
+        if abs(scroll) > 0.25, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(scroll * 18), wheel2: 0, wheel3: 0) {
+            e.setIntegerValueField(.eventSourceUserData, value: WindowTear.mark)
+            e.post(tap: .cghidEventTap)
         }
     }
 

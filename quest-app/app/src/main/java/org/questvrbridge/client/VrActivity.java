@@ -1824,7 +1824,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
         int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == TIPS_ID ? 900 : id == MUSIC_ID ? 420 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : id == SETTINGS_ID ? 940 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == MUSIC_ID ? 580 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == MUSIC_ID ? 520 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
         float dist = id == GAMES_ID || id == BROWSER_ID || id == PHOTOS_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : id == PLAYER_ID ? 1.1f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
