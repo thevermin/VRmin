@@ -3625,17 +3625,24 @@ final class DesktopCapture: NSObject, SCStreamOutput {
     var yuv = true
     /// (VRmin OS: sin el puntero: el visor lo dibuja solo, en cada cuadro —ver CursorFeed—)
     var cursor = true
+    /// (VRmin OS: la pantalla principal del visor: si la suya no aparece, se muestra la principal en vez de quedarse sin imagen)
+    var orMain = false
     private var tries = 0
 
     func start() {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, err in
             // Un monitor virtual recién creado tarda un momento en aparecer (más si se acaba de cerrar otro)
-            if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }), tries < 30 {
+            if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }), tries < (orMain ? 8 : 30) {
                 tries += 1
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { self.start() }
                 return
             }
             // (una pantalla que no es la principal y no aparece: no se muestra otra en su lugar —la principal duplicada—)
+            if orMain, let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }) {
+                print("[escritorio] La pantalla \(displayID) no apareció: se muestra la principal")
+                displayID = CGMainDisplayID(); tries = 0
+                start(); return
+            }
             if let content, displayID != CGMainDisplayID(), !content.displays.contains(where: { $0.displayID == displayID }) {
                 failed = "La pantalla no apareció"
                 print("[escritorio] La pantalla \(displayID) no apareció: no se captura")
@@ -4806,7 +4813,8 @@ final class Lobby {
         case "deskdisp":
             // Botón «Cambiar de monitor» de la pantalla principal: otra pantalla de la Mac (o el monitor virtual)
             let raw = (m.id ?? 0) & ~Self.displayBit
-            deskDisplay = (raw == 0 || raw == CGMainDisplayID()) ? 0 : raw
+            // (VRmin OS: la pantalla del visor es la principal; una que ya no está, tampoco)
+            deskDisplay = (raw == 0 || raw == CGMainDisplayID() || raw == vrDesk.displayID || CGDisplayIsOnline(raw) == 0) ? 0 : raw
             if desktopOn { toggleDesktop(); toggleDesktop() }
             print("[escritorio] Pantalla principal del Quest: pantalla \(deskDisplay == 0 ? CGMainDisplayID() : deskDisplay)")
             last2D = ""
@@ -5252,9 +5260,16 @@ final class Lobby {
     @available(macOS 13.0, *)
     private func startDeskCapture() {
         (capture as? DesktopCapture)?.stop()
+        // (VRmin OS: una pantalla que ya no está —la del visor de la vez anterior—: la de siempre. Si no, la captura
+        //  esperaba 15 s a que apareciera y el visor decía que faltaba el permiso de grabar la pantalla)
+        if deskDisplay != 0 && CGDisplayIsOnline(deskDisplay) == 0 {
+            print("[escritorio] La pantalla \(deskDisplay) ya no está: se muestra la principal")
+            deskDisplay = 0
+        }
         let c = DesktopCapture()
         c.yuv = isNative()
         c.cursor = !isNative()
+        c.orMain = true
         if deskDisplay != 0 { c.displayID = deskDisplay }
         c.onFrame = { [weak self] pb in
             guard let self else { return }
@@ -5289,10 +5304,10 @@ final class Lobby {
     private func setVrDesk(_ on: Bool) {
         if !on {
             guard vrDesk.displayID != 0 else { return }
-            let was = deskDisplay == vrDesk.displayID
+            let old = vrDesk.displayID
             CGRestorePermanentDisplayConfiguration()
             vrDesk.destroy()
-            if was { deskDisplay = 0 }
+            if deskDisplay == old { deskDisplay = 0 }
             print("[pantalla del visor] La Mac vuelve a su pantalla de siempre")
             return
         }
