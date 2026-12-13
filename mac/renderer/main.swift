@@ -159,6 +159,9 @@ final class BuiltinDim {
             if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [self] in
+            // (VRmin OS: si mientras tanto volviste a ver la Mac en el visor, queda en espejo: si no, se lo sacaba de la
+            //  pantalla del visor, quedaba como pantalla aparte y las ventanas —Finder— se iban a él)
+            if externalOff { return }
             let still = ds.filter { CGDisplayIsOnline($0.key) != 0 && CGDisplayMirrorsDisplay($0.key) != 0 }
             if still.isEmpty { UserDefaults.standard.removeObject(forKey: Self.mirrorKey); return }
             if tries > 1 { print("[pantalla] Un monitor externo seguía en espejo: otra vez"); unmirror(still, tries: tries - 1) }
@@ -287,6 +290,10 @@ final class MouseBridge {
             if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged {
                 let lp = ev.location, db = bounds
                 if wr == nil && !mon && db.contains(lp) { CursorFeed.shared.moved(u: (lp.x - db.minX) / db.width, v: (lp.y - db.minY) / db.height) }
+                // (VRmin OS: en una ventana sacada o en el monitor virtual, el visor lo dibuja también, sobre ella)
+                else if let r = wr ?? (mon ? b : nil), r.contains(lp) {
+                    CursorFeed.shared.moved(u: (lp.x - r.minX) / r.width, v: (lp.y - r.minY) / r.height, win: wr != nil ? win : VirtualMonitor.streamId, w: r.width)
+                }
                 else { CursorFeed.shared.off() }
             }
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
@@ -327,7 +334,7 @@ final class MouseBridge {
                 lock.lock(); winID = to; lock.unlock()
                 CGWarpMouseCursorPosition(at)
                 print("[ventanas] El mouse pasa directo \(to != 0 ? "a la ventana \(to)" : "a la pantalla de la Mac")")
-                if to != 0 { WindowTear.shared.focus(to); CursorFeed.shared.off() }   // (en su pantalla, el puntero viene en el video, como en el monitor virtual)
+                if to != 0 { WindowTear.shared.focus(to); if let r = WindowTear.region(to) { CursorFeed.shared.moved(u: (at.x - r.minX) / r.width, v: (at.y - r.minY) / r.height, win: to, w: r.width) } }
                 else { let db = bounds; CursorFeed.shared.moved(u: (at.x - db.minX) / db.width, v: (at.y - db.minY) / db.height) }
                 return nil
             }
@@ -480,6 +487,7 @@ final class MouseBridge {
             Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
             if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) }
+            else { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99), win: wr != nil ? win : VirtualMonitor.streamId, w: b.width) }
             else { CursorFeed.shared.off() }
             print("[mouse] El mouse volvió a la Mac")
         }
@@ -492,21 +500,22 @@ final class CursorFeed {
     static let shared = CursorFeed()
     var send: (String) -> Void = { _ in }
     private let lock = NSLock()
-    private var lastAt = 0.0, pend: (Double, Double)?, flushing = false, isOn = false
+    private var lastAt = 0.0, pend: (Double, Double, UInt32, Double)?, flushing = false, isOn = false
     private var timer: Timer?, lastImg = Data(), seenImg = Data(), seenN = 0, shapesSent = 0, shapesAt = 0.0
 
     /// (como mucho cada 4 ms: un mouse gamer manda hasta 1000 movimientos por segundo)
-    func moved(u: Double, v: Double) {
+    /// win: una ventana sacada o el monitor virtual (su número en el visor; 0 = la pantalla de la Mac); w: su ancho en puntos
+    func moved(u: Double, v: Double, win: UInt32 = 0, w: Double = 0) {
         lock.lock()
         let now = CACurrentMediaTime()
-        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v); return }
-        pend = (u, v)
+        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v, win, w); return }
+        pend = (u, v, win, w)
         let sched = !flushing; flushing = true
         lock.unlock()
         if sched {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [self] in
                 lock.lock(); let p = pend; pend = nil; flushing = false; lastAt = CACurrentMediaTime(); if p != nil { isOn = true }; lock.unlock()
-                if let p { post(p.0, p.1) }
+                if let p { post(p.0, p.1, p.2, p.3) }
             }
         }
     }
@@ -514,7 +523,9 @@ final class CursorFeed {
         lock.lock(); let was = isOn; isOn = false; pend = nil; lock.unlock()
         if was { send("{\"type\":\"cur\",\"on\":0}") }
     }
-    private func post(_ u: Double, _ v: Double) { send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f}", u, v)) }
+    private func post(_ u: Double, _ v: Double, _ win: UInt32, _ w: Double) {
+        send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f,\"win\":%u,\"ww\":%.1f}", u, v, win, w))
+    }
 
     /// La forma del puntero: se mira cada 0,1 s mientras la Mac se ve en el visor; se manda solo si cambió
     func setActive(_ on: Bool) {
@@ -756,6 +767,7 @@ final class WindowTear {
     }
     func isTorn(_ sid: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[sid] != nil }
     /// (esa ventana de la Mac ya está sacada: no sale de nuevo, y no se la mueve como «perdida»)
+    func tornIDs() -> [UInt32] { lock.lock(); defer { lock.unlock() }; return Array(torn.keys) }
     func isTornDisplay(_ d: CGDirectDisplayID) -> Bool { lock.lock(); defer { lock.unlock() }; return torn.values.contains { $0.vm.displayID == d } }
     func isTornWindow(_ win: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn.values.contains { $0.win == win } }
 
@@ -4503,7 +4515,7 @@ final class Lobby {
                                       if !g.icon.isEmpty { o["icon"] = g.icon }   // icono del .exe (juegos de fuera de Steam)
                                       return o
                                   },
-                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "mouseErr": MouseBridge.shared.problem, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
+                                  "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "mouseErr": MouseBridge.shared.problem, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "torn": WindowTear.shared.tornIDs(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
                                   "typing": Typing.shared.active, "macHz": macHz(), "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
                                                            "w": Int($0.frame.width), "h": Int($0.frame.height)] as [String: Any] }]
@@ -4569,6 +4581,7 @@ final class Lobby {
         let enc = DeskEncoder(send: { [weak self] d in self?.sendNative(d) }, streamId: sid, bitrate: 20_000_000)
         let c = DesktopCapture()
         c.displayID = dispRemap[sid] ?? Self.displayID(sid)
+        c.cursor = !WindowTear.shared.isTorn(sid)   // (VRmin OS: en las ventanas sacadas, el puntero lo dibuja el visor)
         c.onFrame = { pb in enc.encode(pb) }
         c.start()
         dispStreams[sid] = (c, enc)
@@ -4728,6 +4741,7 @@ final class Lobby {
         let c = DesktopCapture()
         c.displayID = monitor.displayID
         c.streamId = VirtualMonitor.streamId
+        c.cursor = false   // (VRmin OS: el puntero lo dibuja el visor, como en la pantalla principal)
         let enc = monEncoder!
         c.onFrame = { pb in enc.encode(pb) }
         c.start()

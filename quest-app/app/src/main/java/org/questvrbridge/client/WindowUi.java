@@ -194,6 +194,9 @@ final class WindowUi implements Link.Listener {
         // (la pantalla principal de la Mac viene aparte, en «mainDisplay»)
         JSONObject md = o.optJSONObject("mainDisplay");
         if (!found && md != null && md.optInt("id") == id) found = true;
+        // (VRmin OS: la pantalla de una ventana sacada no está en la lista de pantallas, a propósito)
+        JSONArray tn = o.optJSONArray("torn");
+        for (int i = 0; !found && tn != null && i < tn.length(); i++) if (tn.optLong(i) == (id & 0xFFFFFFFFL)) found = true;
         missing = found ? 0 : missing + 1;
         if (missing >= 3) host.close();
     }

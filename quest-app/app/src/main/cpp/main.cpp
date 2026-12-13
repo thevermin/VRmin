@@ -2838,7 +2838,7 @@ void main() {
 }
 
 /// Crea (o vuelve a crear) un swapchain con su framebuffer por imagen.
-static bool createSwapchain(App &app, Swapchain &s, int w, int h, int mips) {
+static bool createSwapchain(App &app, Swapchain &s, int w, int h, int mips, bool fixed = false) {
     if (s.handle != XR_NULL_HANDLE) {
         if (!s.fbos.empty()) glDeleteFramebuffers((GLsizei)s.fbos.size(), s.fbos.data());
         xrDestroySwapchain(s.handle);
@@ -2848,9 +2848,10 @@ static bool createSwapchain(App &app, Swapchain &s, int w, int h, int mips) {
     sw.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
     sw.format = app.scFormat; sw.sampleCount = 1; sw.width = (uint32_t)w; sw.height = (uint32_t)h;
     sw.faceCount = 1; sw.arraySize = 1; sw.mipCount = (uint32_t)mips;
+    if (fixed) sw.createFlags = XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT;   // (VRmin OS: una sola imagen, que no cambia)
     if (XR_FAILED(xrCreateSwapchain(app.session, &sw, &s.handle))) {
         if (mips == 1) { LOGE("No se pudo crear un swapchain %dx%d", w, h); s.handle = XR_NULL_HANDLE; return false; }
-        return createSwapchain(app, s, w, h, 1);          // sin mipmaps
+        return createSwapchain(app, s, w, h, 1, fixed);          // sin mipmaps
     }
     s.w = w; s.h = h; s.mips = mips;
     uint32_t ic = 0;
@@ -7152,80 +7153,86 @@ static void drawHand(App &app, const float VP[16], const XrView &view, const XrP
     glUseProgram(app.lineProg);
 }
 
-/// VRmin OS: el borde de vidrio de las pantallas de la Mac —la principal, las ventanas sacadas y las demás ventanas de la
-/// Mac, el monitor virtual—, en la capa de encima (como las píldoras; en su propia capa, el Quest mostraba una línea verde).
-/// Como en visionOS: un filo de luz finito afuera, más claro arriba, y apenas un reflejo hacia adentro. Su ancho va con el
-/// tamaño de la pantalla (en una chica no queda grueso). Solo con la ventana quieta (moviéndola, su capa se anima y el
-/// borde no la seguiría).
+/// VRmin OS: el borde de vidrio de las pantallas de la Mac —la principal, las ventanas sacadas, las demás ventanas de la Mac
+/// y el monitor virtual—, en su propia capa, encima de cada una: una imagen fija con el borde, dibujada una sola vez (y de
+/// nuevo solo si la pantalla cambia de tamaño). El Quest la compone igual que a la ventana: con la misma calidad, sin
+/// escalones ni temblor, y acompañando sus animaciones. En la capa de la pantalla, el Quest mostraba una línea verde; en
+/// la capa de encima (la de las píldoras, con menos resolución) se veía irregular.
+/// Como en visionOS: un filo de luz finito afuera, más claro arriba, que se apaga rápido hacia adentro; su ancho va con
+/// el tamaño de la pantalla (en una chica no queda grueso).
 static float cornerM(const UiPanel *p);
-struct RimPanel { XrPosef pose; float wm, hm, R, rad, rect[4]; };
-static void drawTvRim(App &app) {
-    static std::vector<RimPanel> rims;
-    {
-        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
-        if (lk.owns_lock()) {
-            rims.clear();
-            const double tn = nowMs();
-            if (!g_inGameNow && revealAmount(app) >= 1.f)
-                for (UiPanel *p : g_ui) {
-                    if (!(p->tv || p->vset || p->id == MONITOR_PANEL)) continue;
-                    if (p->dead || !p->placed || !p->ready || !panelShown(p) || hiddenByLoading(p)) continue;
-                    if (p->closeAt != 0 || tn - p->openAt < 650 || p->grabK > 0.01f || p->liftX > 0.002f) continue;
-                    RimPanel r{p->pose, p->wm, p->hm, p->curved && p->radius > 0.3f ? p->radius : 0.f, cornerM(p), {0, 0, 1, 1}};
-                    if (p->tv) {
-                        if (!g_deskVisible) continue;
-                        std::lock_guard<std::mutex> dl(g_depthLock);
-                        for (int k = 0; k < 4; k++) r.rect[k] = g_deskRect[k];
-                    } else for (int k = 0; k < 4; k++) r.rect[k] = p->vrect[k];
-                    rims.push_back(r);
-                }
-        }
-    }
-    if (rims.empty()) return;
+struct RimTex { Swapchain sc; float key[3] = {0, 0, 0}; float pad = 0; };
+static std::map<int, RimTex> g_rimTex;
+/// La imagen del borde de esa pantalla (W×H metros: la imagen de la Mac dentro de la ventana); false si no se pudo
+static bool rimTexture(App &app, int id, float W, float H, float rad, RimTex *&out) {
+    RimTex &t = g_rimTex[id];
+    out = &t;
+    if (t.sc.handle && fabsf(t.key[0] - W) < W * 0.01f && fabsf(t.key[1] - H) < H * 0.01f && fabsf(t.key[2] - rad) < 0.001f) return true;
+    const float S = std::min(W, H);
+    const float w = std::min(0.0022f, S * 0.004f), wo = std::min(0.0008f, S * 0.0015f), r = std::min(rad, S * 0.5f);
+    const float TW = W + 2 * wo, TH = H + 2 * wo;   // (la imagen sale un poquito por fuera: ahí aparece de a poco)
+    const float ppm = std::min(2000.f, 2048.f / std::max(TW, TH));   // (píxeles por metro: el filo, de al menos 3 píxeles)
+    const int tw = std::max(8, (int)lroundf(TW * ppm)), th = std::max(8, (int)lroundf(TH * ppm));
+    if (!createSwapchain(app, t.sc, tw, th, mipLevels(tw, th), true)) { g_rimTex.erase(id); out = nullptr; return false; }
+    uint32_t idx;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+    if (XR_FAILED(xrAcquireSwapchainImage(t.sc.handle, &ai, &idx)) || XR_FAILED(xrWaitSwapchainImage(t.sc.handle, &wi))) return false;
+    GLint fb = 0, vp[4]; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb); glGetIntegerv(GL_VIEWPORT, vp);
+    const GLboolean bl = glIsEnabled(GL_BLEND), dt = glIsEnabled(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, t.sc.fbos[idx]);
+    glViewport(0, 0, tw, th);
+    glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(app.lineProg);
+    const float VP[16] = {2 / TW, 0, 0, 0, 0, 2 / TH, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};   // (metros, desde el centro → la imagen)
+    glUniformMatrix4fv(app.uVP, 1, GL_FALSE, VP);
+    glBindVertexArray(app.lineVao);
     glUniform1f(app.uRound, 6);
-    std::vector<float> P;   // (x, y, nx, ny)
-    for (const RimPanel &rp : rims) {
-        const float x0 = (rp.rect[0] - 0.5f) * rp.wm, x1 = (rp.rect[2] - 0.5f) * rp.wm, y0 = (0.5f - rp.rect[3]) * rp.hm, y1 = (0.5f - rp.rect[1]) * rp.hm;
-        const float S = std::min(x1 - x0, y1 - y0);
-        // (ancho hacia adentro y lo poquito de afuera donde aparece de a poco: con la pantalla, hasta 2,2 mm)
-        const float w = std::min(0.0022f, S * 0.004f), wo = std::min(0.0008f, S * 0.0015f);
-        const float r = std::min(rp.rad, S * 0.5f);
-        glUniform1f(app.uSoft, wo / (w + wo));
-        const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
-        float ax[3], ay[3], n[3];
-        rotate(rp.pose.orientation, ex, ax); rotate(rp.pose.orientation, ey, ay); rotate(rp.pose.orientation, ez, n);
-        auto at = [&](float lx, float ly, float *q) {
-            for (int k = 0; k < 3; k++) {
-                float c = (&rp.pose.position.x)[k];
-                if (rp.R > 0) c += ax[k] * rp.R * sinf(lx / rp.R) + n[k] * (rp.R - rp.R * cosf(lx / rp.R)) + ay[k] * ly;
-                else c += ax[k] * lx + ay[k] * ly;
-                q[k] = c + n[k] * 0.001f;
-            }
-        };
-        P.clear();
-        auto arc = [&](float cx, float cy, float a0) {
-            for (int i = 0; i <= 8; i++) { const float a = a0 - i * 1.5707963f / 8; P.insert(P.end(), {cx + cosf(a) * r, cy + sinf(a) * r, -cosf(a), -sinf(a)}); }
-        };
-        auto line = [&](float ax0, float ay0, float ax1, float ay1, float nx, float ny) {
-            for (int i = 1; i < 24; i++) { const float t = i / 24.f; P.insert(P.end(), {ax0 + (ax1 - ax0) * t, ay0 + (ay1 - ay0) * t, nx, ny}); }
-        };
-        arc(x0 + r, y1 - r, 3.1415927f);  line(x0 + r, y1, x1 - r, y1, 0, -1);
-        arc(x1 - r, y1 - r, 1.5707963f);  line(x1, y1 - r, x1, y0 + r, -1, 0);
-        arc(x1 - r, y0 + r, 0.f);         line(x1 - r, y0, x0 + r, y0, 0, 1);
-        arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
-        const size_t N = P.size() / 4;
-        for (size_t i = 0; i < N; i++) {
-            const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
-            // (la luz viene de arriba: el filo de arriba claro, los costados apenas, abajo un reflejo)
-            const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, y1 - y0)));
-            const float shine = ty < 0.25f ? 0.55f + (0.16f - 0.55f) * ty / 0.25f : ty < 0.8f ? 0.16f + (0.10f - 0.16f) * (ty - 0.25f) / 0.55f : 0.10f + (0.24f - 0.10f) * (ty - 0.8f) / 0.2f;
-            float q[20];
-            at(a[0] - a[2] * wo, a[1] - a[3] * wo, q); at(b[0] - b[2] * wo, b[1] - b[3] * wo, q + 5);
-            at(a[0] + a[2] * w, a[1] + a[3] * w, q + 10); at(b[0] + b[2] * w, b[1] + b[3] * w, q + 15);
-            q[3] = 0; q[4] = 0; q[8] = 1; q[9] = 0; q[13] = 0; q[14] = 1; q[18] = 1; q[19] = 1;
-            glUniform4f(app.uCol, 1, 1, 1, shine);
-            drawQuad(app, q);
-        }
+    glUniform1f(app.uSoft, wo / (w + wo));
+    const float x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
+    std::vector<float> P;   // (x, y, nx, ny): el contorno, con su normal hacia adentro
+    auto arc = [&](float cx, float cy, float a0) {
+        for (int i = 0; i <= 12; i++) { const float a = a0 - i * 1.5707963f / 12; P.insert(P.end(), {cx + cosf(a) * r, cy + sinf(a) * r, -cosf(a), -sinf(a)}); }
+    };
+    auto line = [&](float ax0, float ay0, float ax1, float ay1, float nx, float ny) {
+        for (int i = 1; i < 8; i++) { const float k = i / 8.f; P.insert(P.end(), {ax0 + (ax1 - ax0) * k, ay0 + (ay1 - ay0) * k, nx, ny}); }
+    };
+    arc(x0 + r, y1 - r, 3.1415927f);  line(x0 + r, y1, x1 - r, y1, 0, -1);
+    arc(x1 - r, y1 - r, 1.5707963f);  line(x1, y1 - r, x1, y0 + r, -1, 0);
+    arc(x1 - r, y0 + r, 0.f);         line(x1 - r, y0, x0 + r, y0, 0, 1);
+    arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
+    const size_t N = P.size() / 4;
+    for (size_t i = 0; i < N; i++) {
+        const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
+        // (la luz viene de arriba: el filo de arriba claro, los costados apenas, abajo un reflejo)
+        const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, H)));
+        const float shine = ty < 0.25f ? 0.55f + (0.16f - 0.55f) * ty / 0.25f : ty < 0.8f ? 0.16f + (0.10f - 0.16f) * (ty - 0.25f) / 0.55f : 0.10f + (0.24f - 0.10f) * (ty - 0.8f) / 0.2f;
+        float q[20] = {a[0] - a[2] * wo, a[1] - a[3] * wo, 0, 0, 0,   b[0] - b[2] * wo, b[1] - b[3] * wo, 0, 1, 0,
+                       a[0] + a[2] * w, a[1] + a[3] * w, 0, 0, 1,     b[0] + b[2] * w, b[1] + b[3] * w, 0, 1, 1};
+        glUniform4f(app.uCol, 1, 1, 1, shine);
+        drawQuad(app, q);
+    }
+    glBindVertexArray(0); glUseProgram(0);
+    if (t.sc.mips > 1) { glBindTexture(GL_TEXTURE_2D, t.sc.images[idx].image); glGenerateMipmap(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, 0); }
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb); glViewport(vp[0], vp[1], vp[2], vp[3]);
+    if (!bl) glDisable(GL_BLEND);
+    if (dt) glEnable(GL_DEPTH_TEST);
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(t.sc.handle, &ri);
+    t.key[0] = W; t.key[1] = H; t.key[2] = rad; t.pad = wo;
+    return true;
+}
+/// Las imágenes de borde de ventanas que ya no están
+static void rimPurge() {
+    for (auto it = g_rimTex.begin(); it != g_rimTex.end();) {
+        bool live = false;
+        for (UiPanel *p : g_ui) if (p->id == it->first && !p->dead) { live = true; break; }
+        if (live) { ++it; continue; }
+        if (!it->second.sc.fbos.empty()) glDeleteFramebuffers((GLsizei)it->second.sc.fbos.size(), it->second.sc.fbos.data());
+        if (it->second.sc.handle) xrDestroySwapchain(it->second.sc.handle);
+        it = g_rimTex.erase(it);
     }
 }
 
@@ -7403,7 +7410,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         glUniform4f(app.uCol, b.col, b.col, b.col, b.a);
         drawQuad(app, q);
     }
-    drawTvRim(app);
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
@@ -12893,6 +12899,16 @@ static void renderFrame(App &app) {
     settings.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
     XrCompositionLayerQuad quads[MAXL];
     XrCompositionLayerCylinderKHR cyls[MAXL];
+    XrCompositionLayerQuad rimQ[MAXL];             // (VRmin OS: el vidrio de las pantallas de la Mac)
+    XrCompositionLayerCylinderKHR rimC[MAXL];
+    int nrq = 0, nrc = 0;
+    // (de qué parte de la ventana es la imagen de la Mac: la pantalla principal, su escritorio; las demás, su video)
+    auto rimRect = [&](const UiPanel *p, float *r) -> bool {
+        if (p->hud || !(p->tv || p->vset || p->id == MONITOR_PANEL)) return false;
+        if (p->tv) { if (!g_deskVisible) return false; std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) r[k] = g_deskRect[k]; }
+        else for (int k = 0; k < 4; k++) r[k] = p->vrect[k];
+        return r[2] - r[0] > 0.05f && r[3] - r[1] > 0.05f;
+    };
     XrCompositionLayerColorScaleBiasKHR fades[MAXL];
     int nq = 0, ncyl = 0, nf = 0;
     app.headPos[0] = views[0].pose.position.x; app.headPos[1] = views[0].pose.position.y; app.headPos[2] = views[0].pose.position.z;
@@ -13015,6 +13031,22 @@ static void renderFrame(App &app) {
             c.centralAngle = p->wm * animS / p->radius;
             c.aspectRatio = p->wm / p->hm;
             layers[nLayers++] = (XrCompositionLayerBaseHeader *)&c;
+            float rr[4]; RimTex *rt = nullptr;
+            if (!fillEye && nLayers < MAXL - 3 && rimRect(p, rr) && rimTexture(app, p->id, (rr[2] - rr[0]) * p->wm, (rr[3] - rr[1]) * p->hm, cornerM(p), rt) && rt) {
+                // (curva: el mismo cilindro, apenas más cerca; un poquito más ancho y alto por el filo de afuera)
+                XrCompositionLayerCylinderKHR &k = rimC[nrc++];
+                k = c;
+                k.subImage.swapchain = rt->sc.handle;
+                k.subImage.imageRect = {{0, 0}, {rt->sc.w, rt->sc.h}};
+                const float W = ((rr[2] - rr[0]) * p->wm + 2 * rt->pad) * animS, Hh = ((rr[3] - rr[1]) * p->hm + 2 * rt->pad) * animS;
+                k.radius = c.radius - 0.001f;
+                k.centralAngle = W / k.radius;
+                k.aspectRatio = W / Hh;
+                const float ey[3] = {0, 1, 0}; float ay[3]; rotate(p->pose.orientation, ey, ay);
+                const float cy = (0.5f - (rr[1] + rr[3]) / 2) * p->hm * animS;
+                k.pose.position = {c.pose.position.x + ay[0] * cy, c.pose.position.y + ay[1] * cy, c.pose.position.z + ay[2] * cy};
+                layers[nLayers++] = (XrCompositionLayerBaseHeader *)&k;
+            }
         } else {
             XrCompositionLayerQuad &q = quads[nq++];
             q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -13046,6 +13078,22 @@ static void renderFrame(App &app) {
                 q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             }
             layers[nLayers++] = (XrCompositionLayerBaseHeader *)&q;
+            float rr[4]; RimTex *rt = nullptr;
+            if (!fillEye && nLayers < MAXL - 3 && rimRect(p, rr) && rimTexture(app, p->id, (rr[2] - rr[0]) * p->wm, (rr[3] - rr[1]) * p->hm, cornerM(p), rt) && rt) {
+                XrCompositionLayerQuad &k = rimQ[nrq++];
+                k = q;
+                k.subImage.swapchain = rt->sc.handle;
+                k.subImage.imageRect = {{0, 0}, {rt->sc.w, rt->sc.h}};
+                const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+                float ax[3], ay[3], n[3]; rotate(q.pose.orientation, ex, ax); rotate(q.pose.orientation, ey, ay); rotate(q.pose.orientation, ez, n);
+                const float cx = ((rr[0] + rr[2]) / 2 - 0.5f) * q.size.width, cy = (0.5f - (rr[1] + rr[3]) / 2) * q.size.height;
+                k.pose.position = {q.pose.position.x + ax[0] * cx + ay[0] * cy + n[0] * 0.001f,
+                                   q.pose.position.y + ax[1] * cx + ay[1] * cy + n[1] * 0.001f,
+                                   q.pose.position.z + ax[2] * cx + ay[2] * cy + n[2] * 0.001f};
+                const float k0 = q.size.width / std::max(1e-3f, p->wm);   // (la escala de la animación)
+                k.size = {((rr[2] - rr[0]) * p->wm + 2 * rt->pad) * k0, ((rr[3] - rr[1]) * p->hm + 2 * rt->pad) * k0};
+                layers[nLayers++] = (XrCompositionLayerBaseHeader *)&k;
+            }
         }
     };
     {
@@ -13054,6 +13102,7 @@ static void renderFrame(App &app) {
         // de la más lejana a la más cercana: así una ventana más cerca siempre tapa a la de atrás (si no, quedaba el
         // orden en que se abrieron); los avisos (como el código del Host), siempre encima de todo
         std::vector<UiPanel *> ord(g_ui.begin(), g_ui.end());
+        { static double purged = 0; if (nowMs() - purged > 2000) { purged = nowMs(); rimPurge(); } }
         auto far2 = [&](const UiPanel *p) {
             if (p->id == WIDGET_BASE_ID + 0x85) return -1.f;
             float d[3] = {p->pose.position.x - headPose.position.x, p->pose.position.y - headPose.position.y, p->pose.position.z - headPose.position.z};
