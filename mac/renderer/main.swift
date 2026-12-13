@@ -269,7 +269,7 @@ final class MouseBridge {
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
-            if type == .leftMouseDown { WindowTear.shared.mouseDown(at: ev.location) }   // (¿agarraste una ventana de su barra?)
+            if type == .leftMouseDown { WindowTear.shared.mouseDown(at: ev.location); FileShare.shared.mouseDown() }   // (¿agarraste una ventana de su barra? ¿o archivos?)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
             // empujando un poco, el mouse pasa al visor (por ese lugar del borde)
             guard type == .mouseMoved || type == .leftMouseDragged else { return pass }
@@ -308,7 +308,7 @@ final class MouseBridge {
             send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f%@}", u, v, b.width, mon ? ",\"mon\":true" : ""))
             print("[mouse] El mouse pasó al visor")
             // arrastrando una ventana: sale al visor con el mouse (el botón sigue apretado: lo suelta el visor)
-            if type == .leftMouseDragged && WindowTear.shared.dragOut(at: p) {
+            if type == .leftMouseDragged && (WindowTear.shared.dragOut(at: p) || FileShare.shared.dragOut(at: p)) {
                 send("{\"type\":\"vmouse\",\"btn\":1,\"down\":true}")
             }
             return nil
@@ -579,6 +579,189 @@ final class WindowTear {
         guard let val = AXValueCreate(.cgPoint, &pt) else { return "error interno" }
         let r = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val)
         return r == .success ? "" : "macOS no dejó moverla (error \(r.rawValue))"
+    }
+}
+
+/// VRmin OS: pasar archivos entre la Mac y el visor (la app Archivos). Van aparte de la conexión del visor —por su propio
+/// puerto, 9102— así el video no se traba. Solo los pide o los manda el Quest conectado, y cada archivo con una clave
+/// que vale para ese archivo nomás (la clave viaja por la conexión emparejada).
+///  - De la Mac al visor: arrastrás archivos en el Finder más allá del borde de la pantalla: el arrastre se cancela en la
+///    Mac (no se suelta en ningún lado) y el visor los baja (GET /f/clave).
+///  - Del visor a la Mac: el visor avisa (tipo files, op put) y los sube (PUT /f/clave): quedan en Descargas.
+final class FileShare {
+    static let shared = FileShare()
+    static let port: UInt16 = 9102
+    var send: (String) -> Void = { _ in }
+    private let lock = NSLock()
+    private var questIP = ""
+    private var offers: [String: URL] = [:]
+    private var uploads: [String: String] = [:]
+    private var dragCount = 0
+
+    func setQuest(_ ip: String) { lock.lock(); questIP = ip; lock.unlock() }
+
+    private static func token() -> String {
+        var b = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, b.count, &b)
+        return b.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Apretaste el botón en la Mac: lo que había en el portapapeles de arrastrar (para ver después si empezaste a arrastrar archivos)
+    func mouseDown() { dragCount = NSPasteboard(name: .drag).changeCount }
+
+    /// El mouse pasó al visor arrastrando: si eran archivos del Finder, van al visor. true si eran archivos.
+    func dragOut(at p: CGPoint) -> Bool {
+        let pb = NSPasteboard(name: .drag)
+        guard pb.changeCount != dragCount,
+              let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+        dragCount = pb.changeCount
+        // el arrastre se cancela en la Mac (Esc y soltar): si no, el archivo se soltaba donde quedó el mouse
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)
+            e?.setIntegerValueField(.eventSourceUserData, value: WindowTear.mark)
+            e?.post(tap: .cghidEventTap)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
+            up?.setIntegerValueField(.eventSourceUserData, value: WindowTear.mark)
+            up?.post(tap: .cghidEventTap)
+        }
+        var files: [[String: Any]] = [], skipped = 0
+        lock.lock()
+        for u in urls {
+            let v = try? u.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard v?.isRegularFile == true else { skipped += 1; continue }   // (las carpetas, todavía no)
+            let t = Self.token()
+            offers[t] = u
+            files.append(["tok": t, "fname": u.lastPathComponent, "fsize": v?.fileSize ?? 0])
+        }
+        lock.unlock()
+        if skipped > 0 { print("[archivos] \(skipped) carpeta(s) no se mandan (todavía solo archivos)") }
+        guard !files.isEmpty else { return false }
+        let o: [String: Any] = ["type": "files", "op": "drag", "port": Int(Self.port), "files": files]
+        if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
+        print("[archivos] \(files.count) archivo(s) al visor: \(urls.map { $0.lastPathComponent }.joined(separator: ", "))")
+        return true
+    }
+
+    /// El visor va a subir un archivo (su clave y su nombre)
+    func expect(tok: String, name: String) {
+        lock.lock(); uploads[tok] = (name as NSString).lastPathComponent; lock.unlock()
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            let ls = socket(AF_INET6, SOCK_STREAM, 0)
+            var one: Int32 = 1, zero: Int32 = 0
+            setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(ls, Int32(IPPROTO_IPV6), IPV6_V6ONLY, &zero, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in6()
+            addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            addr.sin6_family = sa_family_t(AF_INET6)
+            addr.sin6_port = Self.port.bigEndian
+            addr.sin6_addr = in6addr_any
+            let r = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(ls, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } }
+            if r != 0 || listen(ls, 4) != 0 { print("[archivos] No se pudo abrir el puerto \(Self.port)"); return }
+            while true {
+                var peer = sockaddr_in6()
+                var plen = socklen_t(MemoryLayout<sockaddr_in6>.size)
+                let c = withUnsafeMutablePointer(to: &peer) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { accept(ls, $0, &plen) } }
+                if c < 0 { continue }
+                var ipBuf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                var a6 = peer.sin6_addr
+                inet_ntop(AF_INET6, &a6, &ipBuf, socklen_t(ipBuf.count))
+                var ip = String(cString: ipBuf)
+                if ip.hasPrefix("::ffff:") { ip = String(ip.dropFirst(7)) }
+                Thread.detachNewThread { self.serve(c, ip: ip) }
+            }
+        }
+    }
+
+    /// Dónde termina la cabecera (la línea vacía: \r\n\r\n)
+    private static func blankLine(_ b: [UInt8]) -> Int? {
+        guard b.count >= 4 else { return nil }
+        for i in 0...(b.count - 4) where b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10 { return i }
+        return nil
+    }
+
+    private func reply(_ c: Int32, _ code: String, _ body: String = "") {
+        let h = "HTTP/1.1 \(code)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        _ = writeAll(c, Array(h.utf8)[...])
+    }
+
+    private func writeAll(_ c: Int32, _ b: ArraySlice<UInt8>) -> Bool {
+        var off = b.startIndex
+        while off < b.endIndex {
+            let n = b[off...].withUnsafeBytes { Darwin.send(c, $0.baseAddress!, $0.count, 0) }
+            if n <= 0 { return false }
+            off += n
+        }
+        return true
+    }
+
+    private func serve(_ c: Int32, ip: String) {
+        defer { Darwin.close(c) }
+        var tv = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var one: Int32 = 1
+        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        // la cabecera (hasta la línea vacía); lo que vino de más es el principio del archivo
+        var head = [UInt8](), extra = [UInt8]()
+        var buf = [UInt8](repeating: 0, count: 64 << 10)
+        while head.count < 16 << 10 {
+            let n = recv(c, &buf, buf.count, 0)
+            if n <= 0 { return }
+            head += buf[0..<n]
+            if let i = Self.blankLine(head) { extra = Array(head[(i + 4)...]); head = Array(head[..<i]); break }
+        }
+        let lines = String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ")
+        lock.lock(); let okIP = !questIP.isEmpty && (ip == questIP || ip.hasPrefix("fe80")); lock.unlock()
+        guard parts.count >= 2, okIP, parts[1].hasPrefix("/f/") else { reply(c, "403 Forbidden"); return }
+        let tok = String(parts[1].dropFirst(3))
+        if parts[0] == "GET" {
+            lock.lock(); let url = offers[tok]; lock.unlock()
+            guard let url, let fh = try? FileHandle(forReadingFrom: url) else { reply(c, "404 Not Found"); return }
+            defer { try? fh.close() }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard writeAll(c, Array("HTTP/1.1 200 OK\r\nContent-Length: \(size)\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n".utf8)[...]) else { return }
+            var sent = 0
+            while let d = try? fh.read(upToCount: 1 << 20), !d.isEmpty {
+                guard writeAll(c, [UInt8](d)[...]) else { print("[archivos] Se cortó al mandar «\(url.lastPathComponent)»"); return }
+                sent += d.count
+            }
+            lock.lock(); offers[tok] = nil; lock.unlock()
+            print("[archivos] «\(url.lastPathComponent)» llegó al visor (\(sent) bytes)")
+        } else if parts[0] == "PUT" {
+            lock.lock(); let name = uploads.removeValue(forKey: tok); lock.unlock()
+            guard let name, !name.isEmpty, name != ".", name != ".." else { reply(c, "404 Not Found"); return }
+            let len = lines.dropFirst().compactMap { l -> Int? in
+                let kv = l.split(separator: ":", maxSplits: 1)
+                return kv.count == 2 && kv[0].lowercased() == "content-length" ? Int(kv[1].trimmingCharacters(in: .whitespaces)) : nil
+            }.first ?? -1
+            guard len >= 0 else { reply(c, "411 Length Required"); return }
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            var dest = dir.appendingPathComponent(name)
+            let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            var i = 1
+            while FileManager.default.fileExists(atPath: dest.path) {
+                dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) (\(i))" : "\(base) (\(i)).\(ext)"); i += 1
+            }
+            let part = dest.appendingPathExtension("bajando")
+            guard FileManager.default.createFile(atPath: part.path, contents: nil), let fh = try? FileHandle(forWritingTo: part) else { reply(c, "500 Internal Server Error"); return }
+            var got = 0
+            if !extra.isEmpty { fh.write(Data(extra)); got += extra.count }
+            while got < len {
+                let n = recv(c, &buf, min(buf.count, len - got), 0)
+                if n <= 0 { break }
+                fh.write(Data(buf[0..<n])); got += n
+            }
+            try? fh.close()
+            guard got == len else { try? FileManager.default.removeItem(at: part); print("[archivos] Se cortó al recibir «\(name)»"); reply(c, "400 Bad Request"); return }
+            try? FileManager.default.moveItem(at: part, to: dest)
+            reply(c, "200 OK")
+            print("[archivos] «\(dest.lastPathComponent)» llegó del visor a Descargas (\(got) bytes)")
+        } else { reply(c, "405 Method Not Allowed") }
     }
 }
 
@@ -4597,6 +4780,8 @@ final class Lobby {
         MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         WindowTear.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        FileShare.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        FileShare.shared.start()
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendText = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacPhotos.shared.sendData = { [weak self] d in self?.sendNative(d) }
@@ -5510,6 +5695,7 @@ final class NativeLink {
                 fd = c; needKey = true; keyAsked = false; pending = 0
                 lock.unlock()
                 print("[quest] App del Quest conectada desde \(ip)")
+                FileShare.shared.setQuest(ip)   // (los archivos, solo para este Quest)
                 var okMsg = Data([3])
                 okMsg.append(Data((newToken.map { "{\"type\":\"auth\",\"ok\":true,\"token\":\"\($0)\"}" } ?? "{\"type\":\"auth\",\"ok\":true}").utf8))
                 send(okMsg)
@@ -5754,6 +5940,8 @@ struct InMsg: Decodable {
     let shape: Int?   // (VRmin OS: la forma del monitor virtual: 0 normal, 1 ancha, 2 ultra ancha)
     /// VRmin OS: la app Fotos del visor (qué pide, qué fotos, desde dónde, y una foto del Quest en base64 para su 3D)
     let op: String?; let pid: String?; let ids: [String]?; let offset: Int?; let count: Int?; let data: String?
+    /// VRmin OS: la app Archivos: la clave de un archivo que el visor va a subir, y su nombre
+    let tok: String?; let fname: String?
     /// Mensaje armado acá mismo (por ejemplo, apagar el escritorio al conectar la ventana del Quest)
     static func desk(_ on: Bool) -> InMsg {
         try! JSONDecoder().decode(InMsg.self, from: Data("{\"type\":\"desk\",\"on\":\(on)}".utf8))
@@ -5835,6 +6023,8 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         MacPhotos.shared.handle(m)
     } else if m.type == "notes" {   // VRmin OS: las notas de la Mac en el visor
         MacNotes.shared.handle(m)
+    } else if m.type == "files" {   // VRmin OS: la app Archivos: el visor va a subir un archivo
+        if m.op == "put", let t = m.tok, let n = m.fname { FileShare.shared.expect(tok: t, name: n) }
     } else if m.type == "music" {   // VRmin OS: la música de la Mac (la app Música del visor)
         MacMusic.shared.handle(m)
     } else if m.type == "clip", let t = m.text {   // VRmin OS: lo que copiaste en el visor

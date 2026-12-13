@@ -3,6 +3,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- VRmin OS: Presentation.show() al abrir una app desde el inicio (sin esto, SecurityException en Pico) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- VRmin OS: la app Archivos (ver todo el visor e instalar un APK que traés de la Mac) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- VRmin OS: la app Fotos muestra las fotos y capturas del Quest -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />

@@ -33,6 +33,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native Surface nativeCreatePanel(int id, int w, int h, float meters, boolean tv);
     static native void nativeDestroyPanel(int id);
     static native void nativeSend(String json);
+    static native void nativeMouseGrab(int id);   // VRmin OS: esa ventana queda agarrada por el mouse hasta soltar el botón
     static native void nativeExitVR();
     static native void nativeSet3DMode(int mode);
     static native void nativeSetHandModel(int model);
@@ -240,6 +241,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         startClipboard();
         Link.notif = this::showNotif;
         // VRmin OS: una ventana de la Mac arrastrada al visor: se abre su ventana (el motor la deja agarrada por el mouse)
+        // VRmin OS: archivos que arrastraste desde el Finder: llegan a Archivos (si no estaba abierta, se abre agarrada por
+        // el mouse, como una ventana de la Mac: la soltás donde quieras)
+        Link.files = o -> {
+            if ("drag".equals(o.optString("op"))) {
+                boolean was = panels.containsKey(FILES_ID);
+                if (!was) { bringApp(FILES_ID); nativeMouseGrab(FILES_ID); }
+                FilesApp.receive(this, o);
+            }
+        };
         Link.tear = o -> {
             // (del mismo tamaño que tenía al lado de la pantalla de la Mac: su ancho, en la escala de esa pantalla en el visor)
             int w = o.optInt("w", 1200), h = o.optInt("h", 800), sh = o.optInt("sh", 0);
@@ -1156,7 +1166,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private static final int GAMES_ID = Widgets.BASE_ID + 0x90, MAC_ID = Widgets.BASE_ID + 0x91, SETTINGS_ID = Widgets.BASE_ID + 0x92,
             BROWSER_ID = Widgets.BASE_ID + 0x93, NOTES_ID = Widgets.BASE_ID + 0x94,
             PLAYER_ID = Widgets.BASE_ID + 0x95, PHOTOS_ID = Widgets.BASE_ID + 0x96, TIPS_ID = Widgets.BASE_ID + 0x97,
-            MUSIC_ID = Widgets.BASE_ID + 0x98;
+            MUSIC_ID = Widgets.BASE_ID + 0x98, FILES_ID = Widgets.BASE_ID + 0x99;
     private BrowserApp browser;
 
     /// El botón del menú (o mirar el borde de la mano): abre o cierra el inicio delante tuyo
@@ -1209,6 +1219,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
                     app("photo", "Fotos", 0xFFFFB347, 0xFFFF5E9C, PHOTOS_ID),
                     app("music", "Música", 0xFFFF6A86, 0xFFFA233B, MUSIC_ID),
+                    app("folder", "Archivos", 0xFF6FB8FF, 0xFF2F7BEA, FILES_ID),
                     app("bulb", "Consejos", 0xFFFFDE73, 0xFFF5B700, TIPS_ID),
             };
         }
@@ -1256,7 +1267,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                         });
                 return;
             }
-            if (id == TV_ID || (id >= GAMES_ID && id <= MUSIC_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
+            if (id == TV_ID || (id >= GAMES_ID && id <= FILES_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
             if (id == TV_ID) closeTv();
             else if (id == Widgets.GROUP_ID) setWidgetsHidden(true);
             else if (id >= Widgets.BASE_ID && id < Widgets.BASE_ID + 0x100) closePanel(id);
@@ -1469,6 +1480,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     // ---------------------------------------------------------------- lo que suena y las fotos
     private PhotosApp photos;
     private MusicApp musicApp;
+    private FilesApp filesApp;
     private java.util.function.Consumer<Boolean> photosAsk;
     private static final int PHOTOS_REQUEST = 77;
 
@@ -1714,7 +1726,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             int id;
             try { id = (int) Long.parseLong(k, 16); } catch (NumberFormatException e) { continue; }
             if (id == TV_ID) { restoreTv = true; any = true; continue; }
-            if (id < GAMES_ID || id > MUSIC_ID || id == PLAYER_ID || panels.containsKey(id)) continue;
+            if (id < GAMES_ID || id > FILES_ID || id == PLAYER_ID || panels.containsKey(id)) continue;
             openApp(id);
             nativeRestorePanel(id);
             any = true;
@@ -1831,8 +1843,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void openApp(int id) {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
-        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == TIPS_ID ? 900 : id == MUSIC_ID ? 420 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : id == SETTINGS_ID ? 940 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == MUSIC_ID ? 520 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
+        int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == TIPS_ID ? 900 : id == FILES_ID ? 860 : id == MUSIC_ID ? 420 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : id == SETTINGS_ID ? 940 : 560;
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == FILES_ID ? 580 : id == MUSIC_ID ? 520 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
         float dist = id == GAMES_ID || id == BROWSER_ID || id == PHOTOS_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : id == PLAYER_ID ? 1.1f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
@@ -1861,6 +1873,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         // (de tamaño fijo: van enteras; showCropped es para las de tamaño libre, y acá quedaban de 0 × 0, invisibles)
         if (id == TIPS_ID) { show(p, new TipsApp(p.pres.getContext()).view()); return; }
         if (id == MUSIC_ID) { musicApp = new MusicApp(p.pres.getContext()); show(p, musicApp.view()); return; }
+        if (id == FILES_ID) { filesApp = new FilesApp(p.pres.getContext()); show(p, filesApp.view()); return; }
         if (id == PHOTOS_ID) {
             photos = new PhotosApp(p.pres.getContext(), new PhotosApp.Host() {
                 @Override public void askQuestPhotos(java.util.function.Consumer<Boolean> ok) { askPhotos(ok); }
@@ -2005,6 +2018,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (id == BROWSER_ID) mediaChanged();
         if (id == PHOTOS_ID && photos != null) { photos.destroy(); photos = null; }
         if (id == MUSIC_ID && musicApp != null) { musicApp.dispose(); musicApp = null; }
+        if (id == FILES_ID && filesApp != null) { filesApp.dispose(); filesApp = null; }
         if (id == SETTINGS_ID && settingsApp != null) { settingsApp.dispose(); settingsApp = null; }
         if (id == BROWSER_ID || id == NOTES_ID) { if (KeyboardUi.local != null) { KeyboardUi.local = null; closeKeyboard(); } }
         Panel p = panels.remove(id);

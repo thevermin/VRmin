@@ -1055,5 +1055,32 @@ final class I18nEn {
         m.put("Bajar", "Download");
         m.put("No se pudo bajar el espacio", "Couldn't download the space");
         m.put("Revisá la conexión a internet del visor y probá de nuevo.", "Check the headset's internet connection and try again.");
+        // La app Archivos
+        m.put("Archivos", "Files");
+        m.put("Descargas", "Downloads");
+        m.put("Películas", "Movies");
+        m.put("Imágenes", "Pictures");
+        m.put("Documentos", "Documents");
+        m.put("Todo el visor", "Whole headset");
+        m.put("Arrastrá un archivo del Finder más allá del borde de la pantalla de la Mac para traerlo acá.", "Drag a file from the Finder past the edge of the Mac's screen to bring it here.");
+        m.put("Esta carpeta está vacía.", "This folder is empty.");
+        m.put("Sin permiso para ver esta carpeta.", "No permission to see this folder.");
+        m.put("Para ver todos los archivos del visor, VRmin necesita permiso.", "To see all the files on the headset, VRmin needs permission.");
+        m.put("Si el botón no abre los ajustes, en la Mac: adb shell appops set com.vrmin.app MANAGE_EXTERNAL_STORAGE allow", "If the button doesn't open the settings, on the Mac: adb shell appops set com.vrmin.app MANAGE_EXTERNAL_STORAGE allow");
+        m.put("Dar permiso", "Allow");
+        m.put("No se pudieron abrir los ajustes: usá el comando de adb.", "Couldn't open the settings: use the adb command.");
+        m.put("Instalar", "Install");
+        m.put("A la Mac", "To Mac");
+        m.put("Recibiendo «%s» · %d %%", "Receiving “%s” · %d %%");
+        m.put("«%s» llegó de la Mac", "“%s” arrived from the Mac");
+        m.put("No llegó «%s»", "“%s” didn't arrive");
+        m.put("Mandando «%s» · %d %%", "Sending “%s” · %d %%");
+        m.put("«%s» está en Descargas, en la Mac", "“%s” is in Downloads on the Mac");
+        m.put("No se pudo mandar «%s» a la Mac", "Couldn't send “%s” to the Mac");
+        m.put("Permití instalar apps y tocá Instalar de nuevo.", "Allow installing apps and tap Install again.");
+        m.put("Para instalar, en la Mac: adb shell appops set com.vrmin.app REQUEST_INSTALL_PACKAGES allow", "To install, on the Mac: adb shell appops set com.vrmin.app REQUEST_INSTALL_PACKAGES allow");
+        m.put("«%s» quedó instalada", "“%s” is installed");
+        m.put("No se instaló «%s»", "“%s” wasn't installed");
+        m.put("Instalando «%s»…", "Installing “%s”…");
     }
 }

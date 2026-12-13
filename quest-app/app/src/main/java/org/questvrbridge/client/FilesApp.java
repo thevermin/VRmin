@@ -1,0 +1,469 @@
+package org.questvrbridge.client;
+
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.SecureRandom;
+import java.text.DateFormat;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * VRmin OS: la app Archivos. A la izquierda las carpetas del visor; a la derecha lo que hay adentro. Un archivo se manda
+ * a la Mac (queda en su carpeta Descargas) y un APK se instala. Desde la Mac, un archivo que arrastrás en el Finder más
+ * allá del borde de la pantalla llega acá, a la carpeta que estás viendo.
+ * Los archivos viajan aparte de la conexión del visor (por el puerto de archivos de VRmin Host), así el video no se
+ * traba; cada uno con una clave que vale para ese archivo nomás.
+ */
+final class FilesApp {
+    private static final String[][] PLACES = {
+            {"down", "Descargas", Environment.DIRECTORY_DOWNLOADS},
+            {"play", "Películas", Environment.DIRECTORY_MOVIES},
+            {"photo", "Imágenes", Environment.DIRECTORY_PICTURES},
+            {"camera", "Cámara", Environment.DIRECTORY_DCIM},
+            {"panel", "Documentos", Environment.DIRECTORY_DOCUMENTS},
+            {"music", "Música", Environment.DIRECTORY_MUSIC},
+            {"visor", "Todo el visor", ""},
+    };
+
+    // (lo que pasa con los archivos sigue aunque cierres la ventana)
+    private static final ExecutorService work = Executors.newSingleThreadExecutor();
+    private static final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static volatile String status = "";
+    private static volatile FilesApp live;
+    private static File current;   // (la carpeta que estás viendo: ahí llega lo que traés de la Mac)
+    private static int place = 0;
+
+    private final Context c;
+    private final LinearLayout root, sideList;
+    private final FrameLayout right;
+
+    FilesApp(Context c) {
+        this.c = c;
+        live = this;
+        if (current == null) current = placeDir(0);
+        root = new LinearLayout(c);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable g = WidgetKit.panel(c);
+        g.setCornerRadius(dp(36));
+        root.setBackground(g);
+        root.setClipToOutline(true);
+        LinearLayout side = new LinearLayout(c);
+        side.setOrientation(LinearLayout.VERTICAL);
+        side.setPadding(dp(18), dp(22), dp(14), dp(18));
+        GradientDrawable sg = new GradientDrawable();
+        sg.setColor(Color.argb(30, 0, 0, 0));
+        side.setBackground(sg);
+        TextView title = OsScreens.text(c, I18n.t("Archivos"), 26, true);
+        title.setPadding(dp(6), 0, 0, dp(12));
+        side.addView(title);
+        sideList = new LinearLayout(c);
+        sideList.setOrientation(LinearLayout.VERTICAL);
+        side.addView(sideList);
+        View fill = new View(c);
+        side.addView(fill, new LinearLayout.LayoutParams(-1, 0, 1f));
+        TextView hint = OsScreens.text(c, I18n.t("Arrastrá un archivo del Finder más allá del borde de la pantalla de la Mac para traerlo acá."), 12, false);
+        hint.setTextColor(WidgetKit.sub());
+        hint.setPadding(dp(6), 0, dp(4), 0);
+        side.addView(hint);
+        root.addView(side, new LinearLayout.LayoutParams(dp(230), -1));
+        right = new FrameLayout(c);
+        root.addView(right, new LinearLayout.LayoutParams(0, -1, 1f));
+        draw();
+    }
+
+    View view() { return root; }
+
+    void dispose() { if (live == this) live = null; }
+
+    // ------------------------------------------------------------------ carpetas
+
+    private static boolean allFiles() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager();
+    }
+
+    private static File placeDir(int i) {
+        File r = Environment.getExternalStorageDirectory();
+        return PLACES[i][2].isEmpty() ? r : new File(r, PLACES[i][2]);
+    }
+
+    /** Adónde llega lo que traés de la Mac: la carpeta que estás viendo (sin el permiso, la carpeta propia de VRmin) */
+    private static File target(Context c) {
+        if (allFiles() && current != null && current.canWrite()) return current;
+        if (allFiles()) return placeDir(0);
+        File own = new File(c.getExternalFilesDir(null), "Recibidos");
+        own.mkdirs();
+        return own;
+    }
+
+    private void draw() {
+        sideList.removeAllViews();
+        for (int i = 0; i < PLACES.length; i++) {
+            final int k = i;
+            sideList.addView(sideRow(PLACES[i][0], I18n.t(PLACES[i][1]), i == place, v -> { place = k; current = placeDir(k); draw(); }));
+        }
+        right.removeAllViews();
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(24), dp(22), dp(24), dp(16));
+        // arriba: volver, el nombre de la carpeta y lo que se está pasando
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        File base = placeDir(place);
+        if (current != null && !current.equals(base) && current.getParentFile() != null) {
+            TextView back = OsScreens.text(c, "‹", 28, true);
+            back.setPadding(dp(4), 0, dp(14), dp(2));
+            back.setClickable(true);
+            back.setOnClickListener(v -> { current = current.getParentFile(); draw(); });
+            head.addView(back);
+        }
+        TextView name = OsScreens.text(c, current == null || current.equals(base) ? I18n.t(PLACES[place][1]) : current.getName(), 22, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        head.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+        col.addView(head);
+        TextView st = OsScreens.text(c, status, 13, false);
+        st.setTextColor(WidgetKit.ACCENT);
+        st.setPadding(0, dp(4), 0, dp(8));
+        st.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        col.addView(st);
+        if (!allFiles()) col.addView(permissionCard());
+        LinearLayout rows = new LinearLayout(c);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        File[] list = current == null ? null : current.listFiles();
+        if (list == null || list.length == 0) {
+            TextView empty = OsScreens.text(c, allFiles() ? I18n.t("Esta carpeta está vacía.") : I18n.t("Sin permiso para ver esta carpeta."), 15, false);
+            empty.setTextColor(WidgetKit.sub());
+            empty.setPadding(dp(6), dp(18), 0, 0);
+            rows.addView(empty);
+        } else {
+            Arrays.sort(list, (a, b) -> a.isDirectory() != b.isDirectory() ? (a.isDirectory() ? -1 : 1)
+                    : a.getName().compareToIgnoreCase(b.getName()));
+            for (File f : list) if (!f.getName().startsWith(".")) rows.addView(row(f));
+        }
+        ScrollView sv = new ScrollView(c);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(rows);
+        col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        right.addView(col, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** Sin el permiso de todos los archivos: cómo darlo (una sola vez) */
+    private View permissionCard() {
+        LinearLayout k = new LinearLayout(c);
+        k.setOrientation(LinearLayout.VERTICAL);
+        k.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable b = new GradientDrawable();
+        b.setCornerRadius(dp(20));
+        b.setColor(Color.argb(26, 255, 255, 255));
+        k.setBackground(b);
+        k.addView(OsScreens.text(c, I18n.t("Para ver todos los archivos del visor, VRmin necesita permiso."), 15, true));
+        TextView how = OsScreens.text(c, I18n.t("Si el botón no abre los ajustes, en la Mac: adb shell appops set com.vrmin.app MANAGE_EXTERNAL_STORAGE allow"), 12, false);
+        how.setTextColor(WidgetKit.sub());
+        how.setPadding(0, dp(4), 0, dp(10));
+        k.addView(how);
+        k.addView(button(I18n.t("Dar permiso"), true, v -> {
+            try {
+                c.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + c.getPackageName()))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception e) { setStatus(I18n.t("No se pudieron abrir los ajustes: usá el comando de adb.")); }
+        }));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
+        k.setLayoutParams(lp);
+        return k;
+    }
+
+    /** Un archivo o carpeta: ícono, nombre, tamaño y fecha; a la derecha, mandarlo a la Mac (o instalarlo, si es un APK) */
+    private View row(File f) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable b = new GradientDrawable();
+        b.setCornerRadius(dp(16));
+        b.setColor(Color.TRANSPARENT);
+        r.setBackground(WidgetKit.hover(c, b, 16));
+        View ic = new View(c);
+        ic.setBackground(Icons.of(c, iconFor(f), 22, f.isDirectory() ? WidgetKit.ACCENT : WidgetKit.text()));
+        r.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        LinearLayout txt = new LinearLayout(c);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        txt.setPadding(dp(14), 0, dp(8), 0);
+        TextView n = OsScreens.text(c, f.getName(), 15, true);
+        n.setSingleLine(true);
+        n.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        txt.addView(n);
+        String sub = DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(f.lastModified()));
+        if (!f.isDirectory()) sub = size(f.length()) + " · " + sub;
+        TextView s = OsScreens.text(c, sub, 12, false);
+        s.setTextColor(WidgetKit.sub());
+        txt.addView(s);
+        r.addView(txt, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (f.isDirectory()) {
+            r.setClickable(true);
+            r.setOnClickListener(v -> { current = f; draw(); });
+        } else {
+            if (f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) r.addView(button(I18n.t("Instalar"), true, v -> install(c, f)));
+            View gap = new View(c);
+            r.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+            r.addView(button(I18n.t("A la Mac"), false, v -> sendToMac(f)));
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(2);
+        r.setLayoutParams(lp);
+        return r;
+    }
+
+    private static String iconFor(File f) {
+        if (f.isDirectory()) return "folder";
+        String n = f.getName().toLowerCase(Locale.ROOT);
+        if (n.matches(".*\\.(jpe?g|png|heic|webp|gif)$")) return "photo";
+        if (n.matches(".*\\.(mp4|mov|mkv|webm|avi)$")) return "play";
+        if (n.matches(".*\\.(mp3|m4a|wav|flac|ogg|aac)$")) return "music";
+        if (n.endsWith(".apk")) return "cube";
+        return "file";
+    }
+
+    private static String size(long b) {
+        if (b < 1024) return b + " B";
+        if (b < 1024 * 1024) return String.format(Locale.ROOT, "%.0f KB", b / 1024.0);
+        if (b < 1024L * 1024 * 1024) return String.format(Locale.ROOT, "%.1f MB", b / 1048576.0);
+        return String.format(Locale.ROOT, "%.2f GB", b / 1073741824.0);
+    }
+
+    private static void setStatus(String s) {
+        status = s;
+        ui.post(() -> { FilesApp a = live; if (a != null) a.draw(); });
+    }
+
+    // ------------------------------------------------------------------ con la Mac
+
+    /** La dirección de VRmin Host en la red (con el cable, la del cable: IPv6 entre corchetes) */
+    private static String macUrl(int port, String tok) {
+        Link.Mac m = Link.I.target();
+        if (m == null) return null;
+        String ip = m.ip.contains(":") ? "[" + m.ip.replace("%", "%25") + "]" : m.ip;
+        return "http://" + ip + ":" + port + "/f/" + tok;
+    }
+
+    private static HttpURLConnection open(String url) throws Exception {
+        Link.Mac m = Link.I.target();
+        URL u = new URL(url);
+        android.net.Network usb = UsbLink.I.net;
+        HttpURLConnection h = (HttpURLConnection) (m != null && m.usb && usb != null ? usb.openConnection(u) : u.openConnection());
+        h.setConnectTimeout(5000);
+        h.setReadTimeout(30000);
+        return h;
+    }
+
+    /** Llegan archivos que arrastraste desde la Mac: se bajan a la carpeta que estás viendo */
+    static void receive(Context c, JSONObject msg) {
+        JSONArray files = msg.optJSONArray("files");
+        int port = msg.optInt("port", 9102);
+        if (files == null) return;
+        final File dir = target(c);
+        for (int i = 0; i < files.length(); i++) {
+            JSONObject f = files.optJSONObject(i);
+            if (f == null) continue;
+            final String tok = f.optString("tok"), name = new File(f.optString("fname", "archivo")).getName();
+            final long total = f.optLong("fsize", 0);
+            work.execute(() -> {
+                File out = unique(dir, name);
+                try {
+                    String url = macUrl(port, tok);
+                    if (url == null) throw new Exception("sin Mac");
+                    HttpURLConnection h = open(url);
+                    if (h.getResponseCode() != 200) throw new Exception("HTTP " + h.getResponseCode());
+                    long got = 0, shown = 0;
+                    byte[] buf = new byte[256 << 10];
+                    try (InputStream in = h.getInputStream(); OutputStream o = new FileOutputStream(out)) {
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            o.write(buf, 0, n);
+                            got += n;
+                            if (got - shown > (4 << 20)) {
+                                shown = got;
+                                setStatus(String.format(I18n.t("Recibiendo «%s» · %d %%"), name, total > 0 ? (int) (got * 100 / total) : 0));
+                            }
+                        }
+                    }
+                    MediaScannerConnection.scanFile(c, new String[]{out.getAbsolutePath()}, null, null);
+                    setStatus(String.format(I18n.t("«%s» llegó de la Mac"), out.getName()));
+                    OsLog.i("Archivos: llegó de la Mac " + out.getName() + " (" + got + " bytes) a " + dir);
+                } catch (Exception e) {
+                    out.delete();
+                    setStatus(String.format(I18n.t("No llegó «%s»"), name));
+                    OsLog.i("Archivos: no llegó " + name + ": " + e);
+                }
+            });
+        }
+    }
+
+    /** Un archivo del visor a la Mac: queda en su carpeta Descargas */
+    private static void sendToMac(File f) {
+        final String name = f.getName();
+        work.execute(() -> {
+            try {
+                if (!Link.I.isConnected() && Link.I.target() == null) throw new Exception("sin Mac");
+                byte[] r = new byte[16];
+                new SecureRandom().nextBytes(r);
+                StringBuilder tok = new StringBuilder();
+                for (byte x : r) tok.append(String.format("%02x", x));
+                Link.I.send(new JSONObject().put("type", "files").put("op", "put").put("tok", tok.toString())
+                        .put("fname", name).put("fsize", f.length()).toString());
+                Thread.sleep(400);   // (que la Mac anote la clave antes de que llegue el archivo)
+                HttpURLConnection h = open(macUrl(9102, tok.toString()));
+                h.setRequestMethod("PUT");
+                h.setDoOutput(true);
+                h.setFixedLengthStreamingMode(f.length());
+                long sent = 0, shown = 0, total = Math.max(1, f.length());
+                byte[] buf = new byte[256 << 10];
+                try (InputStream in = new FileInputStream(f); OutputStream o = h.getOutputStream()) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        o.write(buf, 0, n);
+                        sent += n;
+                        if (sent - shown > (4 << 20)) { shown = sent; setStatus(String.format(I18n.t("Mandando «%s» · %d %%"), name, (int) (sent * 100 / total))); }
+                    }
+                }
+                if (h.getResponseCode() != 200) throw new Exception("HTTP " + h.getResponseCode());
+                setStatus(String.format(I18n.t("«%s» está en Descargas, en la Mac"), name));
+            } catch (Exception e) {
+                setStatus(String.format(I18n.t("No se pudo mandar «%s» a la Mac"), name));
+                OsLog.i("Archivos: no se pudo mandar " + name + ": " + e);
+            }
+        });
+    }
+
+    /** Instalar un APK: Android pide que lo confirmes (y, la primera vez, el permiso de instalar apps) */
+    private static void install(Context c, File f) {
+        if (!c.getPackageManager().canRequestPackageInstalls()) {
+            try {
+                c.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                setStatus(I18n.t("Permití instalar apps y tocá Instalar de nuevo."));
+            } catch (Exception e) {
+                setStatus(I18n.t("Para instalar, en la Mac: adb shell appops set com.vrmin.app REQUEST_INSTALL_PACKAGES allow"));
+            }
+            return;
+        }
+        final Context app = c.getApplicationContext();
+        work.execute(() -> {
+            try {
+                PackageInstaller pi = app.getPackageManager().getPackageInstaller();
+                int sid = pi.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+                try (PackageInstaller.Session s = pi.openSession(sid)) {
+                    try (InputStream in = new FileInputStream(f); OutputStream o = s.openWrite("app.apk", 0, f.length())) {
+                        byte[] buf = new byte[256 << 10];
+                        int n;
+                        while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                        s.fsync(o);
+                    }
+                    String action = app.getPackageName() + ".INSTALADO";
+                    app.registerReceiver(new BroadcastReceiver() {
+                        @Override public void onReceive(Context cx, Intent i) {
+                            int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                            if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                                Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                                if (ask != null) cx.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                                return;
+                            }
+                            cx.unregisterReceiver(this);
+                            setStatus(st == PackageInstaller.STATUS_SUCCESS ? String.format(I18n.t("«%s» quedó instalada"), f.getName())
+                                    : String.format(I18n.t("No se instaló «%s»"), f.getName()));
+                        }
+                    }, new IntentFilter(action), Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_NOT_EXPORTED : 0);
+                    PendingIntent done = PendingIntent.getBroadcast(app, sid, new Intent(action).setPackage(app.getPackageName()),
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                    s.commit(done.getIntentSender());
+                }
+                setStatus(String.format(I18n.t("Instalando «%s»…"), f.getName()));
+            } catch (Exception e) {
+                setStatus(String.format(I18n.t("No se instaló «%s»"), f.getName()));
+                OsLog.i("Archivos: no se instaló " + f.getName() + ": " + e);
+            }
+        });
+    }
+
+    /** «foto.jpg» ya está: «foto (1).jpg» */
+    private static File unique(File dir, String name) {
+        File f = new File(dir, name);
+        if (!f.exists()) return f;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; ; i++) { f = new File(dir, base + " (" + i + ")" + ext); if (!f.exists()) return f; }
+    }
+
+    // ------------------------------------------------------------------ piezas
+
+    private View button(String text, boolean primary, View.OnClickListener click) {
+        TextView t = OsScreens.text(c, text, 13, true);
+        t.setPadding(dp(14), dp(7), dp(14), dp(7));
+        GradientDrawable b = new GradientDrawable();
+        b.setCornerRadius(dp(16));
+        b.setColor(primary ? WidgetKit.ACCENT : Color.argb(40, 255, 255, 255));
+        if (primary) t.setTextColor(WidgetKit.ON_ACCENT);
+        t.setBackground(WidgetKit.hover(c, b, 16));
+        t.setClickable(true);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private View sideRow(String icon, String name, boolean on, View.OnClickListener click) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(10), dp(9), dp(10), dp(9));
+        GradientDrawable b = new GradientDrawable();
+        b.setCornerRadius(dp(16));
+        b.setColor(on ? Color.argb(46, 255, 255, 255) : Color.TRANSPARENT);
+        r.setBackground(WidgetKit.hover(c, b, 16));
+        View ic = new View(c);
+        ic.setBackground(Icons.of(c, icon, 20, on ? WidgetKit.ACCENT : WidgetKit.text()));
+        r.addView(ic, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        TextView t = OsScreens.text(c, name, 15, true);
+        t.setPadding(dp(12), 0, 0, 0);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        r.setClickable(true);
+        r.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(2);
+        r.setLayoutParams(lp);
+        return r;
+    }
+
+    private int dp(float v) { return WidgetKit.dp(c, v); }
+}

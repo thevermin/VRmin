@@ -1961,6 +1961,13 @@ Java_org_questvrbridge_client_VrActivity_nativeDestroyPanel(JNIEnv *, jclass, ji
     }
 }
 
+// VRmin OS: una ventana que queda agarrada por el mouse hasta que soltás el botón (Archivos, al traer un archivo de la Mac)
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeMouseGrab(JNIEnv *, jclass, jint id) {
+    g_tearId = (int)id;
+    g_tearUntil = (long long)nowMs() + 4000;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSend(JNIEnv *env, jclass, jstring js) {
     const char *c = env->GetStringUTFChars(js, nullptr);
@@ -2150,7 +2157,7 @@ static void networkLoop() {
                     // VRmin OS: las notas y la música de la Mac, y una ventana de la Mac que arrastraste al visor (las
                     // maneja la parte Java; antes estas no le llegaban: las notas y la música nunca se veían)
                     else if (t.find("\"type\":\"notes\"") != std::string::npos || t.find("\"type\":\"music\"") != std::string::npos
-                             || t.find("\"type\":\"tear\"") != std::string::npos) {
+                             || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos) {
                         if (t.find("\"type\":\"tear\"") != std::string::npos) { g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000; }
                         javaPacket(buf.data(), n);
                     }

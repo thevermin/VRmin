@@ -41,6 +41,8 @@ final class Link {
     static volatile java.util.function.Consumer<JSONObject> vkey;
     /** VRmin OS: arrastraste una ventana de la Mac al visor (su número, app, título y tamaño) */
     static volatile java.util.function.Consumer<JSONObject> tear;
+    /** VRmin OS: archivos que arrastraste desde la Mac (sus claves para bajarlos) */
+    static volatile java.util.function.Consumer<JSONObject> files;
     /** VRmin OS: las fotos de la Mac (tipo 1 miniatura · 2 foto · 3 profundidad, su id y la imagen) y sus respuestas de texto */
     interface PhotoSink { void image(int kind, String id, byte[] img); void text(JSONObject o); }
     static volatile PhotoSink photos;
@@ -491,6 +493,7 @@ final class Link {
                 Runnable r = macMusicChanged; if (r != null) ui.post(r);
                 return;
             }
+            if ("files".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = files; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("tear".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = tear; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }

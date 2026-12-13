@@ -230,6 +230,14 @@ final class Icons {
                         c.drawCircle(12 + 4.2f * (float) Math.cos(an), 12 + 4.2f * (float) Math.sin(an), 3.4f, stroke);
                     }
                     break;
+                case "folder":   // VRmin OS: una carpeta (la pestaña arriba a la izquierda)
+                    rrect(c, 2.5f, 7, 21.5f, 19.5f, 2.5f); line(c, 2.5f, 9, 2.5f, 6.5f);
+                    line(c, 2.5f, 6.5f, 4.5f, 4.5f); line(c, 4.5f, 4.5f, 9, 4.5f); line(c, 9, 4.5f, 11, 7);
+                    break;
+                case "file":   // VRmin OS: un archivo (la esquina doblada)
+                    line(c, 6, 3, 14, 3); line(c, 14, 3, 19, 8); line(c, 19, 8, 19, 21); line(c, 19, 21, 6, 21); line(c, 6, 21, 6, 3);
+                    line(c, 14, 3, 14, 8); line(c, 14, 8, 19, 8);
+                    break;
                 case "music":   // música: una corchea doble
                     line(c, 9, 17, 9, 6); line(c, 18, 15, 18, 4.5f); line(c, 9, 6, 18, 4.5f);
                     dot(c, 7, 17.5f, 2.4f); dot(c, 16, 15.5f, 2.4f);
