@@ -65,6 +65,10 @@ final class FilesApp {
     private static volatile FilesApp live;
     private static File current;   // (la carpeta que estás viendo: ahí llega lo que traés de la Mac)
     private static int place = 0;
+    private static File viewing;              // (una foto o un video abierto)
+    private static File clip; private static boolean clipCut;   // (lo que copiaste o cortaste, para pegarlo en otra carpeta)
+    private static String expanded, askDelete;                  // (el archivo con sus acciones a la vista; el que preguntás si borrar)
+    private android.media.MediaPlayer player;
 
     private final Context c;
     private final LinearLayout root, sideList;
@@ -106,7 +110,9 @@ final class FilesApp {
 
     View view() { return root; }
 
-    void dispose() { if (live == this) live = null; }
+    void dispose() { stopPlayer(); if (live == this) live = null; }
+
+    private void stopPlayer() { if (player != null) { try { player.release(); } catch (Exception ignored) { } player = null; } }
 
     // ------------------------------------------------------------------ carpetas
 
@@ -135,6 +141,8 @@ final class FilesApp {
             sideList.addView(sideRow(PLACES[i][0], I18n.t(PLACES[i][1]), i == place, v -> { place = k; current = placeDir(k); draw(); }));
         }
         right.removeAllViews();
+        stopPlayer();
+        if (viewing != null) { drawViewer(); return; }
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(24), dp(22), dp(24), dp(16));
@@ -154,6 +162,12 @@ final class FilesApp {
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         head.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (clip != null) {   // (pegar acá lo que copiaste o cortaste)
+            head.addView(button(String.format(I18n.t("Pegar «%s»"), clip.getName()), true, v -> paste()));
+            View g = new View(c);
+            head.addView(g, new LinearLayout.LayoutParams(dp(6), 1));
+            head.addView(button("×", false, v -> { clip = null; draw(); }));
+        }
         col.addView(head);
         TextView st = OsScreens.text(c, status, 13, false);
         st.setTextColor(WidgetKit.ACCENT);
@@ -233,19 +247,178 @@ final class FilesApp {
         s.setTextColor(WidgetKit.sub());
         txt.addView(s);
         r.addView(txt, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (f.isDirectory()) {
-            r.setClickable(true);
-            r.setOnClickListener(v -> { current = f; draw(); });
-        } else {
-            if (f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) r.addView(button(I18n.t("Instalar"), true, v -> install(c, f)));
-            View gap = new View(c);
-            r.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
-            r.addView(button(I18n.t("A la Mac"), false, v -> sendToMac(f)));
-        }
+        r.setClickable(true);
+        if (f.isDirectory()) r.setOnClickListener(v -> { current = f; expanded = null; draw(); });
+        else r.setOnClickListener(v -> {
+            String ic = iconFor(f);
+            if (ic.equals("photo") || ic.equals("play")) { viewing = f; draw(); }
+            else if (ic.equals("cube")) install(c, f);
+            else { expanded = f.getAbsolutePath(); draw(); }
+        });
+        final String path = f.getAbsolutePath();
+        r.addView(button("⋯", false, v -> { expanded = path.equals(expanded) ? null : path; askDelete = null; draw(); }));
+        LinearLayout box = new LinearLayout(c);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(r, new LinearLayout.LayoutParams(-1, -2));
+        if (path.equals(expanded)) box.addView(actions(f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(2);
-        r.setLayoutParams(lp);
-        return r;
+        box.setLayoutParams(lp);
+        return box;
+    }
+
+    /** Lo que se puede hacer con un archivo o carpeta (o, si tocaste Borrar, la pregunta) */
+    private View actions(File f) {
+        LinearLayout a = new LinearLayout(c);
+        a.setOrientation(LinearLayout.HORIZONTAL);
+        a.setGravity(Gravity.CENTER_VERTICAL);
+        a.setPadding(dp(46), dp(2), dp(10), dp(10));
+        if (f.getAbsolutePath().equals(askDelete)) {
+            TextView q = OsScreens.text(c, String.format(I18n.t("¿Borrar «%s»? No se puede deshacer."), f.getName()), 13, false);
+            q.setTextColor(WidgetKit.sub());
+            a.addView(q, new LinearLayout.LayoutParams(0, -2, 1f));
+            add(a, button(I18n.t("Cancelar"), false, v -> { askDelete = null; draw(); }));
+            add(a, button(I18n.t("Borrar"), true, v -> { askDelete = null; expanded = null; delete(f); }));
+            return a;
+        }
+        if (!f.isDirectory()) {
+            if (f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) add(a, button(I18n.t("Instalar"), true, v -> install(c, f)));
+            add(a, button(I18n.t("A la Mac"), false, v -> sendToMac(f)));
+        }
+        add(a, button(I18n.t("Copiar"), false, v -> { clip = f; clipCut = false; expanded = null; draw(); }));
+        add(a, button(I18n.t("Cortar"), false, v -> { clip = f; clipCut = true; expanded = null; draw(); }));
+        add(a, button(I18n.t("Borrar"), false, v -> { askDelete = f.getAbsolutePath(); draw(); }));
+        return a;
+    }
+
+    private void add(LinearLayout a, View b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.rightMargin = dp(6);
+        a.addView(b, lp);
+    }
+
+    /** Una foto o un video, en grande; arriba, volver a la carpeta */
+    private void drawViewer() {
+        final File f = viewing;
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(18), dp(20), dp(18));
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = OsScreens.text(c, "‹", 28, true);
+        back.setPadding(dp(4), 0, dp(14), dp(2));
+        back.setClickable(true);
+        back.setOnClickListener(v -> { viewing = null; draw(); });
+        head.addView(back);
+        TextView name = OsScreens.text(c, f.getName(), 18, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        head.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+        col.addView(head);
+        FrameLayout stage = new FrameLayout(c);
+        GradientDrawable sb = new GradientDrawable();
+        sb.setCornerRadius(dp(22));
+        sb.setColor(Color.argb(60, 0, 0, 0));
+        stage.setBackground(sb);
+        stage.setClipToOutline(true);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        slp.topMargin = dp(10);
+        col.addView(stage, slp);
+        if (iconFor(f).equals("photo")) {
+            android.widget.ImageView iv = new android.widget.ImageView(c);
+            iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+            stage.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+            work.execute(() -> {   // (achicada a lo que se ve: una foto de 48 MP no entra en memoria)
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                int k = 1;
+                while (Math.max(o.outWidth, o.outHeight) / k > 2048) k *= 2;
+                o = new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = k;
+                final android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                ui.post(() -> { if (viewing == f) iv.setImageBitmap(b); });
+            });
+        } else {
+            // un video: tocalo para pausar o seguir
+            android.view.TextureView tv = new android.view.TextureView(c);
+            stage.addView(tv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            tv.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
+                    try {
+                        stopPlayer();
+                        player = new android.media.MediaPlayer();
+                        player.setDataSource(f.getAbsolutePath());
+                        player.setSurface(new android.view.Surface(st));
+                        player.setOnVideoSizeChangedListener((mp, vw, vh) -> {   // (sin deformarlo: entra entero en el lugar)
+                            if (vw <= 0 || vh <= 0) return;
+                            float k = Math.min((float) stage.getWidth() / vw, (float) stage.getHeight() / vh);
+                            tv.setLayoutParams(new FrameLayout.LayoutParams(Math.round(vw * k), Math.round(vh * k), Gravity.CENTER));
+                        });
+                        player.setOnPreparedListener(android.media.MediaPlayer::start);
+                        player.prepareAsync();
+                    } catch (Exception e) { setStatus(String.format(I18n.t("No se puede abrir «%s»"), f.getName())); }
+                }
+                @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) { }
+                @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) { stopPlayer(); return true; }
+                @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) { }
+            });
+            stage.setClickable(true);
+            stage.setOnClickListener(v -> { if (player != null) { if (player.isPlaying()) player.pause(); else player.start(); } });
+        }
+        right.addView(col, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    // ------------------------------------------------------------------ copiar, cortar, pegar, borrar
+
+    private void paste() {
+        final File src = clip, dir = current;
+        final boolean cut = clipCut;
+        if (src == null || dir == null) return;
+        if (src.isDirectory() && (dir.equals(src) || dir.getAbsolutePath().startsWith(src.getAbsolutePath() + "/"))) {
+            setStatus(I18n.t("No se puede pegar una carpeta adentro de sí misma.")); return;
+        }
+        clip = null;
+        work.execute(() -> {
+            File out = unique(dir, src.getName());
+            try {
+                boolean moved = cut && src.renameTo(out);   // (en el mismo disco, mover es solo cambiarle el lugar)
+                if (!moved) { copy(src, out); if (cut) deleteAll(src); }
+                MediaScannerConnection.scanFile(c, new String[]{out.getAbsolutePath(), src.getAbsolutePath()}, null, null);
+                setStatus(String.format(cut ? I18n.t("«%s» movido") : I18n.t("«%s» copiado"), out.getName()));
+            } catch (Exception e) {
+                setStatus(String.format(I18n.t("No se pudo pegar «%s»"), src.getName()));
+                log("Archivos: no se pudo pegar " + src + ": " + e);
+            }
+        });
+    }
+
+    private static void copy(File src, File dst) throws Exception {
+        if (src.isDirectory()) {
+            if (!dst.mkdirs() && !dst.isDirectory()) throw new Exception("no se pudo crear " + dst);
+            File[] l = src.listFiles();
+            if (l != null) for (File x : l) copy(x, new File(dst, x.getName()));
+            return;
+        }
+        byte[] buf = new byte[256 << 10];
+        try (InputStream in = new FileInputStream(src); OutputStream o = new FileOutputStream(dst)) {
+            int n;
+            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+        }
+    }
+
+    private void delete(File f) {
+        work.execute(() -> {
+            boolean ok = deleteAll(f);
+            MediaScannerConnection.scanFile(c, new String[]{f.getAbsolutePath()}, null, null);
+            setStatus(String.format(ok ? I18n.t("«%s» borrado") : I18n.t("No se pudo borrar «%s»"), f.getName()));
+        });
+    }
+
+    private static boolean deleteAll(File f) {
+        if (f.isDirectory()) { File[] l = f.listFiles(); if (l != null) for (File x : l) deleteAll(x); }
+        return f.delete();
     }
 
     private static String iconFor(File f) {

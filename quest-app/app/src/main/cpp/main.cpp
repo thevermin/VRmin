@@ -2418,6 +2418,7 @@ struct App {
                      // VRmin OS: ventanas pegadas. grabGroup: se agarró la píldora del grupo (gpv: su punto, que se mueve);
                      // snapTo/snapSide: dónde se está pegando la ventana que movés
                      bool grabGroup = false; int glue = 0; float gpv[3] = {0, 0, 0}; XrQuaternionf gpq{0, 0, 0, 1};
+                     float gMid[3] = {0, 0, 0}; XrQuaternionf gpq0{0, 0, 0, 1};   // (desde dónde te mira el grupo, respecto de la píldora, y cómo estaba al agarrarlo)
                      float snapOff[2] = {0, 0}, gUp = 0;
                      std::vector<std::pair<int, XrPosef>> gRel;
                      int snapTo = -1, snapSide = 0;
@@ -2603,8 +2604,10 @@ void main() {
         //  la mitad de resolución: hace falta un píxel entero de margen, no medio —con medio, arriba seguía verde—)
         // (arriba, en la muesca de las MacBook, la Mac manda las dos primeras filas sin color —verde—: se usa la
         //  tercera; no se nota, es la parte de arriba de la barra de menú)
+        // (VRmin OS: también a los costados llega un píxel sin color: con lo negro de la Mac al borde, el vidrio se veía
+        //  con una línea verde —medido en un video del visor: el último píxel verde, el siguiente bien—)
         highp vec2 h = 1.0 / vec2(textureSize(tex, 0));
-        tc = clamp(tc, vec2(off, offY) + h * vec2(1.0, 2.5), vec2(off + sx, offY + sy) - h * vec2(1.0, 2.5));
+        tc = clamp(tc, vec2(off, offY) + h * 2.5, vec2(off + sx, offY + sy) - h * 2.5);
     }
     vec4 t4 = videoSample(tc);
     float ka = 1.0;
@@ -2614,9 +2617,6 @@ void main() {
         ka = mix(1.0, ka, keyOpa);
     }
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
-    // (la pantalla de la Mac: lo que llega sin datos —Y, U y V en 0, la franja de la muesca con una app a pantalla
-    //  completa— se decodifica como este verde, rojo y azul justo en 0; ningún video real lo da: es negro)
-    if (!stereo && keyOn < 0.5 && t4.r < 0.01 && t4.b < 0.01 && t4.g > 0.2 && t4.g < 0.6) c = vec3(0.0);
     if (filt > 0.5 && uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w) {
         if (!sgsr && adj.w > 0.0) {
             vec3 b = (videoSample(tc + vec2(texel.x, 0.0)).rgb + videoSample(tc - vec2(texel.x, 0.0)).rgb
@@ -4026,7 +4026,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                             for (int k = 0; k < 3; k++) H.lastWrist[k] = wp[k];
                             H.lastWristT = t;
                         }
-                        const float grow = 0.0015f + std::min(0.025f, H.speed * 0.014f);
+                        const float grow = 0.003f + std::min(0.025f, H.speed * 0.014f);   // (VRmin OS: 3 mm quieta —con 1,5 se cortaban las puntas de los dedos—)
                         bool okSkin = XR_SUCCEEDED(g_rh.getVB(H.mesh, &vb)) && vb && vc == H.basePos.size() && skinHand(H, use, grow, vb, nullptr);
                         g_rh.endVB(H.mesh);
                         if (okSkin) {
@@ -9090,6 +9090,17 @@ static XrPosef gluePivot(const UiPanel *m) {
     return P;
 }
 /// Acomoda todas las ventanas del grupo según el punto de referencia (y la curva)
+/// VRmin OS: la ventana principal de un grupo de dos (la pantalla de la Mac, o la más grande): ella es el centro —la curva
+/// y la inclinación salen de ella, y el grupo te mira desde ella—. Con tres o más, el centro es el medio del grupo.
+static UiPanel *groupMain(int glue) {
+    UiPanel *a = nullptr, *b = nullptr; int n = 0;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { if (n == 0) a = m; else b = m; n++; }
+    if (n != 2) return nullptr;
+    if (a->tv) return a;
+    if (b->tv) return b;
+    return a->wm * a->hm >= b->wm * b->hm ? a : b;
+}
+
 static void glueLayout(int glue, const XrPosef &P) {
     const float R = g_groupR[glue];
     // (la fila del medio del grupo queda derecha; las de arriba y abajo se inclinan hacia ella —hacia vos—. Una sola
@@ -9098,6 +9109,7 @@ static void glueLayout(int glue, const XrPosef &P) {
         float y0 = 1e9f, y1 = -1e9f;
         for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2); }
         g_groupEye[glue] = y0 < y1 ? (y0 + y1) / 2 : 0.f;
+        if (UiPanel *mm = groupMain(glue)) g_groupEye[glue] = mm->gy;   // (de a dos: la principal queda derecha)
     }
     const float eye = g_groupEye[glue];
     for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->pose = poseMul(P, glueLocal(m->gx, m->gy, R, eye));
@@ -9212,7 +9224,8 @@ static void glueToggleCurve(int glue, const float head[3]) {
     float x0 = 1e9f, x1 = -1e9f;
     for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); }
     // (el nuevo centro, a la altura de tus ojos: ahí la curva no inclina nada, así no salta al empezar)
-    const float cx = (x0 + x1) / 2, ey = g_groupEye[glue];
+    UiPanel *mm = groupMain(glue);
+    const float cx = mm ? mm->gx : (x0 + x1) / 2, ey = g_groupEye[glue];   // (de a dos: el centro es la principal)
     const XrPosef Pc = poseMul(P, glueLocal(cx, ey, R0, ey));
     for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { m->gx -= cx; m->gy -= ey; }
     g_groupEye[glue] = 0;
@@ -9439,8 +9452,17 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             UiPanel *tp = nullptr;
             for (UiPanel *p : g_ui) if (p->id == g_tearId.load() && !p->dead) tp = p;
             if (tp) {
-                const float T = 1.3f;
-                tp->pose.position = {r.o[0] + r.d[0] * T, r.o[1] + r.d[1] * T, r.o[2] + r.d[2] * T};
+                // (a la distancia de la pantalla de la Mac —a 1,3 m quedaba delante de ella, tapándola— y agarrada de su
+                //  barra de arriba, como la agarrabas en la Mac: la ventana cuelga debajo del puntero)
+                float T = 1.3f;
+                for (UiPanel *q : g_ui) if (q->tv && !q->dead) {
+                    const float dx = q->pose.position.x - r.o[0], dy = q->pose.position.y - r.o[1], dz = q->pose.position.z - r.o[2];
+                    T = std::min(3.f, std::max(0.8f, sqrtf(dx * dx + dy * dy + dz * dz)));
+                }
+                const float up[3] = {0, 1, 0};
+                float ay[3]; rotate(tp->pose.orientation, up, ay);
+                const float hang = std::max(0.f, tp->hm * 0.5f - 0.03f);
+                tp->pose.position = {r.o[0] + r.d[0] * T - ay[0] * hang, r.o[1] + r.d[1] * T - ay[1] * hang, r.o[2] + r.d[2] * T - ay[2] * hang};
                 if (g_mouseBtn & 1) {
                     if (hp.down >= 0) { javaPointer(hp.down, 3, 0, 0, 0); hp.down = -1; }
                     hp.trig = true; hp.grabGroup = false; hp.snapTo = -1;
@@ -9448,7 +9470,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
                     hp.gw0 = tp->wm; hp.gh0 = tp->hm;
                     { float dx = tp->pose.position.x - hpos[0], dz = tp->pose.position.z - hpos[2]; hp.gd0 = std::max(0.3f, sqrtf(dx * dx + dz * dz)); }
-                    hp.off[0] = hp.off[1] = hp.off[2] = 0;
+                    for (int a = 0; a < 3; a++) hp.off[a] = -ay[a] * hang;
                 } else saveLayout(tp);
                 sendLog("Ventana de la Mac traída al visor (%x)", tp->id);
                 g_tearId = -1;
@@ -9555,7 +9577,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     for (int a = 0; a < 3; a++) hp.gpv[a] += (tgt[a] - hp.gpv[a]) * k;
                     // (el grupo te mira desde el medio —su píldora—, girando de a poco)
                     // (mirándote desde el medio de las ventanas, no desde la píldora: si no, quedaban inclinadas)
-                    const float mid[3] = {hp.gpv[0], hp.gpv[1] + hp.gUp, hp.gpv[2]};
+                    float mo[3]; rotate(qmulq(hp.gpq, qconj(hp.gpq0)), hp.gMid, mo);
+                    const float mid[3] = {hp.gpv[0] + mo[0], hp.gpv[1] + mo[1], hp.gpv[2] + mo[2]};
                     hp.gpq = qnlerp(hp.gpq, facingTilt(mid, hpos), k);
                     const XrQuaternionf pq = hp.gpq;
                     for (auto &mr : hp.gRel) for (UiPanel *m : g_ui) if (m->id == mr.first && !m->dead) {
@@ -9710,7 +9733,9 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // (la misma referencia con la que el grupo te mira mientras lo movés —el medio de las ventanas mirando tu cabeza—:
             //  con la de la píldora, que va inclinada, el grupo entero se iba inclinando hacia tu pecho)
             hp.gUp = gp.up;
-            { const float mid[3] = {gp.c[0], gp.c[1] + gp.up, gp.c[2]}; hp.gpq = facingTilt(mid, hpos); }
+            { float mid[3] = {gp.c[0], gp.c[1] + gp.up, gp.c[2]};
+              if (UiPanel *mm = groupMain(gp.glue)) { mid[0] = mm->pose.position.x; mid[1] = mm->pose.position.y; mid[2] = mm->pose.position.z; }   // (de a dos: desde la principal)
+              hp.gpq = facingTilt(mid, hpos); hp.gpq0 = hp.gpq; hp.gMid[0] = mid[0] - gp.c[0]; hp.gMid[1] = mid[1] - gp.c[1]; hp.gMid[2] = mid[2] - gp.c[2]; }
             const XrQuaternionf pqi = qconj(hp.gpq);
             hp.gRel.clear();
             for (UiPanel *m : g_ui) if (m->glue == gp.glue && !m->dead) {

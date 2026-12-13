@@ -1082,5 +1082,17 @@ final class I18nEn {
         m.put("«%s» quedó instalada", "“%s” is installed");
         m.put("No se instaló «%s»", "“%s” wasn't installed");
         m.put("Instalando «%s»…", "Installing “%s”…");
+        m.put("La podés volver a abrir desde Mac, en el Inicio.", "You can open it again from Mac, on the Home screen.");
+        m.put("Pegar «%s»", "Paste “%s”");
+        m.put("¿Borrar «%s»? No se puede deshacer.", "Delete “%s”? This can't be undone.");
+        m.put("Copiar", "Copy");
+        m.put("Cortar", "Cut");
+        m.put("No se puede abrir «%s»", "Can't open “%s”");
+        m.put("No se puede pegar una carpeta adentro de sí misma.", "A folder can't be pasted inside itself.");
+        m.put("«%s» movido", "“%s” moved");
+        m.put("«%s» copiado", "“%s” copied");
+        m.put("No se pudo pegar «%s»", "Couldn't paste “%s”");
+        m.put("«%s» borrado", "“%s” deleted");
+        m.put("No se pudo borrar «%s»", "Couldn't delete “%s”");
     }
 }

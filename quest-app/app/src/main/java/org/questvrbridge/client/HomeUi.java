@@ -29,6 +29,10 @@ final class HomeUi {
         Item off() { enabled = false; return this; }
         Item image(android.graphics.Bitmap b) { image = b; return this; }
         Item info(String[] i) { info = i; return this; }
+        /** VRmin OS: un espacio que no está en el visor: en gris (-1 = está; 0 a 100 = bajándose, se llena de color de abajo
+         *  hacia arriba; 101 = todavía no se bajó: gris con el ícono de bajar) */
+        int dl = -1;
+        Item dl(int v) { dl = v; return this; }
     }
 
     interface Tabs { void show(int tab); }
@@ -196,6 +200,8 @@ final class HomeUi {
         private final Item it;
         private final TextView label;
         private final android.graphics.drawable.Drawable glyph;
+        private android.graphics.Paint gray;                   // (VRmin OS: un espacio sin bajar, en gris)
+        private android.graphics.drawable.Drawable dlIcon;     // (y su ícono de bajar)
         private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
                 shine = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
                 rim = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),
@@ -266,7 +272,31 @@ final class HomeUi {
                     fill.setAlpha(150);
                 }
             }
-            cv.drawCircle(cx, cy, rr, fill);
+            if (it.image != null && it.dl >= 0) {
+                // VRmin OS: sin bajar, en gris; bajándose, el color sube como un líquido
+                if (gray == null) {
+                    gray = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                    android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+                    cm.setSaturation(0f);
+                    gray.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+                    gray.setAlpha(190);
+                }
+                gray.setShader(fill.getShader());
+                cv.drawCircle(cx, cy, rr, gray);
+                if (it.dl <= 100) {
+                    cv.save();
+                    cv.clipRect(cx - rr, cy + rr - 2 * rr * it.dl / 100f, cx + rr, cy + rr);
+                    cv.drawCircle(cx, cy, rr, fill);
+                    cv.restore();
+                } else {
+                    if (dlIcon == null) dlIcon = Icons.of(getContext(), "down", 24, Color.WHITE);
+                    float gs = rr * 0.7f;
+                    shadow.setAlpha(70);
+                    cv.drawCircle(cx, cy, gs * 0.75f, shadow);
+                    dlIcon.setBounds(Math.round(cx - gs / 2), Math.round(cy - gs / 2), Math.round(cx + gs / 2), Math.round(cy + gs / 2));
+                    dlIcon.draw(cv);
+                }
+            } else cv.drawCircle(cx, cy, rr, fill);
             // el dibujo: se corre un poco hacia donde apuntás (está «adelante» del fondo)
             if (it.image == null) {
                 float gs = rr * 0.9f, off = dp(getContext(), 5) * lift;

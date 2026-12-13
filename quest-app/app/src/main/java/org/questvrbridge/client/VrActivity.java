@@ -1206,7 +1206,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     inf = new String[]{inf[0], inf[1] + "\n" + String.format(I18n.t("Se baja al elegirlo (%d MB)"), Panos.sizeMb(e))};
                 String nm = pct != null ? String.format(I18n.t("Bajando %d %%"), pct) : Panos.name(e);
                 items[k] = new HomeUi.Item(e == Panos.ROOM ? "eye" : "mountain", nm, e == env, () -> { pickEnvironment(e); showHome(p); })
-                        .image(Panos.thumb(this, e)).info(inf);
+                        .image(Panos.thumb(this, e)).info(inf).dl(pct != null ? pct : Panos.available(this, e) ? -1 : 101);
             }
         } else {
             // Las apps, como en visionOS (las que todavía no andan, apagadas)
@@ -1265,6 +1265,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                             closeWindow(WindowUi.MONITOR_ID);
                             closeTv();
                         });
+                return;
+            }
+            // (sola, también se pregunta: cerrarla sin querer corta lo que estabas haciendo en la Mac)
+            if (id == TV_ID) {
+                alertUnder = TV_ID;
+                showAlert(3, I18n.t("¿Cerrar la pantalla de la Mac?"), I18n.t("La podés volver a abrir desde Mac, en el Inicio."),
+                        I18n.t("Cancelar"), I18n.t("Cerrar"), () -> { rememberWin(TV_ID, false); closeTv(); });
                 return;
             }
             if (id == TV_ID || (id >= GAMES_ID && id <= FILES_ID)) rememberWin(id, false);   // (la cerraste: la próxima vez no vuelve)
