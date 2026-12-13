@@ -3478,7 +3478,6 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             cfg.width = max(2, Int(pixW * scale) & ~1)
             cfg.height = max(2, Int(pixH * scale) & ~1)
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
-            cfg.backgroundColor = CGColor(gray: 0, alpha: 1)   // (lo que no tiene nada —la franja de la muesca—, negro y no vacío: si no, en el visor se veía verde)
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
             cfg.showsCursor = true
             cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
