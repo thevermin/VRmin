@@ -250,9 +250,9 @@ final class FilesApp {
         r.setClickable(true);
         if (f.isDirectory()) r.setOnClickListener(v -> { current = f; expanded = null; draw(); });
         else r.setOnClickListener(v -> {
-            String ic = iconFor(f);
-            if (ic.equals("photo") || ic.equals("play")) { viewing = f; draw(); }
-            else if (ic.equals("cube")) install(c, f);
+            String k = iconFor(f);
+            if (k.equals("photo") || k.equals("play")) { viewing = f; draw(); }
+            else if (k.equals("cube")) install(c, f);
             else { expanded = f.getAbsolutePath(); draw(); }
         });
         final String path = f.getAbsolutePath();
