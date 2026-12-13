@@ -494,7 +494,7 @@ final class CursorFeed {
     var send: (String) -> Void = { _ in }
     private let lock = NSLock()
     private var lastAt = 0.0, pend: (Double, Double, UInt32, Double)?, flushing = false, isOn = false
-    private var timer: Timer?, lastImg = Data()
+    private var timer: Timer?, lastImg = Data(), seenImg = Data(), seenN = 0, shapesSent = 0, shapesAt = 0.0
 
     /// (como mucho cada 4 ms: un mouse gamer manda hasta 1000 movimientos por segundo)
     /// win: una ventana sacada (0 = la pantalla de la Mac); w: su ancho en puntos (para el tamaño del puntero)
@@ -530,7 +530,8 @@ final class CursorFeed {
         }
     }
     private func checkShape() {
-        let cur = NSCursor.currentSystem ?? NSCursor.arrow
+        // (VRmin OS: si macOS no dice cuál es, queda el de antes: con la flecha en su lugar, el puntero parpadeaba)
+        guard let cur = NSCursor.currentSystem else { return }
         let img = cur.image, pts = img.size
         guard pts.width > 1, pts.height > 1 else { return }
         let k = min(2.0, 64.0 / max(pts.width, pts.height))   // (al doble, como en Retina; hasta 64 píxeles)
@@ -545,8 +546,16 @@ final class CursorFeed {
         var px = Data(bytes: base, count: w * h * 4)   // (filas de arriba hacia abajo, colores ya multiplicados por la transparencia)
         let hs = cur.hotSpot
         px.append(contentsOf: [UInt8(min(255, Int(hs.x * k))), UInt8(min(255, Int(hs.y * k)))])
-        if px == lastImg { return }
+        if px == lastImg { seenN = 0; return }
+        // (una forma nueva se manda recién si se ve dos veces seguidas —0,2 s—: macOS, con VRmin Host atrás, a veces da
+        //  otra forma un instante y el puntero del visor parpadeaba entre las dos)
+        if px != seenImg { seenImg = px; seenN = 1; return }
+        seenN += 1
+        if seenN < 2 { return }
         lastImg = px
+        shapesSent += 1
+        let now = CACurrentMediaTime()
+        if now - shapesAt > 30 { if shapesSent > 20 { print("[puntero] \(shapesSent) formas en 30 s") }; shapesSent = 0; shapesAt = now }
         px.removeLast(2)
         let dw = CGDisplayBounds(CGMainDisplayID()).width
         send(String(format: "{\"type\":\"curimg\",\"w\":%d,\"h\":%d,\"hx\":%.1f,\"hy\":%.1f,\"pw\":%.1f,\"dw\":%.1f,\"px\":\"%@\"}",
@@ -707,6 +716,27 @@ final class WindowTear {
             send("{\"type\":\"popup\",\"id\":\(wid),\"parent\":\(p.parent),\"gone\":true}")
         }
         if t.isEmpty && now.isEmpty { popTimer?.invalidate(); popTimer = nil }
+    }
+
+    /// VRmin OS: ventanas que quedaron fuera de todas las pantallas (por ejemplo, una app que guardó su lugar en la pantalla
+    /// escondida o en la del visor, y al abrirse vuelve ahí aunque esa pantalla ya no exista): vuelven a la principal
+    static func rescueOffscreen() {
+        guard AXIsProcessTrusted(), let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        let screens = ids.prefix(Int(n)).map { CGDisplayBounds($0) }
+        let me = ProcessInfo.processInfo.processIdentifier, m = CGDisplayBounds(CGMainDisplayID())
+        for i in list {
+            guard (i[kCGWindowLayer as String] as? Int) == 0, let pid = i[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let id = i[kCGWindowNumber as String] as? UInt32, !shared.isTorn(id), let f = frame(i), f.width >= 100, f.height >= 60 else { continue }
+            if screens.contains(where: { $0.intersects(f.insetBy(dx: 40, dy: 20)) }) { continue }
+            // (solo las que quedaron abajo o a la derecha de las pantallas, donde VRmin pone las suyas: algunas apps esconden
+            //  ventanas a propósito muy a la izquierda o arriba —en negativo— y esas no se tocan)
+            let all = screens.reduce(CGRect.null) { $0.union($1) }
+            guard f.minX >= all.minX - 50, f.minY >= all.minY - 50, f.minX < all.maxX + 6000, f.minY < all.maxY + 6000 else { continue }
+            let r = move(id, pid: pid, to: CGPoint(x: m.minX + 60, y: m.minY + 60))
+            print("[ventanas] «\(i[kCGWindowOwnerName as String] as? String ?? "?")» estaba fuera de las pantallas: \(r.isEmpty ? "vuelve a la principal" : r)")
+        }
     }
 
     /// VRmin OS: dónde está ahora una ventana sacada (en la pantalla escondida), para que el mouse se mueva sobre ella.
@@ -4038,8 +4068,9 @@ final class WindowStream: NSObject, SCStreamOutput {
         pw *= k; ph *= k
         cfg.width = max(64, Int(pw) & ~1)
         cfg.height = max(64, Int(ph) & ~1)
-        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // (VRmin OS: ya en el formato del video)
-        cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        // (VRmin OS: las ventanas, en BGRA: con 4:2:0, Finder —con sus partes translúcidas— se veía todo negro. Son más
+        //  chicas que la pantalla: la diferencia de memoria casi no se nota)
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
         // (VRmin OS: sin el puntero: con dos ventanas en la pantalla escondida, el de una se veía también en la otra; el
         //  visor lo dibuja solo en la ventana donde está —ver CursorFeed—)
@@ -6108,6 +6139,7 @@ final class NativeLink {
                 fd = c; needKey = true; keyAsked = false; pending = 0
                 lock.unlock()
                 print("[quest] App del Quest conectada desde \(ip)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { WindowTear.rescueOffscreen() }
                 FileShare.shared.setQuest(ip)   // (los archivos, solo para este Quest)
                 // VRmin OS: mientras el visor está conectado, macOS no adormece a VRmin Host (App Nap) ni junta sus
                 // tiempos con los de otros procesos: es de tiempo real

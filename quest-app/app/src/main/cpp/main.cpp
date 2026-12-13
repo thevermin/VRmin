@@ -2707,10 +2707,7 @@ void main() {
         highp vec2 px = 1.0 / texel, p = uv * px, lo = crect.xy * px, hi = crect.zw * px;
         highp vec2 q = abs(p - (lo + hi) * 0.5) - (hi - lo) * 0.5 + corner.x;
         highp float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner.x;   // (negativo adentro)
-        // (VRmin OS: la línea verde aparecía solo con el borde de vidrio: una línea clara y finita pegada al borde de la
-        //  capa, con lo negro de la Mac al lado. Ahora el último píxel y medio queda transparente y el vidrio es un degradé
-        //  más ancho y suave, sin un salto brusco de claro a oscuro)
-        d += 1.5;
+
         float inside = clamp(0.5 - d, 0.0, 1.0);
         // (un borde fino siempre blanco: semitransparente dejaba ver los colores del borde de la imagen —con un video a
         //  pantalla completa se veía verde, rojo o azul— en vez de blanco)
@@ -2718,7 +2715,9 @@ void main() {
         highp float ty = clamp((uv.y - crect.y) / max(1e-4, crect.w - crect.y), 0.0, 1.0);
         float shine = ty < 0.3 ? mix(0.72, 0.26, ty / 0.3) : ty < 0.75 ? mix(0.26, 0.17, (ty - 0.3) / 0.45) : mix(0.17, 0.36, (ty - 0.75) / 0.25);
         // (afuera el brillo; un poco más adentro, el tinte del vidrio que se va apagando)
-        float rim = (1.0 - smoothstep(0.0, corner.y * 1.2, -d)) * shine * 0.75 + (1.0 - smoothstep(corner.y * 0.6, corner.y * 1.6, -d)) * 0.08;
+        // (VRmin OS: el vidrio ya no va en esta capa: con una línea clara pegada al borde y lo negro de la Mac al lado, el
+        //  Quest, al componer la capa, mostraba una línea verde. Se dibuja en la capa de encima —ver drawTvRim—)
+        float rim = 0.0 * shine;
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
@@ -2785,6 +2784,7 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
+    if (roundShape > 5.5) { a *= 1.0 - smoothstep(0.0, 1.0, uv.y); color = vec4(col.rgb * a, a); return; }   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro)
     if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y)) * a; return; }
     if (roundShape > 3.5) {
         // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
@@ -7151,6 +7151,68 @@ static void drawHand(App &app, const float VP[16], const XrView &view, const XrP
     glUseProgram(app.lineProg);
 }
 
+/// VRmin OS: el borde de vidrio de la pantalla de la Mac, en la capa de encima (como las píldoras): claro afuera, más arriba
+/// que a los costados y abajo, y se apaga hacia adentro. Solo con la pantalla quieta (moviéndola, la capa se anima y el
+/// borde no la seguiría)
+static float cornerM(const UiPanel *p);
+static void drawTvRim(App &app) {
+    static XrPosef pose{}; static float wm = 0, hm = 0, R = 0, rad = 0, rect[4] = {0, 0, 1, 1}; static bool have = false;
+    {
+        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
+        if (lk.owns_lock()) {
+            have = false;
+            const double tn = nowMs();
+            if (!g_inGameNow && g_deskVisible && revealAmount(app) >= 1.f)
+                for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed && p->ready && panelShown(p) && !hiddenByLoading(p)
+                                             && p->closeAt == 0 && tn - p->openAt > 650 && p->grabK < 0.01f && p->liftX < 0.002f) {
+                    pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; rad = cornerM(p); have = true;
+                }
+            std::lock_guard<std::mutex> dl(g_depthLock);
+            for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k];
+        }
+    }
+    if (!have) return;
+    const float x0 = (rect[0] - 0.5f) * wm, x1 = (rect[2] - 0.5f) * wm, y0 = (0.5f - rect[3]) * hm, y1 = (0.5f - rect[1]) * hm;
+    const float r = std::min(rad, std::min(x1 - x0, y1 - y0) * 0.5f), w = 0.0034f;   // (radio de las esquinas; ancho del vidrio)
+    const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+    float ax[3], ay[3], n[3];
+    rotate(pose.orientation, ex, ax); rotate(pose.orientation, ey, ay); rotate(pose.orientation, ez, n);
+    auto at = [&](float lx, float ly, float *q) {
+        for (int k = 0; k < 3; k++) {
+            float c = (&pose.position.x)[k];
+            if (R > 0) c += ax[k] * R * sinf(lx / R) + n[k] * (R - R * cosf(lx / R)) + ay[k] * ly;
+            else c += ax[k] * lx + ay[k] * ly;
+            q[k] = c + n[k] * 0.001f;
+        }
+    };
+    // el contorno (rectángulo redondeado), en sentido horario desde arriba a la izquierda: punto y su normal hacia adentro
+    std::vector<float> P;   // (x, y, nx, ny)
+    auto arc = [&](float cx, float cy, float a0) {
+        for (int i = 0; i <= 8; i++) { const float a = a0 - i * 1.5707963f / 8; P.insert(P.end(), {cx + cosf(a) * r, cy + sinf(a) * r, -cosf(a), -sinf(a)}); }
+    };
+    auto line = [&](float ax0, float ay0, float ax1, float ay1, float nx, float ny) {
+        for (int i = 1; i < 24; i++) { const float t = i / 24.f; P.insert(P.end(), {ax0 + (ax1 - ax0) * t, ay0 + (ay1 - ay0) * t, nx, ny}); }
+    };
+    arc(x0 + r, y1 - r, 3.1415927f);  line(x0 + r, y1, x1 - r, y1, 0, -1);
+    arc(x1 - r, y1 - r, 1.5707963f);  line(x1, y1 - r, x1, y0 + r, -1, 0);
+    arc(x1 - r, y0 + r, 0.f);         line(x1 - r, y0, x0 + r, y0, 0, 1);
+    arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
+    const size_t N = P.size() / 4;
+    glUniform1f(app.uRound, 6);
+    for (size_t i = 0; i < N; i++) {
+        const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
+        // (como antes: el borde brilla más arriba y apenas a los costados y abajo)
+        const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, y1 - y0)));
+        const float shine = ty < 0.3f ? 0.72f + (0.26f - 0.72f) * ty / 0.3f : ty < 0.75f ? 0.26f + (0.17f - 0.26f) * (ty - 0.3f) / 0.45f : 0.17f + (0.36f - 0.17f) * (ty - 0.75f) / 0.25f;
+        float q[20];
+        at(a[0], a[1], q);                         at(b[0], b[1], q + 5);
+        at(a[0] + a[2] * w, a[1] + a[3] * w, q + 10); at(b[0] + b[2] * w, b[1] + b[3] * w, q + 15);
+        q[3] = 0; q[4] = 0; q[8] = 1; q[9] = 0; q[13] = 0; q[14] = 1; q[18] = 1; q[19] = 1;
+        glUniform4f(app.uCol, 1, 1, 1, shine * 0.8f);
+        drawQuad(app, q);
+    }
+}
+
 /// VRmin OS: el puntero de la Mac sobre su pantalla (en la capa de encima: se dibuja cada cuadro, sin rearmar el panel)
 static void drawMacCursor(App &app) {
     static GLuint tex = 0;
@@ -7319,6 +7381,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         glUniform4f(app.uCol, b.col, b.col, b.col, b.a);
         drawQuad(app, q);
     }
+    drawTvRim(app);
     drawMacCursor(app);
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
@@ -10141,7 +10204,11 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // ventana y se marca (más claro y un poco más grueso) al apuntarle a la esquina
             if (p->cornerK > 0.02f) for (int sd = -1; sd <= 1; sd += 2) {
                 bool ch = (hitPanel[0] == p->id && hitKind[0] == 4) || (hitPanel[1] == p->id && hitKind[1] == 4) || app.hp[0].resize == p->id || app.hp[1].resize == p->id;
-                const float rc = std::min(cornerM(p), std::min(p->wm, p->hm) * 0.3f), R = rc + 0.012f * K, th = (ch ? 0.0084f : 0.0072f) * K;   // (tan gruesa como la barrita)
+                // (VRmin OS: del mismo grosor a la vista en todas —como en la pantalla de la Mac—: sin el mínimo de chromeK,
+                //  que a las ventanas cercanas las hacía más gruesas)
+                const float dxh = p->pose.position.x - g_headPosNow[0], dyh = p->pose.position.y - g_headPosNow[1], dzh = p->pose.position.z - g_headPosNow[2];
+                const float Kc = std::max(0.2f, sqrtf(dxh * dxh + dyh * dyh + dzh * dzh) / 1.3f);
+                const float rc = std::min(cornerM(p), std::min(p->wm, p->hm) * 0.3f), R = rc + 0.012f * Kc, th = (ch ? 0.0084f : 0.0072f) * Kc;   // (tan gruesa como la barrita)
                 const float ccx = sd * (p->wm / 2 - rc), ccy = -(p->hm / 2 - rc);   // (el centro de la curva de la esquina)
                 // (de una sola pieza: antes eran 6 pedacitos que se encimaban y, como es semitransparente, en cada unión se
                 //  veía un puntito más blanco)
