@@ -25,9 +25,11 @@ ENGINE="gcenx wine-devel 11.8"
 ENGINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz"
 ENGINE_SHA="5c9f0984961ee6289f4f2c4fe751c27f02b6c28855154e3f99b7e2bd8108b620"
 ENGINE_APP="Wine Devel.app"
-TPL="Template-1.0.21"
-TPL_URL="$BASE/Template/releases/download/v1.0/$TPL.tar.xz"
-TPL_SHA="bbe996e4e4375318485953d0c7818b7b4b0a4dc1f13303bcc584f99f7602f78d"
+# (Sikarugir borra las versiones viejas de la plantilla —el 10/12/2026 dejó solo la 1.0.30 y la 1.0.21 daba 404, #49—:
+#  primero la copia sin cambios que guarda VRmin en su release, después la de Sikarugir)
+TPL="Template-1.0.30"
+TPL_URL="https://github.com/thevermin/VRmin/releases/download/v0.62/$TPL.tar.xz $BASE/Template/releases/download/v1.0/$TPL.tar.xz"
+TPL_SHA="addfb59e7eebf19a8a5cd119f968c73c6ab81ef0b3f6b47d4ebc74383e920eca"
 # (3: el DXMT oficial de octubre con los arreglos de steamac, .github/workflows/dxmt.yml)
 DXMT_URL="https://github.com/thevermin/VRmin/releases/download/v0.62/dxmt-vrmin-3.tar.gz"
 DXMT_SHA="1b8a1f3593496171d5baf579ba3e1db4fb15ba914a98a23126ff7fe94bca0f4c"
