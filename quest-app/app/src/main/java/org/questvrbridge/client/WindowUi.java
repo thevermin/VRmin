@@ -122,6 +122,44 @@ final class WindowUi implements Link.Listener {
         });
     }
 
+    /// VRmin OS: los menús de esta ventana (clic derecho, desplegables…): para la Mac son ventanitas aparte; se muestran
+    /// encima, en el mismo lugar. No toman los clics: pasan a la ventana de abajo, que los manda a la Mac en ese punto.
+    private final java.util.Map<Integer, View> popups = new java.util.HashMap<>();
+    private final java.util.Map<Integer, StreamDecoder> popupDec = new java.util.HashMap<>();
+
+    void popup(int pid, float x, float y, float w, float h) {
+        View v = popups.get(pid);
+        if (v == null) {
+            final StreamDecoder d = new StreamDecoder();
+            final StreamDecoder.Host ph = new StreamDecoder.Host() {
+                @Override public void requestKey() { Link.I.send("{\"type\":\"winkey\",\"id\":" + pid + "}"); }
+                @Override public void onSize(int ww, int hh) { }
+            };
+            v = VideoSurface.create(ctx, host.inVR(), new VideoSurface.Callback() {
+                @Override public void created(Surface s) { d.attach(s, ph); }
+                @Override public void destroyed() { d.detach(); }
+            });
+            v.setClickable(false); v.setFocusable(false);
+            popups.put(pid, v); popupDec.put(pid, d);
+            Link.I.addPopup(pid, d);
+            frame.addView(v);
+        }
+        int W = frame.getWidth(), H = frame.getHeight();
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.max(1, Math.round(w * W)), Math.max(1, Math.round(h * H)), Gravity.TOP | Gravity.START);
+        lp.leftMargin = Math.round(x * W); lp.topMargin = Math.round(y * H);
+        v.setLayoutParams(lp);
+    }
+
+    void popupGone(int pid) {
+        View v = popups.remove(pid);
+        StreamDecoder d = popupDec.remove(pid);
+        Link.I.removePopup(pid);
+        if (d != null) d.detach();
+        if (v != null) frame.removeView(v);
+    }
+
+    void popupsGone() { for (int pid : new java.util.ArrayList<>(popups.keySet())) popupGone(pid); }
+
     View view() { return root; }
     /** La imagen de la ventana (sin las franjas de los costados, si sobra lugar): ahí van las esquinas redondas */
     View videoView() { return frame; }

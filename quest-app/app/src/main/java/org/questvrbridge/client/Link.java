@@ -41,6 +41,7 @@ final class Link {
     static volatile java.util.function.Consumer<JSONObject> vkey;
     /** VRmin OS: arrastraste una ventana de la Mac al visor (su número, app, título y tamaño) */
     static volatile java.util.function.Consumer<JSONObject> tear;
+    static volatile java.util.function.Consumer<JSONObject> popup;   // (VRmin OS: un menú de una ventana sacada)
     /** VRmin OS: archivos que arrastraste desde la Mac (sus claves para bajarlos) */
     static volatile java.util.function.Consumer<JSONObject> files;
     /** VRmin OS: las fotos de la Mac (tipo 1 miniatura · 2 foto · 3 profundidad, su id y la imagen) y sus respuestas de texto */
@@ -139,6 +140,10 @@ final class Link {
         windows.put(id, d);
         send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true}");
     }
+
+    /// VRmin OS: el video de un menú (lo manda la Mac sola, sin pedirlo)
+    void addPopup(int id, StreamDecoder d) { windows.put(id, d); }
+    void removePopup(int id) { windows.remove(id); }
 
     void closeWindow(int id) {
         windows.remove(id);
@@ -495,6 +500,7 @@ final class Link {
             }
             if ("files".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = files; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("tear".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = tear; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("popup".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = popup; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;

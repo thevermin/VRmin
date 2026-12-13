@@ -620,6 +620,7 @@ final class WindowTear {
         up?.setIntegerValueField(.eventSourceUserData, value: Self.mark)
         up?.post(tap: .cghidEventTap)
         lock.lock(); torn[d.id] = (d.pid, d.frame.origin); lock.unlock()
+        popWatch()
         // (sh: el alto de la pantalla de la Mac, en puntos: en el visor sale del mismo tamaño que tenía al lado de esa pantalla)
         let o: [String: Any] = ["type": "tear", "id": d.id, "app": d.app, "title": d.title, "w": Int(f.width), "h": Int(f.height),
                                 "sh": Int(CGDisplayBounds(CGMainDisplayID()).height)]
@@ -661,6 +662,52 @@ final class WindowTear {
         for (id, t) in all { _ = Self.move(id, pid: t.pid, to: CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))) }
     }
     var parkID: CGDirectDisplayID { park?.displayID ?? 0 }
+
+    // VRmin OS: los menús de las ventanas sacadas (clic derecho, desplegables, autocompletar…). Para macOS son ventanitas
+    // aparte de la app, y la captura de la ventana no las incluye. Mientras haya ventanas sacadas, cada 0,1 s se mira si la
+    // app de alguna abrió una encima de ella (en la pantalla escondida): se captura sola y el visor la muestra encima de la
+    // ventana, en el mismo lugar; al cerrarse, se va. Solo se captura mientras está abierta: casi no gasta.
+    var popupStream: (UInt32, Bool) -> Void = { _, _ in }
+    private var popups: [UInt32: (parent: UInt32, f: CGRect)] = [:]   // (con lock)
+    private var popTimer: Timer?
+    func hasPopup(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return popups[id] != nil }
+    private func popWatch() {
+        DispatchQueue.main.async { [self] in
+            guard popTimer == nil else { return }
+            popTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.checkPopups() }
+        }
+    }
+    private func checkPopups() {
+        lock.lock(); let t = torn; lock.unlock()
+        var now: [UInt32: (parent: UInt32, f: CGRect)] = [:]
+        if !t.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+            let pb = parkID != 0 ? CGDisplayBounds(parkID) : CGRect.null
+            for i in list {
+                guard let layer = i[kCGWindowLayer as String] as? Int, layer != 0, layer < 1000,
+                      let pid = i[kCGWindowOwnerPID as String] as? pid_t, let wid = i[kCGWindowNumber as String] as? UInt32,
+                      t[wid] == nil, let f = Self.frame(i), f.width > 4, f.height > 4, pb.intersects(f),
+                      (i[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { continue }
+                // (de cuál ventana sacada de esa app: la que tiene el menú encima; si no, la primera)
+                let mine = t.filter { $0.value.pid == pid }.compactMap { id, _ in Self.region(id).map { (id, $0) } }
+                guard let (tid, _) = mine.first(where: { $0.1.intersects(f) }) ?? mine.first else { continue }
+                now[wid] = (tid, f)
+            }
+        }
+        lock.lock(); let before = popups; popups = now; lock.unlock()
+        for (wid, p) in now {
+            guard let r = Self.region(p.parent) else { continue }
+            if before[wid] == nil { popupStream(wid, true) }
+            if before[wid]?.f != p.f {
+                send(String(format: "{\"type\":\"popup\",\"id\":%u,\"parent\":%u,\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f}",
+                            wid, p.parent, (p.f.minX - r.minX) / r.width, (p.f.minY - r.minY) / r.height, p.f.width / r.width, p.f.height / r.height))
+            }
+        }
+        for (wid, p) in before where now[wid] == nil {
+            popupStream(wid, false)
+            send("{\"type\":\"popup\",\"id\":\(wid),\"parent\":\(p.parent),\"gone\":true}")
+        }
+        if t.isEmpty && now.isEmpty { popTimer?.invalidate(); popTimer = nil }
+    }
 
     /// VRmin OS: dónde está ahora una ventana sacada (en la pantalla escondida), para que el mouse se mueva sobre ella.
     /// Se lee de nuevo cada cuarto de segundo nomás: el mouse pregunta en cada movimiento. nil si ya no está sacada.
@@ -4808,6 +4855,22 @@ final class Lobby {
         return best
     }
 
+    /// VRmin OS: un menú de una ventana sacada: se captura solo mientras está abierto (ver WindowTear)
+    private func popupStream(_ pid: UInt32, _ on: Bool) {
+        guard #available(macOS 13.0, *) else { return }
+        if !on { (winStreams[pid] as? WindowStream)?.stop(); winStreams[pid] = nil; return }
+        guard winStreams[pid] == nil else { return }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+            guard let w = content?.windows.first(where: { $0.windowID == pid }) else { return }
+            renderQueue.async { [weak self] in
+                guard let self, self.winStreams[pid] == nil, WindowTear.shared.hasPopup(pid) else { return }
+                let st = WindowStream(id: pid, send: { [weak self] d in self?.sendNative(d) })
+                self.winStreams[pid] = st
+                st.start(w)
+            }
+        }
+    }
+
     private func startWindow(_ sid: UInt32) {
         guard #available(macOS 13.0, *), winStreams[sid] == nil, let w = scWins[sid] as? SCWindow else { return }
         let st = WindowStream(id: sid, send: { [weak self] d in self?.sendNative(d) })
@@ -4989,6 +5052,7 @@ final class Lobby {
         MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         WindowTear.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        WindowTear.shared.popupStream = { [weak self] pid, on in renderQueue.async { self?.popupStream(pid, on) } }
         FileShare.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         FileShare.shared.start()
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }

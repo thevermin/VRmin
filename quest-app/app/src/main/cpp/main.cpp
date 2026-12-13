@@ -2209,7 +2209,8 @@ static void networkLoop() {
                     // VRmin OS: las notas y la música de la Mac, y una ventana de la Mac que arrastraste al visor (las
                     // maneja la parte Java; antes estas no le llegaban: las notas y la música nunca se veían)
                     else if (t.find("\"type\":\"notes\"") != std::string::npos || t.find("\"type\":\"music\"") != std::string::npos
-                             || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos) {
+                             || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos
+                             || t.find("\"type\":\"popup\"") != std::string::npos) {
                         if (t.find("\"type\":\"tear\"") != std::string::npos) {
                             g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000;
                             std::lock_guard<std::mutex> tl(g_tornLock); g_torn.insert(g_tearId.load());
