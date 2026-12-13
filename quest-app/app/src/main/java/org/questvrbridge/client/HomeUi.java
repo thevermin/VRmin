@@ -284,10 +284,8 @@ final class HomeUi {
                 gray.setShader(fill.getShader());
                 cv.drawCircle(cx, cy, rr, gray);
                 if (it.dl <= 100) {
-                    cv.save();
-                    cv.clipRect(cx - rr, cy + rr - 2 * rr * it.dl / 100f, cx + rr, cy + rr);
-                    cv.drawCircle(cx, cy, rr, fill);
-                    cv.restore();
+                    // (se llena como un reloj: desde arriba, en el sentido de las agujas)
+                    cv.drawArc(cx - rr, cy - rr, cx + rr, cy + rr, -90f, 360f * it.dl / 100f, true, fill);
                 } else {
                     if (dlIcon == null) dlIcon = Icons.of(getContext(), "down", 24, Color.WHITE);
                     float gs = rr * 0.7f;

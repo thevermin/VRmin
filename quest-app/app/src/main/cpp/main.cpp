@@ -4026,7 +4026,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                             for (int k = 0; k < 3; k++) H.lastWrist[k] = wp[k];
                             H.lastWristT = t;
                         }
-                        const float grow = 0.003f + std::min(0.025f, H.speed * 0.014f);   // (VRmin OS: 3 mm quieta —con 1,5 se cortaban las puntas de los dedos—)
+                        const float grow = 0.0015f + std::min(0.025f, H.speed * 0.014f);
                         bool okSkin = XR_SUCCEEDED(g_rh.getVB(H.mesh, &vb)) && vb && vc == H.basePos.size() && skinHand(H, use, grow, vb, nullptr);
                         g_rh.endVB(H.mesh);
                         if (okSkin) {
@@ -5361,6 +5361,8 @@ static void updateMon(App &app) {
                 AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, wh);
                 AMediaFormat_setInt32(f, "low-latency", 1);
                 AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
+                AMediaFormat_setInt32(f, "priority", 0);            // (VRmin OS: tiempo real, como el del juego: menos demora)
+                AMediaFormat_setInt32(f, "operating-rate", 1000);
                 if (!g_monCodec || AMediaCodec_configure(g_monCodec, f, win, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(g_monCodec) != AMEDIA_OK) {
                     LOGE("Monitor virtual: no se pudo iniciar el decodificador");
@@ -5547,8 +5549,36 @@ static void seenUpdate(App &app) {
     sendPacket("{\"type\":\"unseen\",\"unseen\":[" + ids + "]}");
 }
 
+/// VRmin OS: lo decodificado (escritorio y monitor) pasa a su imagen apenas está, no recién en la próxima vuelta del
+/// dibujo: así ya está listo cuando se arma el cuadro (antes esperaba hasta un cuadro más: se notaba al escribir)
+static void startVideoDrain() {
+    static bool started = false;
+    if (started) return;
+    started = true;
+    std::thread([] {
+        AMediaCodecBufferInfo info;
+        ssize_t idx;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lk(g_deskLock);
+                if (g_deskCodec) while ((idx = AMediaCodec_dequeueOutputBuffer(g_deskCodec, &info, 0)) >= 0) {
+                    AMediaCodec_releaseOutputBuffer(g_deskCodec, (size_t)idx, true);
+                    g_deskDecoded++;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(g_monLock);
+                if (g_monCodec) while ((idx = AMediaCodec_dequeueOutputBuffer(g_monCodec, &info, 0)) >= 0)
+                    AMediaCodec_releaseOutputBuffer(g_monCodec, (size_t)idx, true);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }).detach();
+}
+
 /// Decodificador del escritorio: se (re)crea con el tamaño que manda la Mac y su imagen va a su propia capa.
 static void updateDesk(App &app) {
+    startVideoDrain();
     int ww = g_deskWantW, wh = g_deskWantH;
     if (ww > 0 && (ww != g_deskW || wh != g_deskH)) {
         glFinish();
@@ -5570,6 +5600,8 @@ static void updateDesk(App &app) {
                 AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, wh);
                 AMediaFormat_setInt32(f, "low-latency", 1);
                 AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
+                AMediaFormat_setInt32(f, "priority", 0);            // (VRmin OS: tiempo real, como el del juego: menos demora)
+                AMediaFormat_setInt32(f, "operating-rate", 1000);
                 if (!g_deskCodec || AMediaCodec_configure(g_deskCodec, f, win, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(g_deskCodec) != AMEDIA_OK) {
                     LOGE("Escritorio: no se pudo iniciar el decodificador");
@@ -5625,8 +5657,9 @@ static void updateDesk(App &app) {
     // (la pantalla de la Mac en VRmin OS la dibuja encima de su panel: ver updateUiPanels)
     // (y 3 filas de cada lado afuera: el decodificador deja verde lo que sobra del búfer, y el filtro de la textura —en
     //  la mitad de resolución del color— lo alcanzaba en la última fila; esas filas no se notan)
-    const float trimY = desc.height ? 3.f / (float)desc.height : 0.f;
-    const float trimX = desc.width ? 2.f / (float)desc.width : 0.f;
+    // (VRmin OS: 6 de cada lado: con 2-3 la línea verde seguía al borde, debajo del vidrio —que tapa más que eso—)
+    const float trimY = desc.height ? 6.f / (float)desc.height : 0.f;
+    const float trimX = desc.width ? 6.f / (float)desc.width : 0.f;
     app.deskSx = std::max(0.1f, std::min(1.f, sx) - 2 * trimX); app.deskSy = std::max(0.1f, std::min(1.f, sy) - 2 * trimY);
     app.deskOx = (desc.width ? (float)std::max(0, crop.left) / (float)desc.width : 0.f) + trimX;
     app.deskOy = (desc.height ? (float)std::max(0, crop.top) / (float)desc.height : 0.f) + trimY;
@@ -8661,6 +8694,18 @@ static void updateUiPanels(App &app) {
                 glUniform4f(app.uCRect, 0, 0, 1, 1);
                 glUniform2f(app.uTexel, 1.f / rw, 1.f / rh);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
+                // (diagnóstico de la línea verde: una vez, los píxeles del borde izquierdo tal como quedaron en el panel)
+                static long long sawAt = 0;
+                if (!sawAt) sawAt = nowMs();
+                static bool said = false;
+                if (!said && nowMs() - sawAt > 8000) {
+                    said = true;
+                    unsigned char px[12 * 4];
+                    glReadPixels(std::max(0, x0 - 3), y0 + rh / 2, 12, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    char b[400]; int n = 0;
+                    for (int k = 0; k < 12; k++) n += snprintf(b + n, sizeof b - n, " %d,%d,%d,%d", px[k * 4], px[k * 4 + 1], px[k * 4 + 2], px[k * 4 + 3]);
+                    sendLog("Borde de la pantalla de la Mac (desde x=%d, imagen en x=%d, panel %dx%d):%s", std::max(0, x0 - 3), x0, p->w, p->h, b);
+                }
                 glUniform1f(app.uOff, 0.f); glUniform1f(app.uOffY, 0.f);
                 glViewport(0, 0, p->w, p->h);
             }
@@ -9199,12 +9244,20 @@ static void groupPillsUpdate() {
         for (UiPanel *m : kv.second) { x0 = std::min(x0, m->gx - m->wm / 2); x1 = std::max(x1, m->gx + m->wm / 2); y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2); }
         gp.K = chromeK(gp.lead);
         const XrPosef P = gluePivot(gp.lead);
-        gp.pose = poseMul(P, glueLocal((x0 + x1) / 2, y0 - 0.052f * gp.K, g_groupR[gp.glue], g_groupEye[gp.glue]));
+        // (VRmin OS: de a dos, debajo de la principal; si la otra está debajo de ella, debajo de esa otra —siempre abajo de la última—)
+        float px = (x0 + x1) / 2, py = y0, pm = (y0 + y1) / 2;
+        if (UiPanel *mm = groupMain(gp.glue)) {
+            UiPanel *o = kv.second[0] == mm ? kv.second[1] : kv.second[0];
+            const bool below = o->gy + o->hm / 2 <= mm->gy - mm->hm / 2 + 0.02f;
+            UiPanel *u = below ? o : mm;
+            px = u->gx; py = u->gy - u->hm / 2; pm = mm->gy;
+        }
+        gp.pose = poseMul(P, glueLocal(px, py - 0.052f * gp.K, g_groupR[gp.glue], g_groupEye[gp.glue]));
         const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
         rotate(gp.pose.orientation, ex, gp.ax); rotate(gp.pose.orientation, ey, gp.ay); rotate(gp.pose.orientation, ez, gp.n);
         gp.c[0] = gp.pose.position.x; gp.c[1] = gp.pose.position.y; gp.c[2] = gp.pose.position.z;
         gp.hw = 0.075f * gp.K; gp.hh = 0.0036f * gp.K;
-        gp.up = (y1 - y0) / 2 + 0.052f * gp.K;   // (de la píldora al medio de las ventanas)
+        gp.up = pm - py + 0.052f * gp.K;   // (de la píldora al medio de las ventanas)
         for (int k = 0; k < 3; k++) gp.dot[k] = gp.c[k] + gp.ax[k] * (gp.hw + 0.024f * gp.K);
         g_groupPills.push_back(gp);
     }
