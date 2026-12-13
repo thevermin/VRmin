@@ -277,6 +277,12 @@ final class MouseBridge {
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
         let dx = Double(ev.getIntegerValueField(.mouseEventDeltaX)), dy = Double(ev.getIntegerValueField(.mouseEventDeltaY))
         if !vr {
+            // VRmin OS: dónde está el puntero en la pantalla de la Mac (el visor lo dibuja; afuera de ella, no)
+            if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged {
+                let lp = ev.location, db = bounds
+                if wr == nil && !mon && db.contains(lp) { CursorFeed.shared.moved(u: (lp.x - db.minX) / db.width, v: (lp.y - db.minY) / db.height) }
+                else { CursorFeed.shared.off() }
+            }
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
             if type == .leftMouseDown { WindowTear.shared.mouseDown(at: ev.location); FileShare.shared.mouseDown() }   // (¿agarraste una ventana de su barra? ¿o archivos?)
             // Moviendo el mouse hacia una ventana del visor: contra cualquier borde de la pantalla de la Mac, y seguir
@@ -419,10 +425,76 @@ final class MouseBridge {
             push = 0   // (lo empujado antes no cuenta: yendo y viniendo rápido, volvía a salir con un empujoncito)
             Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
+            if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) } else { CursorFeed.shared.off() }
             print("[mouse] El mouse volvió a la Mac")
         }
     }
 }
+/// VRmin OS: el puntero del mouse lo dibuja el visor, no viaja dentro del video: la Mac manda solo dónde está (unos bytes,
+/// apenas se mueve) y, cuando cambia, su forma (la flecha, la manito, la barrita de texto…). Así el puntero se mueve sin la
+/// demora del video (capturar, codificar, mandar, decodificar), como en las apps de escritorio remoto buenas.
+final class CursorFeed {
+    static let shared = CursorFeed()
+    var send: (String) -> Void = { _ in }
+    private let lock = NSLock()
+    private var lastAt = 0.0, pend: (Double, Double)?, flushing = false, isOn = false
+    private var timer: Timer?, lastImg = Data()
+
+    /// (como mucho cada 4 ms: un mouse gamer manda hasta 1000 movimientos por segundo)
+    func moved(u: Double, v: Double) {
+        lock.lock()
+        let now = CACurrentMediaTime()
+        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v); return }
+        pend = (u, v)
+        let sched = !flushing; flushing = true
+        lock.unlock()
+        if sched {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [self] in
+                lock.lock(); let p = pend; pend = nil; flushing = false; lastAt = CACurrentMediaTime(); if p != nil { isOn = true }; lock.unlock()
+                if let p { post(p.0, p.1) }
+            }
+        }
+    }
+    func off() {
+        lock.lock(); let was = isOn; isOn = false; pend = nil; lock.unlock()
+        if was { send("{\"type\":\"cur\",\"on\":0}") }
+    }
+    private func post(_ u: Double, _ v: Double) { send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f}", u, v)) }
+
+    /// La forma del puntero: se mira cada 0,1 s mientras la Mac se ve en el visor; se manda solo si cambió
+    func setActive(_ on: Bool) {
+        DispatchQueue.main.async { [self] in
+            timer?.invalidate(); timer = nil
+            lastImg = Data()
+            if !on { off(); return }
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.checkShape() }
+        }
+    }
+    private func checkShape() {
+        let cur = NSCursor.currentSystem ?? NSCursor.arrow
+        let img = cur.image, pts = img.size
+        guard pts.width > 1, pts.height > 1 else { return }
+        let k = min(2.0, 64.0 / max(pts.width, pts.height))   // (al doble, como en Retina; hasta 64 píxeles)
+        let w = max(1, Int((pts.width * k).rounded())), h = max(1, Int((pts.height * k).rounded()))
+        guard let cg = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+        img.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let base = cg.data else { return }
+        var px = Data(bytes: base, count: w * h * 4)   // (filas de arriba hacia abajo, colores ya multiplicados por la transparencia)
+        let hs = cur.hotSpot
+        px.append(contentsOf: [UInt8(min(255, Int(hs.x * k))), UInt8(min(255, Int(hs.y * k)))])
+        if px == lastImg { return }
+        lastImg = px
+        px.removeLast(2)
+        let dw = CGDisplayBounds(CGMainDisplayID()).width
+        send(String(format: "{\"type\":\"curimg\",\"w\":%d,\"h\":%d,\"hx\":%.1f,\"hy\":%.1f,\"pw\":%.1f,\"dw\":%.1f,\"px\":\"%@\"}",
+                    w, h, hs.x * k, hs.y * k, pts.width, dw, px.base64EncodedString()))
+    }
+}
+
 /// Como en visionOS: mientras escribís con el teclado de la Mac, el visor muestra tu teclado real (solo avisa que
 /// estás escribiendo: no manda qué)
 final class TypingWatch {
@@ -825,7 +897,7 @@ var signalSources: [DispatchSourceSignal] = []
 for sg in [SIGTERM, SIGINT, SIGHUP] {
     signal(sg, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sg, queue: .global())
-    src.setEventHandler { BuiltinDim.shared.restoreNow(); MouseBridge.capture(false); WindowTear.shared.untearAllNow(); exit(0) }
+    src.setEventHandler { BuiltinDim.shared.restoreNow(); MouseBridge.capture(false); WindowTear.shared.untearAllNow(); CGRestorePermanentDisplayConfiguration(); exit(0) }
     src.resume()
     signalSources.append(src)
 }
@@ -3495,6 +3567,11 @@ final class DesktopCapture: NSObject, SCStreamOutput {
     var failed: String?
     var onFrame: ((CVPixelBuffer) -> Void)?
     var displayID: CGDirectDisplayID = CGMainDisplayID()
+    /// VRmin OS: capturada ya en el formato del video (4:2:0, 1,5 bytes por píxel en vez de 4): se mueve casi tres veces
+    /// menos memoria y el codificador no la convierte. (La sala vieja la dibuja la Mac: esa necesita BGRA)
+    var yuv = true
+    /// (VRmin OS: sin el puntero: el visor lo dibuja solo, en cada cuadro —ver CursorFeed—)
+    var cursor = true
     private var tries = 0
 
     func start() {
@@ -3532,9 +3609,10 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             let scale = min(1.0, 4096 / max(pixW, 1), (budget / max(pixW * pixH, 1)).squareRoot())
             cfg.width = max(2, Int(pixW * scale) & ~1)
             cfg.height = max(2, Int(pixH * scale) & ~1)
-            cfg.pixelFormat = kCVPixelFormatType_32BGRA
+            cfg.pixelFormat = self.yuv ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+            if self.yuv { cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2 }
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
-            cfg.showsCursor = true
+            cfg.showsCursor = self.cursor
             cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: cfg, delegate: nil)
             do {
@@ -3671,6 +3749,7 @@ final class VirtualMonitor {
     private(set) var displayID: CGDirectDisplayID = 0
     private var modeHeight: UInt32 = 1600
     var hiDPI = true   // (VRmin OS: si macOS no acepta la ultrawide en Retina, se prueba sin)
+    var refresh = 60.0 // (VRmin OS: la pantalla del visor, a 120 Hz)
     var serial: UInt32?   // (VRmin OS: la pantalla escondida de las ventanas que sacaste al visor, otro número)
     var alone = false  // (VRmin OS: el segundo monitor: nunca en espejo. La principal ultrawide sí tiene a la MacBook de espejo)
     /// La resolución pedida (píxeles): justo después de cambiarla, macOS a veces informa la mitad (sus puntos)
@@ -3740,7 +3819,7 @@ final class VirtualMonitor {
         guard let mImp = class_getMethodImplementation(modeCls, mSel), let aImp = class_getMethodImplementation(type(of: disp), aSel),
               disp.responds(to: aSel), modeCls.instancesRespond(to: mSel),
               let mAlloc = (modeCls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() else { return false }
-        let mode = unsafeBitCast(mImp, to: ModeInit.self)(mAlloc, mSel, w, h, 60).takeRetainedValue()
+        let mode = unsafeBitCast(mImp, to: ModeInit.self)(mAlloc, mSel, w, h, refresh).takeRetainedValue()
         let st = setCls.init()
         _ = Self.set(st, "hiDPI", NSNumber(value: UInt32(hiDPI ? 1 : 0)))   // Retina: el texto se ve al doble de nitidez
         _ = Self.set(st, "modes", [mode])
@@ -3846,7 +3925,8 @@ final class WindowStream: NSObject, SCStreamOutput {
         pw *= k; ph *= k
         cfg.width = max(64, Int(pw) & ~1)
         cfg.height = max(64, Int(ph) & ~1)
-        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // (VRmin OS: ya en el formato del video)
+        cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
         cfg.showsCursor = true
         cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
@@ -4401,6 +4481,7 @@ final class Lobby {
             print("[ultrawide] Pantalla principal normal otra vez")
             return
         }
+        setVrDesk(false)   // (VRmin OS: la ultrawide reemplaza a la pantalla del visor)
         if wide.displayID == 0 {
             if let e = wide.create(aspect: aspect) {
                 print("[ultrawide] \(e) (Retina); probando sin Retina")
@@ -5092,23 +5173,114 @@ final class Lobby {
         NotifWatch.shared.set(desktopOn)   // VRmin OS: mientras la ves en el visor, sus notificaciones van al visor
         if #available(macOS 13.0, *) {
             if desktopOn {
-                let c = DesktopCapture()
-                if deskDisplay != 0 { c.displayID = deskDisplay }
-                c.onFrame = { [weak self] pb in
-                    guard let self, self.isNative(), self.mode2D || ((self.uiInHeadset || (self.nativeNow && !self.hiddenSent)) && !self.inGame) else { return }
-                    self.deskEncoder.encode(pb)
-                    self.depth3D.submit(pb)
-                }
-                c.start(); capture = c
+                startDeskCapture()
+                setVrDesk(true)
             } else {
                 (capture as? DesktopCapture)?.stop(); capture = nil; deskTex = nil; deskCV = []
+                setVrDesk(false)
             }
         }
         BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
+        CursorFeed.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
+        CursorFeed.shared.setActive(desktopOn && isNative())
         // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
         MouseBridge.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MouseBridge.shared.virtualDisplay = { [weak self] in self?.monitor.displayID ?? 0 }
         MouseBridge.shared.setActive(desktopOn, display: deskDisplay)
+    }
+
+    @available(macOS 13.0, *)
+    private func startDeskCapture() {
+        (capture as? DesktopCapture)?.stop()
+        let c = DesktopCapture()
+        c.yuv = isNative()
+        c.cursor = !isNative()
+        if deskDisplay != 0 { c.displayID = deskDisplay }
+        c.onFrame = { [weak self] pb in
+            guard let self, self.isNative(), self.mode2D || ((self.uiInHeadset || (self.nativeNow && !self.hiddenSent)) && !self.inGame) else { return }
+            self.deskEncoder.encode(pb)
+            self.depth3D.submit(pb)
+        }
+        c.start(); capture = c
+    }
+
+    // VRmin OS: la pantalla del visor. Mientras ves la Mac en el visor, su pantalla principal pasa a ser un monitor virtual
+    // del tamaño justo que se manda (macOS no dibuja píxeles de más ni hay que achicar la imagen: el texto, más nítido),
+    // a 120 Hz (cada captura espera la mitad: menos demora al escribir), y las pantallas de verdad —la de la MacBook y
+    // los monitores— quedan en espejo de ella, en negro: macOS no compone una pantalla aparte para cada una. No se apagan
+    // del todo a propósito: si VRmin Host se cerrara de golpe, la Mac podría quedar sin ninguna pantalla; así, al irse
+    // el monitor virtual, macOS vuelve solo a la de siempre. Como la ultrawide, todo es «solo por esta sesión».
+    private let vrDesk = VirtualMonitor(name: "VRmin", product: 4, maxW: 4096, maxH: 2560, height: 1600,
+                                        maxAspect: 3.0, mm: NSSize(width: 600, height: 375))
+    private var vrDeskErr = ""
+
+    private func setVrDesk(_ on: Bool) {
+        if !on {
+            guard vrDesk.displayID != 0 else { return }
+            let was = deskDisplay == vrDesk.displayID
+            CGRestorePermanentDisplayConfiguration()
+            vrDesk.destroy()
+            if was { deskDisplay = 0 }
+            print("[pantalla del visor] La Mac vuelve a su pantalla de siempre")
+            return
+        }
+        // (no con la ultrawide —ya es una pantalla virtual—, ni si elegiste otra pantalla para el visor, ni con la sala vieja)
+        guard isNative(), wideAspect == 0, wide.displayID == 0, deskDisplay == 0, vrDesk.displayID == 0 else { return }
+        // el tamaño que se manda: el de la pantalla de la Mac, con el mismo límite que la captura (ver DesktopCapture)
+        let mid = CGMainDisplayID()
+        let pts = CGDisplayBounds(mid).size
+        guard pts.width > 100, let m = CGDisplayCopyDisplayMode(mid) else { return }
+        let pixW = Double(max(m.pixelWidth, Int(pts.width))), pixH = pixW * Double(pts.height) / Double(pts.width)
+        let budget = min(4_800_000.0, Double(DESK_MAX_W) * Double(DESK_MAX_W) * 0.625 * 1.2)
+        let scale = min(1.0, 4096 / pixW, (budget / (pixW * pixH)).squareRoot())
+        let W = UInt32(pixW * scale) & ~3, H = UInt32(pixH * scale) & ~3   // (múltiplos de 4: en puntos, la mitad, par)
+        vrDesk.serial = 0x0004
+        vrDesk.fixedSize = (W / 2, H / 2)   // (en puntos: en Retina, el doble de píxeles —justo lo que se manda—)
+        vrDesk.refresh = 120
+        if let e = vrDesk.create(aspect: Double(W) / Double(H)) {
+            print("[pantalla del visor] \(e) a 120 Hz; probando a 60")
+            vrDesk.refresh = 60
+            if let e2 = vrDesk.create(aspect: Double(W) / Double(H)) { vrDeskErr = e2; print("[pantalla del visor] \(e2): sigue la pantalla de siempre"); return }
+        }
+        vrDeskWait(W: Int(W), H: Int(H), tries: 16)
+    }
+
+    private func vrDeskWait(W: Int, H: Int, tries: Int) {
+        queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.vrDesk.displayID != 0, self.desktopOn else { return }
+            let id = self.vrDesk.displayID
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            let online = Array(ids.prefix(Int(n)))
+            if !online.contains(id) {
+                if tries > 0 { self.vrDeskWait(W: W, H: H, tries: tries - 1) }
+                else { print("[pantalla del visor] macOS no la mostró: sigue la pantalla de siempre"); self.vrDesk.destroy() }
+                return
+            }
+            self.vrDesk.forceRetina()
+            // pasa a ser la principal; las pantallas de verdad (no las virtuales de VRmin), en espejo de ella
+            var cfg: CGDisplayConfigRef?
+            guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { self.vrDesk.destroy(); return }
+            _ = CGConfigureDisplayOrigin(cfg, id, 0, 0)
+            for d in online where d != id && CGDisplayVendorNumber(d) != 0x5156 { _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, id) }
+            let r = CGCompleteDisplayConfiguration(cfg, .forSession)
+            if r != .success {
+                CGCancelDisplayConfiguration(cfg)
+                print("[pantalla del visor] macOS no la aceptó (\(r.rawValue)): sigue la pantalla de siempre")
+                self.vrDesk.destroy(); return
+            }
+            let mode = CGDisplayCopyDisplayMode(id)
+            print("[pantalla del visor] Lista: \(mode?.pixelWidth ?? 0)×\(mode?.pixelHeight ?? 0) píxeles (pedidos \(W)×\(H)), " +
+                  "\(Int(mode?.refreshRate ?? 0)) Hz")
+            self.deskDisplay = id
+            // la captura pasa a la pantalla nueva (y el mouse sale por sus bordes)
+            self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.desktopOn, self.deskDisplay == id else { return }
+                if #available(macOS 13.0, *) { self.startDeskCapture() }
+                MouseBridge.shared.setActive(true, display: id)
+                self.arrangeMonitor()
+            }
+        }
     }
 
     /// El visor se desconectó: la pantalla de la Mac deja de mandarse (y la de la MacBook vuelve a prenderse)
@@ -5525,6 +5697,8 @@ func linkLocalAddrs() -> [String] {
 let CABLE_ONLY = ProcessInfo.processInfo.environment["VR_CABLE_ONLY"] == "1"
 
 final class NativeLink {
+    private static var activity: NSObjectProtocol?
+    private static let activityLock = NSLock()
     private var fd: Int32 = -1
     private let lock = NSLock()
     private var pending = 0
@@ -5702,6 +5876,9 @@ final class NativeLink {
                 setsockopt(c, Int32(IPPROTO_TCP), TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
                 var big: Int32 = 4 << 20
                 setsockopt(c, SOL_SOCKET, SO_SNDBUF, &big, socklen_t(MemoryLayout<Int32>.size))
+                // VRmin OS: marcado como video interactivo: el Wi-Fi (WMM) lo atiende antes que lo demás de la red
+                var svc = Int32(NET_SERVICE_TYPE_VI)
+                setsockopt(c, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, socklen_t(MemoryLayout<Int32>.size))
                 // Quest apagado o fuera de alcance: sin respuesta, macOS seguía reintentando más de medio minuto antes de
                 // dar la conexión por perdida. Ahora se corta a los 8 s sin que conteste lo enviado (TCP_RXT_CONNDROPTIME)
                 // o, sin nada que enviar, a los ~11 s (keepalive)
@@ -5751,6 +5928,14 @@ final class NativeLink {
                 lock.unlock()
                 print("[quest] App del Quest conectada desde \(ip)")
                 FileShare.shared.setQuest(ip)   // (los archivos, solo para este Quest)
+                // VRmin OS: mientras el visor está conectado, macOS no adormece a VRmin Host (App Nap) ni junta sus
+                // tiempos con los de otros procesos: es de tiempo real
+                Self.activityLock.lock()
+                if Self.activity == nil {
+                    Self.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                                         reason: "VRmin: mostrando la Mac en el visor")
+                }
+                Self.activityLock.unlock()
                 var okMsg = Data([3])
                 okMsg.append(Data((newToken.map { "{\"type\":\"auth\",\"ok\":true,\"token\":\"\($0)\"}" } ?? "{\"type\":\"auth\",\"ok\":true}").utf8))
                 send(okMsg)
@@ -5770,7 +5955,12 @@ final class NativeLink {
                     sendQueue.sync {}   // que no quede nada escribiendo en este socket
                     lock.lock(); let gone = fd == c; if gone { fd = -1 }; lock.unlock()
                     Darwin.close(c)
-                    if gone { onDisconnect?() }
+                    if gone {
+                        onDisconnect?()
+                        Self.activityLock.lock()
+                        if let a = Self.activity { ProcessInfo.processInfo.endActivity(a); Self.activity = nil }
+                        Self.activityLock.unlock()
+                    }
                     print("[quest] App del Quest desconectada")
                 }
             }

@@ -328,6 +328,11 @@ static int connectTo(const std::string &ip, int port) {
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     int rcv = 8 << 20;
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
+    // VRmin OS: marcado como video: el Wi-Fi (WMM) lo atiende antes que lo demás de la red —lo que manda el visor: el
+    // movimiento de tu cabeza, el mouse, el teclado—
+    int tos = 0xA0;   // (CS5)
+    if (ip.find(':') != std::string::npos) setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof tos);
+    else setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
     return fd;
 }
 
@@ -1813,6 +1818,44 @@ static bool g_mouseEnterReq = false;
 // VRmin OS: una ventana de la Mac que arrastraste al visor: su ventana de VRmin aparece ya agarrada por el mouse
 static std::atomic<int> g_tearId{-1};
 static std::atomic<long long> g_tearUntil{0};
+// VRmin OS: el puntero del mouse de la Mac, dibujado acá (no viene en el video: así no tiene su demora)
+struct MacCursor { bool on = false; float u = 0, v = 0; int w = 0, h = 0; float hx = 0, hy = 0, pw = 0, dw = 1; std::vector<uint8_t> px; bool dirty = false; };
+static MacCursor g_cur;
+static std::mutex g_curLock;
+static void curMessage(const std::string &t) {
+    std::lock_guard<std::mutex> lk(g_curLock);
+    if (t.find("\"type\":\"curimg\"") == std::string::npos) {
+        g_cur.on = jsonNum(t, "\"on\":") > 0.5f;
+        if (g_cur.on) { g_cur.u = jsonNum(t, "\"u\":"); g_cur.v = jsonNum(t, "\"v\":"); }
+        return;
+    }
+    const int w = (int)jsonNum(t, "\"w\":"), h = (int)jsonNum(t, "\"h\":");
+    size_t a = t.find("\"px\":\"");
+    if (w <= 0 || h <= 0 || w > 128 || h > 128 || a == std::string::npos) return;
+    a += 6;
+    size_t b = t.find('"', a);
+    if (b == std::string::npos) return;
+    static int8_t dec[256]; static bool init = false;
+    if (!init) {
+        memset(dec, -1, sizeof dec);
+        const char *al = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; i++) dec[(uint8_t)al[i]] = (int8_t)i;
+        init = true;
+    }
+    std::vector<uint8_t> out; out.reserve((b - a) * 3 / 4);
+    uint32_t acc = 0; int bits = 0;
+    for (size_t i = a; i < b; i++) {
+        const int8_t d = dec[(uint8_t)t[i]];
+        if (d < 0) continue;
+        acc = acc << 6 | (uint32_t)d; bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)(acc >> bits)); }
+    }
+    if ((int)out.size() < w * h * 4) return;
+    out.resize(w * h * 4);
+    g_cur.w = w; g_cur.h = h; g_cur.px.swap(out); g_cur.dirty = true;
+    g_cur.hx = jsonNum(t, "\"hx\":"); g_cur.hy = jsonNum(t, "\"hy\":");
+    g_cur.pw = jsonNum(t, "\"pw\":"); g_cur.dw = std::max(100.f, jsonNum(t, "\"dw\":"));
+}
 static int g_mouseWin = 0;          // VRmin OS: o por una ventana sacada de la Mac (su número; 0 = no)
 static std::mutex g_tornLock;
 static std::set<int> g_torn;        // VRmin OS: las ventanas sacadas de la Mac: el mouse entra en ellas como en el monitor virtual
@@ -2170,6 +2213,7 @@ static void networkLoop() {
                         }
                         javaPacket(buf.data(), n);
                     }
+                    else if (t.find("\"type\":\"cur") != std::string::npos) curMessage(t);
                     else if (t.find("\"vmouse\"") != std::string::npos) {
                         // VRmin OS: el mouse de la Mac manejando el visor (movimiento, botones, rueda) o la Mac lo recuperó
                         std::lock_guard<std::mutex> lk(g_mouseLock);
@@ -2728,10 +2772,12 @@ uniform vec4 col;
 uniform float roundShape;
 uniform float aspect;   // (VRmin OS: largo / alto de la píldora)
 uniform float soft;     // (VRmin OS: 0 = borde nítido; más = borde suave, para la sombra)
+uniform sampler2D curTex;   // (VRmin OS: el puntero de la Mac, con los colores ya multiplicados por su transparencia)
 in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
+    if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y)) * a; return; }
     if (roundShape > 3.5) {
         // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
         // radio y soft el medio grosor
@@ -2769,6 +2815,7 @@ void main() {
     app.uRound = glGetUniformLocation(app.lineProg, "roundShape");
     app.uAspect = glGetUniformLocation(app.lineProg, "aspect");
     app.uSoft = glGetUniformLocation(app.lineProg, "soft");
+    glUseProgram(app.lineProg); glUniform1i(glGetUniformLocation(app.lineProg, "curTex"), 7); glUseProgram(0);
     glGenVertexArrays(1, &app.lineVao);
     glGenBuffers(1, &app.lineVbo);
     glBindVertexArray(app.lineVao);
@@ -7033,6 +7080,70 @@ static void drawHand(App &app, const float VP[16], const XrView &view, const XrP
     glUseProgram(app.lineProg);
 }
 
+/// VRmin OS: el puntero de la Mac sobre su pantalla (en la capa de encima: se dibuja cada cuadro, sin rearmar el panel)
+static void drawMacCursor(App &app) {
+    static GLuint tex = 0;
+    static int tw = 0, th = 0;
+    float u, v, hx, hy, pw, dw;
+    {
+        std::lock_guard<std::mutex> lk(g_curLock);
+        if (g_cur.dirty && g_cur.w > 0) {
+            if (!tex) glGenTextures(1, &tex);
+            glActiveTexture(GL_TEXTURE7);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_cur.w, g_cur.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_cur.px.data());
+            glActiveTexture(GL_TEXTURE0);
+            tw = g_cur.w; th = g_cur.h; g_cur.dirty = false;
+        }
+        if (!g_cur.on || !tex || tw <= 0) return;
+        u = g_cur.u; v = g_cur.v; hx = g_cur.hx; hy = g_cur.hy; pw = g_cur.pw; dw = g_cur.dw;
+    }
+    if (g_mouseOn || !g_deskVisible || g_inGameNow || pw <= 0) return;
+    // la pantalla de la Mac (la última vez que se pudo leer: el dibujo no espera a nadie)
+    static XrPosef pose{}; static float wm = 0, hm = 0, R = 0, rect[4] = {0, 0, 1, 1}; static bool have = false;
+    {
+        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
+        if (lk.owns_lock()) {
+            have = false;
+            for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed && p->ready && panelShown(p)) {
+                pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; have = true;
+            }
+            std::lock_guard<std::mutex> dl(g_depthLock);
+            for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k];
+        }
+    }
+    if (!have) return;
+    const float deskW = (rect[2] - rect[0]) * wm;
+    const float sw = pw / dw * deskW, sh = sw * th / (float)tw;            // (su tamaño, en metros)
+    const float px0 = (rect[0] + u * (rect[2] - rect[0]) - 0.5f) * wm - hx / tw * sw;   // (arriba a la izquierda, en metros)
+    const float py0 = (0.5f - (rect[1] + v * (rect[3] - rect[1]))) * hm + hy / th * sh;
+    const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+    float ax[3], ay[3], n[3];
+    rotate(pose.orientation, ex, ax); rotate(pose.orientation, ey, ay); rotate(pose.orientation, ez, n);
+    auto at = [&](float lx, float ly, float *q) {
+        for (int k = 0; k < 3; k++) {
+            float c = (&pose.position.x)[k];
+            if (R > 0) c += ax[k] * R * sinf(lx / R) + n[k] * (R - R * cosf(lx / R)) + ay[k] * ly;
+            else c += ax[k] * lx + ay[k] * ly;
+            q[k] = c + n[k] * 0.002f;   // (apenas adelante de la pantalla)
+        }
+    };
+    float q[20];
+    const float cr[4][2] = {{0, 1}, {1, 1}, {0, 0}, {1, 0}};   // (abajo-izq., abajo-der., arriba-izq., arriba-der.)
+    for (int j = 0; j < 4; j++) {
+        at(px0 + cr[j][0] * sw, py0 - cr[j][1] * sh, q + j * 5);
+        q[j * 5 + 3] = cr[j][0]; q[j * 5 + 4] = 1.f - cr[j][1];
+    }
+    glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex); glActiveTexture(GL_TEXTURE0);
+    glUniform1f(app.uRound, 5);
+    glUniform4f(app.uCol, 1, 1, 1, 1);
+    drawQuad(app, q);
+}
+
 static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, int nr, const std::vector<Bar> &bars = {}, bool teleport = false) {
     Swapchain &s = app.overlay[e];
     uint32_t idx = 0;
@@ -7136,6 +7247,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         glUniform4f(app.uCol, b.col, b.col, b.col, b.a);
         drawQuad(app, q);
     }
+    drawMacCursor(app);
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
