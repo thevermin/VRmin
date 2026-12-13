@@ -255,6 +255,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             int w = o.optInt("w", 1200), h = o.optInt("h", 800), sh = o.optInt("sh", 0);
             float th = panels.containsKey(TV_ID) ? nativePanelHeight(TV_ID) : 0f;
             openWindow(o.optInt("id"), o.optString("app"), o.optString("title"), w, h, th > 0.2f && sh > 0 ? th * w / sh : 0f);
+            tornWins.add(o.optInt("id"));
         };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
@@ -2090,7 +2091,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         show(p, Tips.bubble(p.pres.getContext(), at, step, () -> { tipWin++; showWindowTip(); }));
     }
 
+    /// VRmin OS: las ventanas que sacaste de la Mac: se cierran con su pantalla (sin ella, el mouse casi no llega a ellas) y
+    /// vuelven a la Mac
+    private final java.util.Set<Integer> tornWins = new java.util.HashSet<>();
+
     private void closeTv() {
+        for (int id : new java.util.ArrayList<>(tornWins)) if (panels.containsKey(id)) closeWindow(id);
+        tornWins.clear();
         if (tipWinId == TV_ID) { tipWinId = 0; tipWin = -1; closePanel(COACH_ID); }
         tvAspectNow = 0;
         nativeMouse(4, 0, 0);   // (el mouse de la Mac vuelve a la Mac: el Host lo suelta al apagarse la pantalla)
