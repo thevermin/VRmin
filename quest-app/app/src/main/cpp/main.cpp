@@ -2711,6 +2711,7 @@ void main() {
         float shine = ty < 0.3 ? mix(0.72, 0.26, ty / 0.3) : ty < 0.75 ? mix(0.26, 0.17, (ty - 0.3) / 0.45) : mix(0.17, 0.36, (ty - 0.75) / 0.25);
         // (afuera el brillo; un poco más adentro, el tinte del vidrio que se va apagando)
         float rim = (1.0 - smoothstep(0.0, corner.y * 0.45, -d)) * shine + (1.0 - smoothstep(corner.y * 0.45, corner.y, -d)) * 0.12;
+        rim = 0.0;   // (VRmin OS, prueba de la línea verde: sin el borde de vidrio, solo el redondeo)
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
@@ -4676,7 +4677,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
     bool any = false;
     for (int s = 0; s < 2; s++) any |= g_rh.h[s].camDraw || g_rh.h[s].ctlCamDraw || g_rh.h[s].armDraw;
     any |= g_portal.vbo && g_portal.n > 0;
-    const bool kbCam = g_rh.kbShown && g_rh.kbInit && !app.ptRunning;   // (el teclado va con el passthrough de Meta)
+    const bool kbCam = g_rh.kbShown && g_rh.kbInit && (g_camEver || !app.ptRunning);   // (VRmin OS: con las cámaras de VRmin, aunque el de Meta esté prendido)
     any |= kbCam;
     if (!any) return;
     if (kbCam) kbCamMesh();
@@ -5574,6 +5575,70 @@ static void mouseDirectUpdate(App &app) {
         char b[64]; snprintf(b, sizeof b, "{\"type\":\"vmouse\",\"direct\":%s}", direct ? "true" : "false");
         sendPacket(b);
     }
+}
+
+/// VRmin OS: dónde está cada ventana sacada respecto de la pantalla de la Mac, en el visor: de qué lado, qué parte de ese
+/// borde ocupa (de 0 a 1 a lo largo de él) y si no hay otra ventana en el medio. Con eso la Mac pasa el mouse directo de su
+/// pantalla a la ventana (y de vuelta), como con el monitor virtual; si hay otra en el medio, pasa por el visor.
+static void tornArrange(App &app) {
+    static double last = 0, sentAt = 0;
+    static std::string sent;
+    if (nowMs() - last < 300) return;
+    last = nowMs();
+    std::set<int> ids;
+    { std::lock_guard<std::mutex> tl(g_tornLock); ids = g_torn; }
+    std::string list;
+    {
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        UiPanel *tv = nullptr;
+        for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) tv = p;
+        if (tv && !ids.empty()) {
+            float rect[4]; { std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k]; }
+            float ax[3], ay[3], n[3]; axesOf(tv, ax, ay, n);
+            const float dL = (rect[0] - 0.5f) * tv->wm, dW = (rect[2] - rect[0]) * tv->wm;   // (la imagen de la Mac, en metros)
+            const float dT = (0.5f - rect[1]) * tv->hm, dH = (rect[3] - rect[1]) * tv->hm;
+            for (UiPanel *w : g_ui) {
+                if (w->dead || !w->placed || !ids.count(w->id) || !panelShown(w)) continue;
+                const float d[3] = {w->pose.position.x - tv->pose.position.x, w->pose.position.y - tv->pose.position.y, w->pose.position.z - tv->pose.position.z};
+                // (su imagen, en los ejes de la pantalla de la Mac)
+                const float cx = dot3(d, ax) + ((w->vrect[0] + w->vrect[2]) / 2 - 0.5f) * w->wm;
+                const float cy = dot3(d, ay) + (0.5f - (w->vrect[1] + w->vrect[3]) / 2) * w->hm;
+                const float ww = (w->vrect[2] - w->vrect[0]) * w->wm, wh = (w->vrect[3] - w->vrect[1]) * w->hm;
+                const float sx = fabsf(cx - (dL + dW / 2)) / std::max(0.1f, (dW + ww) / 2), sy = fabsf(cy - (dT - dH / 2)) / std::max(0.1f, (dH + wh) / 2);
+                char side; float a0, a1;
+                if (sx >= sy) { side = cx > dL + dW / 2 ? 'r' : 'l'; a0 = (dT - (cy + wh / 2)) / dH; a1 = (dT - (cy - wh / 2)) / dH; }
+                else { side = cy > dT - dH / 2 ? 'u' : 'd'; a0 = (cx - ww / 2 - dL) / dW; a1 = (cx + ww / 2 - dL) / dW; }
+                // ¿otra ventana en el medio? (del borde de la pantalla al borde de la ventana que la mira, en tres alturas)
+                bool direct = true;
+                float wx[3], wy[3], wn[3]; axesOf(w, wx, wy, wn);
+                for (int i = -1; i <= 1 && direct; i++) {
+                    float a[3], b[3], m[3], dir[3];
+                    for (int k = 0; k < 3; k++) {
+                        const float lr = side == 'r' ? 1.f : side == 'l' ? -1.f : 0.f, ud = side == 'u' ? 1.f : side == 'd' ? -1.f : 0.f;
+                        a[k] = (&tv->pose.position.x)[k] + ax[k] * (lr * tv->wm / 2 + (lr == 0 ? i * tv->wm * 0.3f : 0)) + ay[k] * (ud * tv->hm / 2 + (ud == 0 ? i * tv->hm * 0.3f : 0));
+                        b[k] = (&w->pose.position.x)[k] - wx[k] * lr * w->wm / 2 - wy[k] * ud * w->hm / 2 + (lr == 0 ? wx[k] * i * w->wm * 0.3f : wy[k] * i * w->hm * 0.3f);
+                        m[k] = (a[k] + b[k]) / 2; dir[k] = m[k] - app.headPos[k];
+                    }
+                    const float L = sqrtf(dot3(dir, dir));
+                    if (L < 0.1f) continue;
+                    for (int k = 0; k < 3; k++) dir[k] /= L;
+                    for (UiPanel *q : g_ui) {
+                        if (q == tv || q == w || q->dead || !q->placed || q->parent || q->hud || !panelShown(q) || !windowLike(q)) continue;
+                        float t, u, v;
+                        if (hitUi(q, app.headPos, dir, t, u, v) == 1 && t < L + 0.3f) { direct = false; break; }
+                    }
+                }
+                char e[160];
+                snprintf(e, sizeof e, "%s{\"id\":%d,\"s\":\"%c\",\"a0\":%.2f,\"a1\":%.2f,\"d\":%s}", list.empty() ? "" : ",", w->id, side, a0, a1, direct ? "true" : "false");
+                list += e;
+            }
+        }
+    }
+    const std::string msg = "{\"type\":\"tornpos\",\"torn\":[" + list + "]}";
+    if (msg == sent && nowMs() - sentAt < 5000) return;
+    if (list.empty() && sent.empty()) return;
+    sent = list.empty() ? "" : msg; sentAt = nowMs();
+    sendPacket(msg);
 }
 
 /// VRmin OS: las pantallas de la Mac que no estás mirando (fuera de tu vista o escondidas): la Mac manda su imagen solo 4
@@ -8822,14 +8887,23 @@ static void updateUiPanels(App &app) {
                 // (diagnóstico de la línea verde: una vez, los píxeles del borde izquierdo tal como quedaron en el panel)
                 static long long sawAt = 0;
                 if (!sawAt) sawAt = nowMs();
-                static bool said = false;
-                if (!said && nowMs() - sawAt > 8000) {
-                    said = true;
-                    unsigned char px[12 * 4];
-                    glReadPixels(std::max(0, x0 - 3), y0 + rh / 2, 12, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-                    char b[400]; int n = 0;
-                    for (int k = 0; k < 12; k++) n += snprintf(b + n, sizeof b - n, " %d,%d,%d,%d", px[k * 4], px[k * 4 + 1], px[k * 4 + 2], px[k * 4 + 3]);
-                    sendLog("Borde de la pantalla de la Mac (desde x=%d, imagen en x=%d, panel %dx%d):%s", std::max(0, x0 - 3), x0, p->w, p->h, b);
+                // (los cuatro bordes, a los 8 s y al minuto: del borde hacia adentro)
+                static int said = 0;
+                if (said < 2 && nowMs() - sawAt > (said == 0 ? 8000 : 60000)) {
+                    said++;
+                    const int X1 = x0 + rw - 1, Y1 = y0 + rh - 1, mx = x0 + rw / 2, my = y0 + rh / 2;
+                    const int at[4][4] = {{x0, my, 1, 0}, {X1, my, -1, 0}, {mx, Y1, 0, -1}, {mx, y0, 0, 1}};   // izq., der., arriba, abajo
+                    const char *nm[4] = {"izq", "der", "arriba", "abajo"};
+                    char b[1200]; int n = 0;
+                    for (int s2 = 0; s2 < 4; s2++) {
+                        n += snprintf(b + n, sizeof b - n, " | %s:", nm[s2]);
+                        for (int k = 0; k < 8; k++) {
+                            unsigned char px[4];
+                            glReadPixels(at[s2][0] + at[s2][2] * k, at[s2][1] + at[s2][3] * k, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                            n += snprintf(b + n, sizeof b - n, " %d,%d,%d,%d", px[0], px[1], px[2], px[3]);
+                        }
+                    }
+                    sendLog("Bordes de la pantalla de la Mac (panel %dx%d, imagen %dx%d en %d,%d)%s", p->w, p->h, rw, rh, x0, y0, b);
                 }
                 glUniform1f(app.uOff, 0.f); glUniform1f(app.uOffY, 0.f);
                 glViewport(0, 0, p->w, p->h);
@@ -12403,7 +12477,8 @@ static void renderFrame(App &app) {
         // (VRmin OS: las manos van siempre con el passthrough de Meta —ve todo el campo del Quest, sin el límite de las
         //  cámaras de VRmin—: hace falta cada vez que tus manos se deberían ver)
         // (y mientras las cámaras de VRmin esperan para volver a prenderse —ver camSetActive—, tus manos con el de Meta)
-        const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted) || (g_camWanted && nowMs() - g_metaPtAt < 3000));
+        // (VRmin OS: las manos van siempre con las cámaras de VRmin; el de Meta, solo si ellas fallan —prendidas sin dar imagen—)
+        const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
         // (VRmin OS: tu teclado real, con las cámaras de VRmin —como las manos— si andan: el passthrough de Meta gastaba
         //  más —medido: 3,25 A contra 2,99 A— y quedaba prendido casi todo el rato, con las manos apoyadas en la Mac)
         const bool kbByCam = g_realHands && g_camEver;
@@ -12551,7 +12626,7 @@ static void renderFrame(App &app) {
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             float bl = g_envBlend.load();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
-            if (g_rh.kbShown && app.hasPassthrough && app.ptRunning) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado
+            if (g_rh.kbShown && app.hasPassthrough && app.ptRunning && !(g_camEver && g_camMode)) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado (si las cámaras de VRmin no andan)
             if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo del Centro de control
         } else {
             // Sin video: gris oscuro con un pulso suave (para saber que la app está viva); al entrar, se ve tu cuarto
@@ -12703,6 +12778,7 @@ static void renderFrame(App &app) {
     monArrange(app);
     seenUpdate(app);
     mouseDirectUpdate(app);
+    tornArrange(app);
     g_gtPanels.begin();
     updateUiPanels(app);
     g_gtPanels.end();
@@ -12951,7 +13027,8 @@ static void renderFrame(App &app) {
     //  esperan 3 s antes de volver a prenderlas: el teclado prende y apaga el passthrough seguido)
     if (app.ptRunning && (g_pwrPtWhy.load() & ~2) != 0) g_metaPtAt = nowMs();
     const bool metaPtOn = nowMs() - g_metaPtAt < 3000;
-    camSetActive(g_camWanted && !g_handsMeta && !metaPtOn, true);   // (VRmin OS: con el passthrough de Meta, las cámaras de VRmin quedan apagadas)
+    (void)metaPtOn;
+    camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: siempre las de VRmin, aunque el de Meta esté prendido por la perilla)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // La batería de los controles, cada 5 s (con las manos, los controles no cuentan: se sigue mostrando la última)
     g_ctlBatExt = app.hasBatteryExt;

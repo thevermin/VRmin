@@ -96,9 +96,9 @@ final class BuiltinDim {
             let main = CGMainDisplayID()
             // (los que son espejo de otra pantalla, como la de la MacBook con el ultrawide, o pantallas virtuales, no)
             let ext = ids.prefix(Int(n)).filter { CGDisplayIsBuiltin($0) == 0 && $0 != main && CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }
-            guard !ext.isEmpty else { return }
+            // (VRmin OS: aunque no haya ninguno para poner en espejo —ya lo estaban—, igual se apagan: antes quedaban prendidos)
             var cfg: CGDisplayConfigRef?
-            if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+            if !ext.isEmpty, CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
                 var origins: [CGDirectDisplayID: CGPoint] = [:]
                 for d in ext { origins[d] = CGDisplayBounds(d).origin; _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, main) }
                 if CGCompleteDisplayConfiguration(cfg, .forSession) == .success {
@@ -121,12 +121,18 @@ final class BuiltinDim {
                 guard externalOff else { return }
                 var okN = 0
                 let zero = [CGGammaValue](repeating: 0, count: 2)
-                for d in ext {
+                // (VRmin OS: todos los monitores de verdad que haya ahora, no solo los del principio: con la pantalla del visor
+                //  pasan a ser espejo de ella y antes quedaban prendidos; la principal no, salvo que sea la del visor)
+                var now = [CGDirectDisplayID](repeating: 0, count: 16), nn: UInt32 = 0
+                CGGetOnlineDisplayList(16, &now, &nn)
+                let mainNow = CGMainDisplayID(), vrMain = CGDisplayVendorNumber(mainNow) == 0x5156
+                let targets = Set(ext).union(now.prefix(Int(nn)).filter { CGDisplayIsBuiltin($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 && ($0 != mainNow || vrMain) })
+                for d in targets {
                     var r = CGSetDisplayTransferByFormula(d, 0, 0, 1, 0, 0, 1, 0, 0, 1)
                     if r != .success { r = CGSetDisplayTransferByTable(d, 2, zero, zero, zero) }
                     if r == .success { okN += 1 } else if first { print("[pantalla] macOS no dejó apagar un monitor externo (\(r.rawValue))") }
                 }
-                if first { print("[pantalla] \(okN) de \(ext.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor"); first = false }
+                if first { print("[pantalla] \(okN) de \(targets.count) monitor(es) externo(s) apagado(s) mientras ves la Mac en el visor"); first = false }
             }
             tm.resume()
             blackTimer = tm
@@ -309,10 +315,21 @@ final class MouseBridge {
             }
             var along = 0.0
             var bottom = false
-            if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
-            else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = wr == nil }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
+            var side: Character = " "   // (por qué borde: l, r, u —arriba—, d —abajo—)
+            if p.x <= b.minX + 1 && dx < 0 { along = -dx; side = "l" } else if p.x >= b.maxX - 2 && dx > 0 { along = dx; side = "r" } else if p.y <= b.minY + 1 && dy < 0 { along = -dy; side = "u" }
+            else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = wr == nil; side = "d" }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
             if along == 0 { push = 0; return outside ? nil : pass }
             push += along
+            // VRmin OS: entre la pantalla de la Mac y una ventana sacada que está al lado en el visor (sin otra ventana en el
+            // medio), el mouse pasa directo, como con el monitor virtual
+            if push >= 12, !mon, let (to, at) = directHop(from: wr != nil ? win : 0, side: side, p: p, b: b) {
+                push = 0
+                lock.lock(); winID = to; lock.unlock()
+                CGWarpMouseCursorPosition(at)
+                if to != 0 { WindowTear.shared.focus(to); CursorFeed.shared.off() }
+                else { let db = bounds; CursorFeed.shared.moved(u: (at.x - db.minX) / db.width, v: (at.y - db.minY) / db.height) }
+                return nil
+            }
             // (hay que seguir empujando contra el borde: así no pasa sin querer; abajo, un poco más, por si ahí está el Dock)
             if push < (bottom ? 70 : 40) { return outside ? nil : pass }
             push = 0
@@ -368,6 +385,42 @@ final class MouseBridge {
             return pass
         }
         return nil   // (mientras está en el visor, la Mac no lo recibe)
+    }
+
+    /// VRmin OS: cómo están las ventanas sacadas respecto de la pantalla de la Mac en el visor (lo manda el visor): de qué
+    /// lado (l, r, u, d), qué parte del borde ocupan (a0…a1, de 0 a 1 a lo largo de ese borde de la pantalla) y si no hay
+    /// otra ventana en el medio
+    struct TornPos { let side: Character; let a0: Double; let a1: Double; let direct: Bool }
+    var tornLayout: [UInt32: TornPos] = [:]   // (solo desde el hilo principal)
+    /// Si desde ese borde se pasa directo a otro lado: a qué ventana (0 = la pantalla de la Mac) y a qué punto
+    private func directHop(from win: UInt32, side: Character, p: CGPoint, b: CGRect) -> (UInt32, CGPoint)? {
+        let opp: [Character: Character] = ["l": "r", "r": "l", "u": "d", "d": "u"]
+        let alongT = side == "l" || side == "r" ? (p.y - b.minY) / max(1, b.height) : (p.x - b.minX) / max(1, b.width)
+        if win == 0 {
+            // de la pantalla de la Mac a la ventana de ese lado que cubra ese punto del borde
+            for (id, t) in tornLayout where t.direct && t.side == side && t.a1 > t.a0 {
+                let k = (alongT - t.a0) / (t.a1 - t.a0)
+                guard k > 0.01, k < 0.99, let r = WindowTear.region(id) else { continue }
+                switch side {
+                case "l": return (id, CGPoint(x: r.maxX - 3, y: r.minY + k * r.height))
+                case "r": return (id, CGPoint(x: r.minX + 2, y: r.minY + k * r.height))
+                case "u": return (id, CGPoint(x: r.minX + k * r.width, y: r.maxY - 3))
+                default: return (id, CGPoint(x: r.minX + k * r.width, y: r.minY + 2))
+                }
+            }
+            return nil
+        }
+        // de una ventana sacada a la pantalla de la Mac, por el borde que la mira
+        guard let t = tornLayout[win], t.direct, opp[t.side] == side else { return nil }
+        let k = t.a0 + alongT * (t.a1 - t.a0)
+        guard k > 0.005, k < 0.995 else { return nil }
+        let d = bounds
+        switch t.side {
+        case "l": return (0, CGPoint(x: d.minX + 2, y: d.minY + k * d.height))
+        case "r": return (0, CGPoint(x: d.maxX - 3, y: d.minY + k * d.height))
+        case "u": return (0, CGPoint(x: d.minX + k * d.width, y: d.minY + 2))
+        default: return (0, CGPoint(x: d.minX + k * d.width, y: d.maxY - 3))
+        }
     }
 
     private var lastReport = Date()
@@ -4773,6 +4826,10 @@ final class Lobby {
             deskOff()
         case "unseen":
             Unseen.shared.set(m.unseen ?? [])
+        case "tornpos":   // VRmin OS: dónde están las ventanas sacadas respecto de la pantalla de la Mac, en el visor
+            var l: [UInt32: MouseBridge.TornPos] = [:]
+            for t in m.torn ?? [] { if let c = t.s.first { l[t.id] = MouseBridge.TornPos(side: c, a0: t.a0, a1: t.a1, direct: t.d) } }
+            DispatchQueue.main.async { MouseBridge.shared.tornLayout = l }
         case "monpos":
             monSide = m.side ?? "r"; monOff = m.off ?? 0
             arrangeMonitor()
@@ -5173,14 +5230,17 @@ final class Lobby {
         NotifWatch.shared.set(desktopOn)   // VRmin OS: mientras la ves en el visor, sus notificaciones van al visor
         if #available(macOS 13.0, *) {
             if desktopOn {
+                deskFirst = false
                 startDeskCapture()
-                setVrDesk(true)
             } else {
                 (capture as? DesktopCapture)?.stop(); capture = nil; deskTex = nil; deskCV = []
                 setVrDesk(false)
+                vrDeskBlocked = false
             }
         }
-        BuiltinDim.shared.dim(desktopOn)   // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor
+        // VRmin OS: la pantalla de la MacBook se apaga mientras la ves en el visor; pero recién cuando llega la primera imagen
+        // (ver startDeskCapture): si macOS pide un permiso, el cartel tiene que poder verse en la Mac
+        if !desktopOn { BuiltinDim.shared.dim(false) }
         CursorFeed.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         CursorFeed.shared.setActive(desktopOn && isNative())
         // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
@@ -5197,12 +5257,22 @@ final class Lobby {
         c.cursor = !isNative()
         if deskDisplay != 0 { c.displayID = deskDisplay }
         c.onFrame = { [weak self] pb in
-            guard let self, self.isNative(), self.mode2D || ((self.uiInHeadset || (self.nativeNow && !self.hiddenSent)) && !self.inGame) else { return }
+            guard let self else { return }
+            if !self.deskFirst {
+                self.deskFirst = true
+                self.queue.async { [weak self] in
+                    guard let self, self.desktopOn else { return }
+                    BuiltinDim.shared.dim(true)
+                    self.setVrDesk(true)
+                }
+            }
+            guard self.isNative(), self.mode2D || ((self.uiInHeadset || (self.nativeNow && !self.hiddenSent)) && !self.inGame) else { return }
             self.deskEncoder.encode(pb)
             self.depth3D.submit(pb)
         }
         c.start(); capture = c
     }
+    private var deskFirst = false   // (ya llegó la primera imagen: el permiso de grabar la pantalla está)
 
     // VRmin OS: la pantalla del visor. Mientras ves la Mac en el visor, su pantalla principal pasa a ser un monitor virtual
     // del tamaño justo que se manda (macOS no dibuja píxeles de más ni hay que achicar la imagen: el texto, más nítido),
@@ -5213,6 +5283,8 @@ final class Lobby {
     private let vrDesk = VirtualMonitor(name: "VRmin", product: 4, maxW: 4096, maxH: 2560, height: 1600,
                                         maxAspect: 3.0, mm: NSSize(width: 600, height: 375))
     private var vrDeskErr = ""
+    private var vrDeskTries = 0
+    private var vrDeskBlocked = false   // (esta vez no: la pantalla nueva no dio imagen; se vuelve a probar la próxima)
 
     private func setVrDesk(_ on: Bool) {
         if !on {
@@ -5225,7 +5297,7 @@ final class Lobby {
             return
         }
         // (no con la ultrawide —ya es una pantalla virtual—, ni si elegiste otra pantalla para el visor, ni con la sala vieja)
-        guard isNative(), wideAspect == 0, wide.displayID == 0, deskDisplay == 0, vrDesk.displayID == 0 else { return }
+        guard isNative(), !vrDeskBlocked, wideAspect == 0, wide.displayID == 0, deskDisplay == 0, vrDesk.displayID == 0 else { return }
         // el tamaño que se manda: el de la pantalla de la Mac, con el mismo límite que la captura (ver DesktopCapture)
         let mid = CGMainDisplayID()
         let pts = CGDisplayBounds(mid).size
@@ -5240,8 +5312,18 @@ final class Lobby {
         if let e = vrDesk.create(aspect: Double(W) / Double(H)) {
             print("[pantalla del visor] \(e) a 120 Hz; probando a 60")
             vrDesk.refresh = 60
-            if let e2 = vrDesk.create(aspect: Double(W) / Double(H)) { vrDeskErr = e2; print("[pantalla del visor] \(e2): sigue la pantalla de siempre"); return }
+            if let e2 = vrDesk.create(aspect: Double(W) / Double(H)) {
+                vrDeskErr = e2
+                // (recién quitada, macOS tarda un poco en soltar la anterior: se prueba de nuevo, hasta 3 veces)
+                vrDeskTries += 1
+                if vrDeskTries <= 3 {
+                    print("[pantalla del visor] \(e2): otra vez en 1,5 s")
+                    queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in if let self, self.desktopOn { self.setVrDesk(true) } }
+                } else { print("[pantalla del visor] \(e2): sigue la pantalla de siempre") }
+                return
+            }
         }
+        vrDeskTries = 0
         vrDeskWait(W: Int(W), H: Int(H), tries: 16)
     }
 
@@ -5276,9 +5358,21 @@ final class Lobby {
             // la captura pasa a la pantalla nueva (y el mouse sale por sus bordes)
             self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self, self.desktopOn, self.deskDisplay == id else { return }
+                self.deskFirst = false
                 if #available(macOS 13.0, *) { self.startDeskCapture() }
                 MouseBridge.shared.setActive(true, display: id)
                 self.arrangeMonitor()
+                // (si la pantalla nueva no da imagen —por ejemplo, macOS pide un permiso—, vuelve todo a la de siempre y
+                //  la pantalla de la MacBook se prende: el cartel se tiene que poder ver)
+                self.queue.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    guard let self, self.desktopOn, !self.deskFirst, self.deskDisplay == id else { return }
+                    print("[pantalla del visor] No llegó imagen: vuelve la pantalla de siempre (¿macOS pidió un permiso en la Mac?)")
+                    self.vrDeskBlocked = true
+                    self.setVrDesk(false)
+                    BuiltinDim.shared.dim(false)
+                    MouseBridge.shared.setActive(true, display: self.deskDisplay)
+                    if #available(macOS 13.0, *) { self.startDeskCapture() }
+                }
             }
         }
     }
@@ -6174,6 +6268,8 @@ struct InMsg: Decodable {
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
     let back: Bool?; let mon: Bool?; let win: UInt32?
+    struct TornIn: Decodable { let id: UInt32; let s: String; let a0: Double; let a1: Double; let d: Bool }
+    let torn: [TornIn]?
     /// VRmin OS: las notas (una nota de la Mac y la del visor)
     let nid: String?; let lid: String?
     /// VRmin OS: el mouse puede pasar directo entre la pantalla de la Mac y el monitor virtual (no hay nada en el medio)
@@ -6278,7 +6374,7 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
         renderQueue.async { renderer.lobby?.requestWinKey(id) }
-    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "unseen", "bye"].contains(m.type) {
+    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "wmouse", "wsize", "monitor", "depth3d", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "tornpos", "unseen", "bye"].contains(m.type) {
         renderQueue.async { renderer.lobby?.handle2D(m) }
     } else if m.type == "pose", let id = m.id, let vs = m.views {
         if Vigia.shared.on { Vigia.shared.lastPoseAt = Date() }
