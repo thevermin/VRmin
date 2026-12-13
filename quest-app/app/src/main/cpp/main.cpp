@@ -60,6 +60,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <set>
 #include <vector>
 
 #define LOG_TAG "QVB"
@@ -1406,6 +1407,7 @@ struct UiPanel {
     float folOff[3] = {0, 0, 0};            // dónde está respecto de tu cabeza (derecha, arriba, adelante)
     float str3d = 0.009f;
     float vrect[4] = {0, 0, 1, 1};   // dónde está la imagen de la Mac dentro de la ventana
+    bool vset = false;               // (VRmin OS: tiene imagen de la Mac —opaca—: el lugar no se dibuja detrás)
     GLuint depthTex = 0;
     bool depthReady = false;
     double depthSeenAt = 0;          // cuándo se subió la última profundidad a su textura
@@ -1769,7 +1771,7 @@ Java_org_questvrbridge_client_VrActivity_nativeWidgetStats(JNIEnv *env, jclass) 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativePanelRect(JNIEnv *, jclass, jint id, jfloat x0, jfloat y0, jfloat x1, jfloat y1) {
     std::lock_guard<std::mutex> lk(g_uiLock);
-    for (UiPanel *p : g_ui) if (p->id == id) { p->vrect[0] = x0; p->vrect[1] = y0; p->vrect[2] = x1; p->vrect[3] = y1; }
+    for (UiPanel *p : g_ui) if (p->id == id) { p->vrect[0] = x0; p->vrect[1] = y0; p->vrect[2] = x1; p->vrect[3] = y1; p->vset = true; }
 }
 
 extern "C" JNIEXPORT jobject JNICALL
@@ -1811,6 +1813,9 @@ static bool g_mouseEnterReq = false;
 // VRmin OS: una ventana de la Mac que arrastraste al visor: su ventana de VRmin aparece ya agarrada por el mouse
 static std::atomic<int> g_tearId{-1};
 static std::atomic<long long> g_tearUntil{0};
+static int g_mouseWin = 0;          // VRmin OS: o por una ventana sacada de la Mac (su número; 0 = no)
+static std::mutex g_tornLock;
+static std::set<int> g_torn;        // VRmin OS: las ventanas sacadas de la Mac: el mouse entra en ellas como en el monitor virtual
 static bool g_mouseOnMon = false;   // VRmin OS: el mouse sale (o vuelve) por el monitor virtual, no por la pantalla de la Mac
 static const int MONITOR_PANEL = 0x7FFF0002;   // (la ventana del monitor virtual: WindowUi.MONITOR_ID)
 static float g_mouseDeskW = 1600;   // (ancho de la pantalla de la Mac en puntos: el puntero va a la misma velocidad que en la Mac)
@@ -1824,11 +1829,12 @@ Java_org_questvrbridge_client_VrActivity_nativeMouse(JNIEnv *, jclass, jint kind
     else if (kind == 4) { g_mouseOn = false; g_mouseBtn = 0; }   // (se cerró la pantalla de la Mac)
 }
 /// El mouse vuelve a la Mac (en u, v de su pantalla; o del monitor virtual, si volvió por su ventana)
-static void mouseBack(float u, float v, bool mon = false) {
+static void mouseBack(float u, float v, bool mon = false, int win = 0) {
     g_mouseOn = false; g_mouseBtn = 0;
-    char m[160]; snprintf(m, sizeof m, "{\"type\":\"vmouse\",\"back\":true,\"u\":%.4f,\"v\":%.4f%s}", u, v, mon ? ",\"mon\":true" : "");
+    char w[32] = ""; if (win > 0) snprintf(w, sizeof w, ",\"win\":%d", win);
+    char m[192]; snprintf(m, sizeof m, "{\"type\":\"vmouse\",\"back\":true,\"u\":%.4f,\"v\":%.4f%s%s}", u, v, mon ? ",\"mon\":true" : "", w);
     sendPacket(m);
-    sendLog("VRmin OS: el mouse volvió a la Mac%s", mon ? " (monitor virtual)" : "");
+    sendLog("VRmin OS: el mouse volvió a la Mac%s", mon ? " (monitor virtual)" : win > 0 ? " (ventana sacada)" : "");
 }
 
 /// VRmin OS: ventana de tamaño libre (como Safari en visionOS). El buffer es grande; se ve solo un rectángulo del medio
@@ -2158,7 +2164,10 @@ static void networkLoop() {
                     // maneja la parte Java; antes estas no le llegaban: las notas y la música nunca se veían)
                     else if (t.find("\"type\":\"notes\"") != std::string::npos || t.find("\"type\":\"music\"") != std::string::npos
                              || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos) {
-                        if (t.find("\"type\":\"tear\"") != std::string::npos) { g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000; }
+                        if (t.find("\"type\":\"tear\"") != std::string::npos) {
+                            g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000;
+                            std::lock_guard<std::mutex> tl(g_tornLock); g_torn.insert(g_tearId.load());
+                        }
                         javaPacket(buf.data(), n);
                     }
                     else if (t.find("\"vmouse\"") != std::string::npos) {
@@ -2169,6 +2178,7 @@ static void networkLoop() {
                             g_mouseU = (float)jsonNum(t, "\"u\":"); g_mouseV = (float)jsonNum(t, "\"v\":");
                             g_mouseDeskW = std::max(100.f, (float)jsonNum(t, "\"w\":"));
                             g_mouseOnMon = t.find("\"mon\":true") != std::string::npos;
+                            g_mouseWin = t.find("\"win\":") != std::string::npos ? (int)jsonNum(t, "\"win\":") : 0;
                             g_mouseEnterReq = true; g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true;
                             LOGI("VRmin OS mouse: entra u=%.3f v=%.3f w=%.0f", g_mouseU, g_mouseV, g_mouseDeskW);
                             sendLog("VRmin OS: el mouse entró al visor (u %.2f, v %.2f)", g_mouseU, g_mouseV);
@@ -4319,11 +4329,13 @@ struct CamFrame {
     int frames = 0;
 };
 static CamFrame g_cf[2];
+static bool g_camEver = false;   // (VRmin OS: las cámaras de VRmin ya dieron imágenes alguna vez: andan)
 static bool g_camOpenTried = false;
 static GLuint g_camProg = 0, g_camVao = 0;
 static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1;
 static GLint cOnlyOver = -1, cNRect = -1, cRc = -1, cRa = -1, cRb = -1;
 static bool panelShown(const UiPanel *p);
+static float revealAmount(App &app);
 static bool fixedScreenEnv();
 static GLint cVP = -1, cMdl = -1, cCam = -1, cEye = -1, cSrgb = -1, cDepthOnly = -1, cLim = -1, cTex = -1, cFadeP = -1, cFadeD = -1, cSat = -1, cSoft = -1, cFlat = -1;
 static std::atomic<float> g_handSat{0.8f};    // saturación de las manos (ajuste del usuario)
@@ -4595,6 +4607,7 @@ static void camFrameUpdate(App &app, XrTime now) {
         F.have = true;
         F.gotMs = nowMs();
         F.frames++;
+        g_camEver = true;
     }
     double t = nowMs();
     bool fresh0 = g_cf[0].have && t - g_cf[0].gotMs < 600, fresh1 = g_cf[1].have && t - g_cf[1].gotMs < 600;
@@ -9334,6 +9347,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     static bool mArmed = false;   // (ya salió de la pantalla de la Mac: si vuelve a tocarla, el mouse vuelve a la Mac)
     static float mTravel = 0;     // (cuánto se movió el mouse desde que entró al visor, en puntos de la Mac)
     static bool mFromMon = false; // (salió por el monitor virtual, no por la pantalla de la Mac)
+    static int mFromWin = 0;      // (o por una ventana sacada: su número)
     static float mRad = 0.0008f;  // (cuánto gira el puntero por cada punto que se mueve el mouse)
     static float mDist = 1.3f;    // (a qué distancia se ve el puntero cuando no toca nada: la de la ventana más cercana)
     float mScroll = 0;
@@ -9351,14 +9365,18 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             bool monHere = false;
             if (g_mouseOnMon) for (UiPanel *p : g_ui) if (p->id == MONITOR_PANEL && !p->dead && p->placed) monHere = true;
             mFromMon = monHere;
-            for (UiPanel *p : g_ui) if (monHere ? p->id == MONITOR_PANEL && !p->dead && p->placed : p->tv && !p->dead && p->placed) {
+            UiPanel *winHere = nullptr;
+            if (!monHere && g_mouseWin > 0) for (UiPanel *p : g_ui) if (p->id == g_mouseWin && !p->dead && p->placed) winHere = p;
+            mFromWin = winHere ? winHere->id : 0;
+            for (UiPanel *p : g_ui) if (winHere ? p == winHere : monHere ? p->id == MONITOR_PANEL && !p->dead && p->placed : p->tv && !p->dead && p->placed) {
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 // (un poco afuera del borde por donde salió: justo en el borde, cualquier movimiento chico de la cabeza lo
                 //  volvía a apoyar sobre esa pantalla y el mouse volvía a la Mac enseguida)
                 const float out = 0.015f;
                 const float eu = g_mouseU <= 0.01f ? -out : g_mouseU >= 0.99f ? out : 0.f, ev = g_mouseV <= 0.01f ? -out : g_mouseV >= 0.99f ? out : 0.f;
-                float x = monHere ? g_mouseU + eu : g_deskRect[0] + (g_mouseU + eu) * (g_deskRect[2] - g_deskRect[0]);
-                float y = monHere ? g_mouseV + ev : g_deskRect[1] + (g_mouseV + ev) * (g_deskRect[3] - g_deskRect[1]);
+                const float *R4 = winHere ? p->vrect : g_deskRect;
+                float x = monHere ? g_mouseU + eu : R4[0] + (g_mouseU + eu) * (R4[2] - R4[0]);
+                float y = monHere ? g_mouseV + ev : R4[1] + (g_mouseV + ev) * (R4[3] - R4[1]);
                 float lx = (x - 0.5f) * p->wm, ly = (0.5f - y) * p->hm;
                 if (p->curved && p->radius > 0.3f) {   // (pantalla curva, como la ultra ancha: el punto sobre la curva)
                     const float R = p->radius;
@@ -9853,10 +9871,21 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             // (volver a la misma pantalla por la que salió pide moverlo un poco más: con el espacio chiquito entre la
             //  pantalla de la Mac y el monitor virtual, un temblor de la mano lo devolvía a la de origen en vez de
             //  dejarlo seguir a la otra; a la otra pantalla pasa enseguida)
-            const bool backToSource = mFromMon ? onMon : onDesk;
-            if (!onDesk && !onMon && mTravel > 30.f) mArmed = true;
+            // (VRmin OS: o a una ventana sacada de la Mac: el mouse entra en ella de verdad —en la Mac vive en la pantalla
+            //  escondida— y se mueve ahí como en el monitor virtual; contra su borde vuelve a salir al visor)
+            UiPanel *wp = nullptr;
+            if (hitKind[h] == 1) {
+                std::lock_guard<std::mutex> tl(g_tornLock);
+                if (g_torn.count(hitPanel[h])) for (UiPanel *p : g_ui) if (p->id == hitPanel[h] && !p->dead) wp = p;
+            }
+            const float wu = wp ? (hu[h] - wp->vrect[0]) / std::max(1e-3f, wp->vrect[2] - wp->vrect[0]) : -1.f;
+            const float wv = wp ? (hv[h] - wp->vrect[1]) / std::max(1e-3f, wp->vrect[3] - wp->vrect[1]) : -1.f;
+            const bool onWin = wp && wu > 0.004f && wu < 0.996f && wv > 0.004f && wv < 0.996f;
+            const bool backToSource = mFromMon ? onMon : mFromWin ? (onWin && wp->id == mFromWin) : onDesk;
+            if (!onDesk && !onMon && !onWin && mTravel > 30.f) mArmed = true;
             else if (mArmed && hp.down < 0 && (!backToSource || mTravel > 220.f)) {
-                if (onMon) mouseBack(hu[h], hv[h], true);
+                if (onWin) mouseBack(wu, wv, false, wp->id);
+                else if (onMon) mouseBack(hu[h], hv[h], true);
                 else mouseBack((hu[h] - x0) / std::max(1e-3f, x1 - x0), (hv[h] - y0) / std::max(1e-3f, y1 - y0));
                 hp.hover = -1;
             }
@@ -10834,6 +10863,8 @@ uniform float lay;       // VRmin OS: con capas: la textura tiene la foto arriba
 uniform sampler2D bgd;   // (la distancia de la capa de atrás)
 uniform vec3 dialF;      // VRmin OS: con la perilla a medias, el lugar se ve solo en un círculo desde adelante
 uniform float dialA;     // (su ángulo; afuera se ve tu cuarto: ahí no se dibuja nada, gastaba batería en balde)
+uniform int nOcc;        // VRmin OS: las pantallas opacas (la de la Mac, sus ventanas): detrás no se ve el lugar, no se dibuja
+uniform vec3 oc[4], oa[4], ob[4];   // (centro, medio ancho y media altura, ya achicados un poco)
 in vec2 uv;
 out vec4 o;
 float h2(vec2 p) { return fract(sin(p.x * 127.1 + p.y * 311.7) * 43758.5453); }
@@ -10856,6 +10887,16 @@ void main() {
     vec3 dv = normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
     vec3 dw = rot * dv;
     if (acos(clamp(dot(dw, dialF), -1.0, 1.0)) > dialA) { gl_FragDepth = 1.0; o = vec4(0.0); return; }
+    for (int i = 0; i < 4; i++) {
+        if (i >= nOcc) break;
+        vec3 nn = cross(oa[i], ob[i]);
+        float den = dot(dw, nn);
+        if (abs(den) < 1e-6) continue;
+        float t = dot(oc[i] - eye, nn) / den;
+        if (t <= 0.0) continue;
+        vec3 h = eye + dw * t - oc[i];
+        if (abs(dot(h, oa[i])) < dot(oa[i], oa[i]) && abs(dot(h, ob[i])) < dot(ob[i], ob[i])) { gl_FragDepth = 1.0; o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    }
     vec3 s;
     float tHit, dHit = 1000.0;
     if (fx > 0.5) {
@@ -11035,6 +11076,45 @@ void main() {
     glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, fx && g_lay ? g_bgTex : 0);
     glUniform1f(glGetUniformLocation(P, "time"), (float)fmod(nowMs() / 1000.0, 10000.0));
     glUniform1f(glGetUniformLocation(P, "stars"), g_env == 17 ? 1.f : 0.f);   // (17: la Vía Láctea, ver Panos.java)
+    {   // VRmin OS: detrás de la pantalla de la Mac y de sus ventanas no se ve el lugar: ahí no se dibuja (el lugar es lo
+        //  que más gasta del procesador gráfico: unos 260 ms por segundo). Solo las que están quietas y enteras —ni
+        //  abriéndose, ni cerrándose, ni agarradas, ni curvas— y un poco más chicas: el borde de vidrio y las esquinas
+        static float OC[12], OA[12], OB[12];
+        static int nO = 0;
+        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
+        if (lk.owns_lock()) {
+            nO = 0;
+            const double tn = nowMs();
+            const bool steady = revealAmount(app) >= 1.f;
+            const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0};
+            for (UiPanel *q : g_ui) {
+                if (!steady || nO >= 4) break;
+                if (q->dead || !q->ready || !q->placed || q->hud || q->curved || !panelShown(q)) continue;
+                if (q->closeAt > 0 || tn - q->openAt < 700 || q->grabK > 0.01f || q->liftX > 0.002f) continue;
+                float r[4];
+                if (q->tv) { if (!g_deskVisible) continue; std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) r[k] = g_deskRect[k]; }
+                else if (q->vset || q->id == MONITOR_PANEL) { for (int k = 0; k < 4; k++) r[k] = q->vrect[k]; }
+                else continue;
+                const float m = 0.03f;   // (3 cm adentro de cada lado)
+                const float hw = (r[2] - r[0]) * q->wm / 2 - m, hh = (r[3] - r[1]) * q->hm / 2 - m;
+                if (hw < 0.05f || hh < 0.05f) continue;
+                const float cx = ((r[0] + r[2]) / 2 - 0.5f) * q->wm, cy = (0.5f - (r[1] + r[3]) / 2) * q->hm;
+                float ax[3], ay[3];
+                rotate(q->pose.orientation, ex, ax); rotate(q->pose.orientation, ey, ay);
+                for (int k = 0; k < 3; k++) {
+                    OC[nO * 3 + k] = (&q->pose.position.x)[k] + ax[k] * cx + ay[k] * cy;
+                    OA[nO * 3 + k] = ax[k] * hw; OB[nO * 3 + k] = ay[k] * hh;
+                }
+                nO++;
+            }
+        }
+        glUniform1i(glGetUniformLocation(P, "nOcc"), nO);
+        if (nO > 0) {
+            glUniform3fv(glGetUniformLocation(P, "oc"), nO, OC);
+            glUniform3fv(glGetUniformLocation(P, "oa"), nO, OA);
+            glUniform3fv(glGetUniformLocation(P, "ob"), nO, OB);
+        }
+    }
     {   // (la perilla a medias: lo que queda afuera del círculo —tu cuarto— no se dibuja; el mismo ángulo que applyDial)
         const float bl = g_envBlend.load();
         glUniform3fv(glGetUniformLocation(P, "dialF"), 1, app.dialFwd);
@@ -12212,10 +12292,13 @@ static void renderFrame(App &app) {
         //  cámaras de VRmin—: hace falta cada vez que tus manos se deberían ver)
         // (y mientras las cámaras de VRmin esperan para volver a prenderse —ver camSetActive—, tus manos con el de Meta)
         const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted) || (g_camWanted && nowMs() - g_metaPtAt < 3000));
+        // (VRmin OS: tu teclado real, con las cámaras de VRmin —como las manos— si andan: el passthrough de Meta gastaba
+        //  más —medido: 3,25 A contra 2,99 A— y quedaba prendido casi todo el rato, con las manos apoyadas en la Mac)
+        const bool kbByCam = g_realHands && g_camEver;
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         const int why = (reveal < 1.f ? 1 : 0) | (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing ? 2 : 0)
                       | (g_env == 3 && !showVideo ? 4 : 0) | (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f ? 8 : 0)
-                      | (!showVideo && g_kbWant ? 16 : 0) | (g_mrOn.load() && showVideo ? 32 : 0);   // (32: Pico, un juego en realidad mixta)
+                      | (!showVideo && g_kbWant && !kbByCam ? 16 : 0) | (g_mrOn.load() && showVideo ? 32 : 0);   // (32: Pico, un juego en realidad mixta)
         g_pwrPtWhy = why;
         bool need = why != 0;
         if (app.hasAlphaBlend) app.ptRunning = need;   // (Pico: lo mezcla el visor; no hay nada que prender)
@@ -12750,6 +12833,7 @@ static void renderFrame(App &app) {
     // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
     //  se cortaba antes, donde la otra cámara sí veía)
     g_camWanted = g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500);
+    if (g_realHands && g_kbWant && !g_inGameNow) g_camWanted = true;   // (VRmin OS: el teclado también va con las cámaras)
     // (VRmin OS: con el passthrough de Meta prendido por otra cosa —la perilla, el teclado, la transición—, tus manos ya
     //  están en esa imagen: las cámaras de VRmin se apagan; prendidas las dos a la vez se gastaba batería dos veces. Se
     //  esperan 3 s antes de volver a prenderlas: el teclado prende y apaga el passthrough seguido)

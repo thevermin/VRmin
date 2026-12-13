@@ -214,6 +214,9 @@ final class MouseBridge {
     // rectángulo: los límites se leen en el momento (si el monitor cambió de tamaño, se movió o se cerró, un
     // rectángulo guardado dejaba el mouse donde antes estaba el monitor)
     private var monID: CGDirectDisplayID = 0
+    // VRmin OS: o dentro de una ventana sacada al visor (su número): el mouse se mueve de verdad sobre ella —en la
+    // pantalla escondida—, como en el monitor virtual, y contra su borde vuelve a salir al visor
+    private var winID: UInt32 = 0
     private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
     private var tap: CFMachPort?
     private var pendX = 0.0, pendY = 0.0, flushing = false
@@ -262,7 +265,13 @@ final class MouseBridge {
         lock.lock()
         // (el monitor virtual ya no está: el mouse vuelve a la pantalla principal)
         if monID != 0 && CGDisplayIsOnline(monID) == 0 { monID = 0 }
-        let on = active, vr = inVR, mon = monID != 0, b = mon ? CGDisplayBounds(monID) : bounds
+        let win = winID, vrNow = inVR
+        lock.unlock()
+        // (la ventana ya no está —se cerró o volvió a la Mac—: el mouse vuelve a la pantalla principal)
+        let wr = win != 0 && !vrNow ? WindowTear.region(win) : nil
+        if win != 0 && !vrNow && wr == nil { lock.lock(); winID = 0; lock.unlock() }
+        lock.lock()
+        let on = active, vr = inVR, mon = monID != 0, b = wr ?? (mon ? CGDisplayBounds(monID) : bounds)
         lock.unlock()
         guard on else { return pass }
         // (los movimientos vienen como números enteros: leídos como «double» daban 0 y el mouse nunca salía de la Mac)
@@ -276,7 +285,7 @@ final class MouseBridge {
             var p = ev.location
             // (entre la pantalla de la Mac y el monitor virtual, directo: la Mac lo lleva a la otra)
             let vd = virtualDisplay()
-            if direct && vd != 0 && CGDisplayIsOnline(vd) != 0 && !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
+            if wr == nil && direct && vd != 0 && CGDisplayIsOnline(vd) != 0 && !b.insetBy(dx: -0.5, dy: -0.5).contains(p) {
                 let other = mon ? bounds : CGDisplayBounds(vd)
                 if other.contains(p) {
                     lock.lock(); monID = mon ? 0 : vd; lock.unlock()
@@ -295,7 +304,7 @@ final class MouseBridge {
             var along = 0.0
             var bottom = false
             if p.x <= b.minX + 1 && dx < 0 { along = -dx } else if p.x >= b.maxX - 2 && dx > 0 { along = dx } else if p.y <= b.minY + 1 && dy < 0 { along = -dy }
-            else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = true }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
+            else if p.y >= b.maxY - 2 && dy > 0 { along = dy; bottom = wr == nil }   // (por abajo también: ahí están la barrita y el puntito de la pantalla)
             if along == 0 { push = 0; return outside ? nil : pass }
             push += along
             // (hay que seguir empujando contra el borde: así no pasa sin querer; abajo, un poco más, por si ahí está el Dock)
@@ -305,10 +314,11 @@ final class MouseBridge {
             Self.capture(true)
             moved = 0
             let u = (p.x - b.minX) / max(1, b.width), v = (p.y - b.minY) / max(1, b.height)
-            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f%@}", u, v, b.width, mon ? ",\"mon\":true" : ""))
+            send(String(format: "{\"type\":\"vmouse\",\"enter\":true,\"u\":%.4f,\"v\":%.4f,\"w\":%.0f%@}", u, v, b.width,
+                        wr != nil ? ",\"win\":\(win)" : mon ? ",\"mon\":true" : ""))
             print("[mouse] El mouse pasó al visor")
             // arrastrando una ventana: sale al visor con el mouse (el botón sigue apretado: lo suelta el visor)
-            if type == .leftMouseDragged && (WindowTear.shared.dragOut(at: p) || FileShare.shared.dragOut(at: p)) {
+            if type == .leftMouseDragged && wr == nil && (WindowTear.shared.dragOut(at: p) || FileShare.shared.dragOut(at: p)) {
                 send("{\"type\":\"vmouse\",\"btn\":1,\"down\":true}")
             }
             return nil
@@ -398,10 +408,13 @@ final class MouseBridge {
 
     /// El puntero volvió a la pantalla de la Mac (u, v de 0 a 1): el mouse vuelve a la Mac ahí (o al monitor virtual:
     /// `on` son sus límites)
-    func back(u: Double, v: Double, on: CGDirectDisplayID = 0) {
+    func back(u: Double, v: Double, on: CGDirectDisplayID = 0, win: UInt32 = 0) {
         DispatchQueue.main.async { [self] in
-            lock.lock(); let was = inVR; inVR = false; monID = on; let b = on != 0 ? CGDisplayBounds(on) : bounds; lock.unlock()
+            let wr = win != 0 ? WindowTear.region(win) : nil
+            lock.lock(); let was = inVR; inVR = false; monID = wr == nil ? on : 0; winID = wr == nil ? 0 : win
+            let b = wr ?? (on != 0 ? CGDisplayBounds(on) : bounds); lock.unlock()
             guard was else { return }
+            if wr != nil { WindowTear.shared.focus(win) }   // (el teclado de la Mac escribe en ella)
             pendX = 0; pendY = 0
             push = 0   // (lo empujado antes no cuenta: yendo y viniendo rápido, volvía a salir con un empujoncito)
             Self.capture(false)
@@ -484,7 +497,7 @@ final class WindowTear {
         // y se guarda en la pantalla escondida (un momento después: que la Mac termine de soltarla)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
             guard let b = parkBounds() else { print("[ventanas] No se pudo crear la pantalla escondida: la ventana queda en la Mac"); return }
-            park(d, to: CGPoint(x: b.minX + 40, y: b.minY + 40), tries: 6)
+            park(d, to: freeSpot(in: b, size: f.size), tries: 6)
         }
         return true
     }
@@ -517,6 +530,38 @@ final class WindowTear {
         for (id, t) in all { _ = Self.move(id, pid: t.pid, to: CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))) }
     }
     var parkID: CGDirectDisplayID { park?.displayID ?? 0 }
+
+    /// VRmin OS: dónde está ahora una ventana sacada (en la pantalla escondida), para que el mouse se mueva sobre ella.
+    /// Se lee de nuevo cada cuarto de segundo nomás: el mouse pregunta en cada movimiento. nil si ya no está sacada.
+    private static var regionCache: (id: UInt32, at: Double, r: CGRect)?
+    static func region(_ id: UInt32) -> CGRect? {
+        guard shared.isTorn(id) else { return nil }
+        let now = CACurrentMediaTime()
+        if let c = regionCache, c.id == id, now - c.at < 0.25 { return c.r }
+        guard let i = info(id), var f = frame(i) else { regionCache = nil; return nil }
+        let pid = shared.parkID
+        if pid != 0 { f = f.intersection(CGDisplayBounds(pid)) }   // (lo que se pasa de la pantalla escondida no se puede tocar)
+        guard f.width > 20, f.height > 20 else { return nil }
+        regionCache = (id, now, f)
+        return f
+    }
+    /// El mouse entró en una ventana sacada: su app pasa adelante (así el teclado de la Mac escribe en ella)
+    func focus(_ id: UInt32) {
+        lock.lock(); let t = torn[id]; lock.unlock()
+        guard let t else { return }
+        NSRunningApplication(processIdentifier: t.pid)?.activate(options: [])
+        if let w = Self.axWindow(id, pid: t.pid) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+    }
+    /// Dónde va una ventana nueva en la pantalla escondida: al lado de las que ya están, sin encimarse (si no entra,
+    /// arriba a la izquierda): encimadas, el mouse sobre una tocaba la otra
+    private func freeSpot(in b: CGRect, size: CGSize) -> CGPoint {
+        lock.lock(); let ids = Array(torn.keys); lock.unlock()
+        let used = ids.compactMap { id -> CGRect? in Self.info(id).flatMap(Self.frame) }.filter { $0.intersects(b) }
+        var x = b.minX + 20
+        for r in used.sorted(by: { $0.minX < $1.minX }) where r.minX < x + size.width + 20 { x = max(x, r.maxX + 20) }
+        if x + size.width > b.maxX { x = b.minX + 20 }
+        return CGPoint(x: x, y: b.minY + 40)
+    }
     func isTorn(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[id] != nil }
 
     /// La pantalla escondida: se crea la primera vez y se acomoda en una esquina lejos de las demás (el mouse no llega:
@@ -562,6 +607,20 @@ final class WindowTear {
         var v: CFTypeRef?
         let e = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v)
         guard e == .success, let wins = v as? [AXUIElement] else { return "la app no da sus ventanas (error \(e.rawValue))" }
+        guard let w = axWindow(id, in: wins, title: title, size: size) else { return "no se encontró la ventana entre las \(wins.count) de la app" }
+        var pt = p
+        guard let val = AXValueCreate(.cgPoint, &pt) else { return "error interno" }
+        let r = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val)
+        return r == .success ? "" : "macOS no dejó moverla (error \(r.rawValue))"
+    }
+    static func axWindow(_ id: UInt32, pid: pid_t) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &v) == .success,
+              let wins = v as? [AXUIElement] else { return nil }
+        return axWindow(id, in: wins, title: "", size: .zero)
+    }
+    private static func axWindow(_ id: UInt32, in wins: [AXUIElement], title: String, size: CGSize) -> AXUIElement? {
         // (por su número; si la app no lo dice, la de ese título y tamaño)
         var target: AXUIElement?
         for w in wins { var wid: CGWindowID = 0; if let getWin, getWin(w, &wid) == .success, wid == id { target = w; break } }
@@ -574,11 +633,7 @@ final class WindowTear {
                 return (t as? String ?? "") == title && abs(s.width - size.width) < 4 && abs(s.height - size.height) < 4
             }
         }
-        guard let w = target else { return "no se encontró la ventana entre las \(wins.count) de la app" }
-        var pt = p
-        guard let val = AXValueCreate(.cgPoint, &pt) else { return "error interno" }
-        let r = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val)
-        return r == .success ? "" : "macOS no dejó moverla (error \(r.rawValue))"
+        return target
     }
 }
 
@@ -4625,7 +4680,8 @@ final class Lobby {
             // VRmin OS: el puntero del visor volvió a la pantalla de la Mac: el mouse vuelve a la Mac en ese lugar
             if m.back == true {
                 // (si volvió por la ventana del monitor virtual, el mouse va a ese monitor, esté donde esté en la Mac)
-                MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0)
+                // (VRmin OS: o por una ventana sacada: el mouse entra en ella)
+                MouseBridge.shared.back(u: Double(m.u ?? 0.5), v: Double(m.v ?? 0.5), on: m.mon == true ? monitor.displayID : 0, win: m.win ?? 0)
             }
             else if m.mode == "vr" { MouseBridge.shared.enter() }
             // (hay una ventana del visor entre la pantalla de la Mac y el monitor virtual: el mouse pasa primero por ella)
@@ -5927,7 +5983,7 @@ struct InMsg: Decodable {
     /// VRmin OS: forma de la pantalla principal ultrawide (ancho / alto; 0 = normal)
     let aspect: Double?
     /// VRmin OS: el mouse vuelve del visor a la Mac (en u, v de la pantalla)
-    let back: Bool?; let mon: Bool?
+    let back: Bool?; let mon: Bool?; let win: UInt32?
     /// VRmin OS: las notas (una nota de la Mac y la del visor)
     let nid: String?; let lid: String?
     /// VRmin OS: el mouse puede pasar directo entre la pantalla de la Mac y el monitor virtual (no hay nada en el medio)
