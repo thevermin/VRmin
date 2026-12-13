@@ -29,8 +29,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.text.DateFormat;
 import java.util.Arrays;
@@ -264,6 +265,12 @@ final class FilesApp {
         return String.format(Locale.ROOT, "%.2f GB", b / 1073741824.0);
     }
 
+    /** Al registro del visor y al de la Mac (ahí se ve qué falló) */
+    private static void log(String m) {
+        OsLog.i(m);
+        try { Link.I.send(new JSONObject().put("type", "log").put("msg", m).toString()); } catch (Exception ignored) { }
+    }
+
     private static void setStatus(String s) {
         status = s;
         ui.post(() -> { FilesApp a = live; if (a != null) a.draw(); });
@@ -271,22 +278,32 @@ final class FilesApp {
 
     // ------------------------------------------------------------------ con la Mac
 
-    /** La dirección de VRmin Host en la red (con el cable, la del cable: IPv6 entre corchetes) */
-    private static String macUrl(int port, String tok) {
+    /** Una conexión con el puerto de archivos de VRmin Host (por el cable, si es por ahí que está conectada). Directa,
+     *  como la del visor: Android no deja abrir pedidos web sin cifrar (http://) desde una app, y así fallaba todo */
+    private static Socket connect(int port) throws Exception {
         Link.Mac m = Link.I.target();
-        if (m == null) return null;
-        String ip = m.ip.contains(":") ? "[" + m.ip.replace("%", "%25") + "]" : m.ip;
-        return "http://" + ip + ":" + port + "/f/" + tok;
+        if (m == null) throw new Exception("sin Mac");
+        Socket s = new Socket();
+        android.net.Network usb = UsbLink.I.net;
+        if (m.usb && usb != null) usb.bindSocket(s);
+        s.connect(new InetSocketAddress(m.ip, port), 5000);
+        s.setSoTimeout(30000);
+        return s;
     }
 
-    private static HttpURLConnection open(String url) throws Exception {
-        Link.Mac m = Link.I.target();
-        URL u = new URL(url);
-        android.net.Network usb = UsbLink.I.net;
-        HttpURLConnection h = (HttpURLConnection) (m != null && m.usb && usb != null ? usb.openConnection(u) : u.openConnection());
-        h.setConnectTimeout(5000);
-        h.setReadTimeout(30000);
-        return h;
+    /** La respuesta de VRmin Host: el código (200 si salió bien) y el largo; lo que sigue en «in» es el archivo */
+    private static long[] readHead(InputStream in) throws Exception {
+        StringBuilder h = new StringBuilder();
+        int b, nl = 0;
+        while (nl < 4 && h.length() < 16384 && (b = in.read()) >= 0) {
+            h.append((char) b);
+            nl = (b == '\r' || b == '\n') ? nl + 1 : 0;
+        }
+        String[] lines = h.toString().split("\r\n");
+        String[] first = lines[0].split(" ");
+        long code = first.length > 1 ? Long.parseLong(first[1]) : 0, len = -1;
+        for (String l : lines) if (l.toLowerCase(Locale.ROOT).startsWith("content-length:")) len = Long.parseLong(l.substring(15).trim());
+        return new long[]{code, len};
     }
 
     /** Llegan archivos que arrastraste desde la Mac: se bajan a la carpeta que estás viendo */
@@ -302,14 +319,14 @@ final class FilesApp {
             final long total = f.optLong("fsize", 0);
             work.execute(() -> {
                 File out = unique(dir, name);
-                try {
-                    String url = macUrl(port, tok);
-                    if (url == null) throw new Exception("sin Mac");
-                    HttpURLConnection h = open(url);
-                    if (h.getResponseCode() != 200) throw new Exception("HTTP " + h.getResponseCode());
+                try (Socket sk = connect(port)) {
+                    sk.getOutputStream().write(("GET /f/" + tok + " HTTP/1.1\r\nHost: vrmin\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    InputStream in = new java.io.BufferedInputStream(sk.getInputStream(), 256 << 10);
+                    long[] hd = readHead(in);
+                    if (hd[0] != 200) throw new Exception("respuesta " + hd[0]);
                     long got = 0, shown = 0;
                     byte[] buf = new byte[256 << 10];
-                    try (InputStream in = h.getInputStream(); OutputStream o = new FileOutputStream(out)) {
+                    try (OutputStream o = new FileOutputStream(out)) {
                         int n;
                         while ((n = in.read(buf)) > 0) {
                             o.write(buf, 0, n);
@@ -322,11 +339,11 @@ final class FilesApp {
                     }
                     MediaScannerConnection.scanFile(c, new String[]{out.getAbsolutePath()}, null, null);
                     setStatus(String.format(I18n.t("«%s» llegó de la Mac"), out.getName()));
-                    OsLog.i("Archivos: llegó de la Mac " + out.getName() + " (" + got + " bytes) a " + dir);
+                    log("Archivos: llegó de la Mac " + out.getName() + " (" + got + " bytes) a " + dir);
                 } catch (Exception e) {
                     out.delete();
                     setStatus(String.format(I18n.t("No llegó «%s»"), name));
-                    OsLog.i("Archivos: no llegó " + name + ": " + e);
+                    log("Archivos: no llegó " + name + ": " + e);
                 }
             });
         }
@@ -345,25 +362,25 @@ final class FilesApp {
                 Link.I.send(new JSONObject().put("type", "files").put("op", "put").put("tok", tok.toString())
                         .put("fname", name).put("fsize", f.length()).toString());
                 Thread.sleep(400);   // (que la Mac anote la clave antes de que llegue el archivo)
-                HttpURLConnection h = open(macUrl(9102, tok.toString()));
-                h.setRequestMethod("PUT");
-                h.setDoOutput(true);
-                h.setFixedLengthStreamingMode(f.length());
                 long sent = 0, shown = 0, total = Math.max(1, f.length());
                 byte[] buf = new byte[256 << 10];
-                try (InputStream in = new FileInputStream(f); OutputStream o = h.getOutputStream()) {
+                try (Socket sk = connect(9102); InputStream in = new FileInputStream(f)) {
+                    OutputStream o = new java.io.BufferedOutputStream(sk.getOutputStream(), 256 << 10);
+                    o.write(("PUT /f/" + tok + " HTTP/1.1\r\nHost: vrmin\r\nContent-Length: " + f.length() + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         o.write(buf, 0, n);
                         sent += n;
                         if (sent - shown > (4 << 20)) { shown = sent; setStatus(String.format(I18n.t("Mandando «%s» · %d %%"), name, (int) (sent * 100 / total))); }
                     }
+                    o.flush();
+                    long[] hd = readHead(sk.getInputStream());
+                    if (hd[0] != 200) throw new Exception("respuesta " + hd[0]);
                 }
-                if (h.getResponseCode() != 200) throw new Exception("HTTP " + h.getResponseCode());
                 setStatus(String.format(I18n.t("«%s» está en Descargas, en la Mac"), name));
             } catch (Exception e) {
                 setStatus(String.format(I18n.t("No se pudo mandar «%s» a la Mac"), name));
-                OsLog.i("Archivos: no se pudo mandar " + name + ": " + e);
+                log("Archivos: no se pudo mandar " + name + ": " + e);
             }
         });
     }
@@ -413,7 +430,7 @@ final class FilesApp {
                 setStatus(String.format(I18n.t("Instalando «%s»…"), f.getName()));
             } catch (Exception e) {
                 setStatus(String.format(I18n.t("No se instaló «%s»"), f.getName()));
-                OsLog.i("Archivos: no se instaló " + f.getName() + ": " + e);
+                log("Archivos: no se instaló " + f.getName() + ": " + e);
             }
         });
     }

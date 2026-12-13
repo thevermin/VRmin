@@ -1668,7 +1668,7 @@ struct LayoutGlue { int glue; float gx, gy, R; };
 static std::map<int, LayoutGlue> g_layoutGlue;
 static int g_glueNext = 1;
 static std::map<int, float> g_groupR;       // (el radio de la curva de cada grupo; 0 = plano)
-static std::map<int, float> g_groupEye;     // (a qué altura del grupo están tus ojos: ahí no se inclinan; arriba y abajo, hacia vos)
+static std::map<int, float> g_groupEye;     // (la altura del medio del grupo: ahí no se inclinan; arriba y abajo, hacia el medio)
 static bool layoutKeeps(const UiPanel *p) {
     if (p->parent || p->hud) return false;
     if (p->tv) return !fixedScreenEnv();
@@ -4105,7 +4105,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
                 g_rh.kbW += (w - g_rh.kbW) * k;
                 g_rh.kbInit = true;
-                g_rh.kbUntil = nowMs() + 8000;   // (queda unos segundos después de dejar de escribir)
+                g_rh.kbUntil = nowMs() + 3500;   // (queda un rato después de dejar de escribir: corto, prende el passthrough de Meta, que gasta batería)
             }
         }
         // sin las dos manos a la vista (por ejemplo, con los controles prendidos sobre la mesa): donde estaba la última vez,
@@ -4125,7 +4125,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbYaw = atan2f(-f[0], -f[1]); g_rh.kbW = 0.42f;
                 g_rh.kbInit = true; g_rh.kbGuess = true; g_rh.kbWaitAt = 0;
             }
-            if (!lost || g_rh.kbGuess) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 7500);
+            if (!lost || g_rh.kbGuess) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 3500);
         }
         g_kbWant = nowMs() < g_rh.kbUntil;   // (pide el passthrough aunque las manos se vean con la cámara de VRmin)
         // (se ve abriendo la sala alrededor del teclado, con el borde difuminado: ver applyKeyboard)
@@ -4797,6 +4797,7 @@ static XrVector2f getVec2(App &app, XrAction a, int h) {
 // VRmin OS: qué está gastando batería ahora (para el registro de la batería, que arma Java cada 30 s)
 static std::atomic<int> g_pwrHz{0}, g_pwrPerf{-1};
 static std::atomic<bool> g_pwrPt{false};
+static double g_metaPtAt = 0;   // VRmin OS: la última vez que el passthrough de Meta estuvo prendido por otra cosa que tus manos
 static std::atomic<int> g_pwrPtWhy{0};   // (por qué está prendido: 1 transición · 2 manos sin las cámaras de VRmin · 4 tu cuarto · 8 perilla · 16 teclado · 32 Pico MR)
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
@@ -9091,7 +9092,13 @@ static XrPosef gluePivot(const UiPanel *m) {
 /// Acomoda todas las ventanas del grupo según el punto de referencia (y la curva)
 static void glueLayout(int glue, const XrPosef &P) {
     const float R = g_groupR[glue];
-    if (R > 0.1f) g_groupEye[glue] = std::min(2.f, std::max(-2.f, g_headPosNow[1] - P.position.y));   // (dónde estás vos ahora)
+    // (la fila del medio del grupo queda derecha; las de arriba y abajo se inclinan hacia ella —hacia vos—. Una sola
+    //  fila no se inclina: con la referencia en tus ojos, la pantalla de la Mac quedaba inclinada al pegarle otra)
+    if (R > 0.1f) {
+        float y0 = 1e9f, y1 = -1e9f;
+        for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { y0 = std::min(y0, m->gy - m->hm / 2); y1 = std::max(y1, m->gy + m->hm / 2); }
+        g_groupEye[glue] = y0 < y1 ? (y0 + y1) / 2 : 0.f;
+    }
     const float eye = g_groupEye[glue];
     for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) m->pose = poseMul(P, glueLocal(m->gx, m->gy, R, eye));
 }
@@ -12125,7 +12132,8 @@ static void renderFrame(App &app) {
         //  pausadas porque no hay manos a la vista, no hace falta nada: el passthrough es de lo que más batería gasta)
         // (VRmin OS: las manos van siempre con el passthrough de Meta —ve todo el campo del Quest, sin el límite de las
         //  cámaras de VRmin—: hace falta cada vez que tus manos se deberían ver)
-        const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted));
+        // (y mientras las cámaras de VRmin esperan para volver a prenderse —ver camSetActive—, tus manos con el de Meta)
+        const bool camMissing = !g_camMode && (g_camActive || (g_handsMeta && g_camWanted) || (g_camWanted && nowMs() - g_metaPtAt < 3000));
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         const int why = (reveal < 1.f ? 1 : 0) | (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing ? 2 : 0)
                       | (g_env == 3 && !showVideo ? 4 : 0) | (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f ? 8 : 0)
@@ -12664,7 +12672,12 @@ static void renderFrame(App &app) {
     // (las dos cámaras, una por ojo: con una sola para los dos ojos, las manos y el teclado se veían planos y la imagen
     //  se cortaba antes, donde la otra cámara sí veía)
     g_camWanted = g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500);
-    camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: con el passthrough de Meta, las cámaras de VRmin quedan apagadas)
+    // (VRmin OS: con el passthrough de Meta prendido por otra cosa —la perilla, el teclado, la transición—, tus manos ya
+    //  están en esa imagen: las cámaras de VRmin se apagan; prendidas las dos a la vez se gastaba batería dos veces. Se
+    //  esperan 3 s antes de volver a prenderlas: el teclado prende y apaga el passthrough seguido)
+    if (app.ptRunning && (g_pwrPtWhy.load() & ~2) != 0) g_metaPtAt = nowMs();
+    const bool metaPtOn = nowMs() - g_metaPtAt < 3000;
+    camSetActive(g_camWanted && !g_handsMeta && !metaPtOn, true);   // (VRmin OS: con el passthrough de Meta, las cámaras de VRmin quedan apagadas)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     // La batería de los controles, cada 5 s (con las manos, los controles no cuentan: se sigue mostrando la última)
     g_ctlBatExt = app.hasBatteryExt;
