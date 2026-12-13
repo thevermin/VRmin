@@ -488,7 +488,6 @@ final class MouseBridge {
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
             if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) }
             else { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99), win: wr != nil ? win : VirtualMonitor.streamId, w: b.width) }
-            else { CursorFeed.shared.off() }
             print("[mouse] El mouse volvió a la Mac")
         }
     }
