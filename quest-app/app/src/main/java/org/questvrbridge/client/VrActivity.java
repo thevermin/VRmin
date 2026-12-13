@@ -257,13 +257,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             openWindow(o.optInt("id"), o.optString("app"), o.optString("title"), w, h, th > 0.2f && sh > 0 ? th * w / sh : 0f);
             tornWins.add(o.optInt("id"));
         };
-        // VRmin OS: un menú de una ventana sacada apareció, se movió o se fue
-        Link.popup = o -> {
-            Panel p = panels.get(o.optInt("parent"));
-            if (p == null || p.win == null) return;
-            if (o.optBoolean("gone")) p.win.popupGone(o.optInt("id"));
-            else p.win.popup(o.optInt("id"), (float) o.optDouble("x"), (float) o.optDouble("y"), (float) o.optDouble("w"), (float) o.optDouble("h"));
-        };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)

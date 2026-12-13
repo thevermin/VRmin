@@ -2210,7 +2210,7 @@ static void networkLoop() {
                     // maneja la parte Java; antes estas no le llegaban: las notas y la música nunca se veían)
                     else if (t.find("\"type\":\"notes\"") != std::string::npos || t.find("\"type\":\"music\"") != std::string::npos
                              || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos
-                             || t.find("\"type\":\"popup\"") != std::string::npos) {
+                             ) {
                         if (t.find("\"type\":\"tear\"") != std::string::npos) {
                             g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000;
                             std::lock_guard<std::mutex> tl(g_tornLock); g_torn.insert(g_tearId.load());
@@ -2779,7 +2779,6 @@ uniform vec4 col;
 uniform float roundShape;
 uniform float aspect;   // (VRmin OS: largo / alto de la píldora)
 uniform float soft;     // (VRmin OS: 0 = borde nítido; más = borde suave, para la sombra)
-uniform sampler2D curTex;   // (VRmin OS: el puntero de la Mac, con los colores ya multiplicados por su transparencia)
 in vec2 uv;
 out vec4 color;
 void main() {
@@ -2789,7 +2788,6 @@ void main() {
         a *= smoothstep(0.0, soft, uv.y) * (exp(-k * 4.0) - 0.0183) / 0.9817;   // (filo de luz: cae rápido hacia adentro)
         color = vec4(col.rgb * a, a); return;
     }
-    if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y), 0.6) * a; return; }   // (un poco más suave: su filo finito titilaba)
     if (roundShape > 3.5) {
         // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
         // radio y soft el medio grosor
@@ -2827,7 +2825,6 @@ void main() {
     app.uRound = glGetUniformLocation(app.lineProg, "roundShape");
     app.uAspect = glGetUniformLocation(app.lineProg, "aspect");
     app.uSoft = glGetUniformLocation(app.lineProg, "soft");
-    glUseProgram(app.lineProg); glUniform1i(glGetUniformLocation(app.lineProg, "curTex"), 7); glUseProgram(0);
     glGenVertexArrays(1, &app.lineVao);
     glGenBuffers(1, &app.lineVbo);
     glBindVertexArray(app.lineVao);
@@ -7232,71 +7229,75 @@ static void drawTvRim(App &app) {
     }
 }
 
-/// VRmin OS: el puntero de la Mac sobre su pantalla (en la capa de encima: se dibuja cada cuadro, sin rearmar el panel)
-static void drawMacCursor(App &app) {
-    static GLuint tex = 0;
+/// VRmin OS: el puntero de la Mac, en su propia capa chiquita, pegada a su pantalla: el Quest lo compone igual que a la
+/// pantalla (con la misma calidad y sin temblar al mover la cabeza). Dibujado en la capa de encima —la de las píldoras,
+/// con menos resolución y que el Quest reacomoda distinto— se veía borroso y temblando. Su imagen es la de la Mac (al
+/// doble, como en Retina), del mismo tamaño que en la Mac. Solo se sube cuando cambia su forma: moverlo no cuesta nada.
+static Swapchain g_curSc;
+static bool cursorLayer(App &app, XrCompositionLayerQuad &q, const void *chain) {
     static int tw = 0, th = 0;
     float u, v, hx, hy, pw, dw; int win;
     {
         std::lock_guard<std::mutex> lk(g_curLock);
         if (g_cur.dirty && g_cur.w > 0) {
-            if (!tex) glGenTextures(1, &tex);
-            glActiveTexture(GL_TEXTURE7);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            // (con niveles de detalle: el puntero se ve más chico que su imagen y, sin ellos, titilaba al moverse)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_cur.w, g_cur.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_cur.px.data());
-            glGenerateMipmap(GL_TEXTURE_2D);
-            glActiveTexture(GL_TEXTURE0);
-            tw = g_cur.w; th = g_cur.h; g_cur.dirty = false;
+            if (!g_curSc.handle || g_curSc.w != g_cur.w || g_curSc.h != g_cur.h) createSwapchain(app, g_curSc, g_cur.w, g_cur.h, mipLevels(g_cur.w, g_cur.h));
+            uint32_t idx;
+            XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+            if (g_curSc.handle && XR_SUCCEEDED(xrAcquireSwapchainImage(g_curSc.handle, &ai, &idx)) && XR_SUCCEEDED(xrWaitSwapchainImage(g_curSc.handle, &wi))) {
+                // (filas de abajo hacia arriba, como en OpenGL)
+                std::vector<uint8_t> flip(g_cur.px.size());
+                const int row = g_cur.w * 4;
+                for (int y = 0; y < g_cur.h; y++) memcpy(&flip[y * row], &g_cur.px[(g_cur.h - 1 - y) * row], row);
+                glBindTexture(GL_TEXTURE_2D, g_curSc.images[idx].image);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_cur.w, g_cur.h, GL_RGBA, GL_UNSIGNED_BYTE, flip.data());
+                if (g_curSc.mips > 1) glGenerateMipmap(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                xrReleaseSwapchainImage(g_curSc.handle, &ri);
+                tw = g_cur.w; th = g_cur.h; g_cur.dirty = false;
+            }
         }
-        if (!g_cur.on || !tex || tw <= 0) return;
+        if (!g_cur.on || !g_curSc.handle || tw <= 0) return false;
         u = g_cur.u; v = g_cur.v; hx = g_cur.hx; hy = g_cur.hy; pw = g_cur.pw; dw = g_cur.dw; win = g_cur.win;
         if (win > 0) dw = std::max(50.f, g_cur.ww);
     }
-    if (g_mouseOn || g_inGameNow || pw <= 0 || (win == 0 && !g_deskVisible)) return;
-    // la pantalla de la Mac (la última vez que se pudo leer: el dibujo no espera a nadie)
-    static XrPosef pose{}; static float wm = 0, hm = 0, R = 0, rect[4] = {0, 0, 1, 1}; static bool have = false;
-    {
-        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
-        if (lk.owns_lock()) {
-            have = false;
-            for (UiPanel *p : g_ui) if ((win > 0 ? p->id == win : p->tv) && !p->dead && p->placed && p->ready && panelShown(p) && !hiddenByLoading(p)) {
-                pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; have = true;
-                if (win > 0) for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
-            }
-            if (win == 0) { std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k]; }
-        }
+    if (g_mouseOn || g_inGameNow || pw <= 0 || (win == 0 && !g_deskVisible)) return false;
+    XrPosef pose{}; float wm = 0, hm = 0, R = 0, rect[4] = {0, 0, 1, 1}; bool have = false;
+    for (UiPanel *p : g_ui) if ((win > 0 ? p->id == win : p->tv) && !p->dead && p->placed && p->ready && panelShown(p) && !hiddenByLoading(p)) {
+        pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; have = true;
+        if (win > 0) for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
     }
-    if (!have) return;
+    if (!have) return false;
+    if (win == 0) { std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k]; }
     const float deskW = (rect[2] - rect[0]) * wm;
-    const float sw = 1.2f * pw / dw * deskW, sh = sw * th / (float)tw;     // (su tamaño, en metros: un poco más grande que en la Mac, como su resolución en el visor es menor)
-    const float px0 = (rect[0] + u * (rect[2] - rect[0]) - 0.5f) * wm - hx / tw * sw;   // (arriba a la izquierda, en metros)
-    const float py0 = (0.5f - (rect[1] + v * (rect[3] - rect[1]))) * hm + hy / th * sh;
+    const float sw = pw / dw * deskW, sh = sw * th / (float)tw;   // (del mismo tamaño que en la Mac)
+    const float lx = (rect[0] + u * (rect[2] - rect[0]) - 0.5f) * wm - hx / tw * sw + sw / 2;   // (su centro, en metros)
+    const float ly = (0.5f - (rect[1] + v * (rect[3] - rect[1]))) * hm + hy / th * sh - sh / 2;
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     float ax[3], ay[3], n[3];
     rotate(pose.orientation, ex, ax); rotate(pose.orientation, ey, ay); rotate(pose.orientation, ez, n);
-    auto at = [&](float lx, float ly, float *q) {
-        for (int k = 0; k < 3; k++) {
-            float c = (&pose.position.x)[k];
-            if (R > 0) c += ax[k] * R * sinf(lx / R) + n[k] * (R - R * cosf(lx / R)) + ay[k] * ly;
-            else c += ax[k] * lx + ay[k] * ly;
-            q[k] = c + n[k] * 0.002f;   // (apenas adelante de la pantalla)
-        }
-    };
-    float q[20];
-    const float cr[4][2] = {{0, 1}, {1, 1}, {0, 0}, {1, 0}};   // (abajo-izq., abajo-der., arriba-izq., arriba-der.)
-    for (int j = 0; j < 4; j++) {
-        at(px0 + cr[j][0] * sw, py0 - cr[j][1] * sh, q + j * 5);
-        q[j * 5 + 3] = cr[j][0]; q[j * 5 + 4] = 1.f - cr[j][1];
-    }
-    glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex); glActiveTexture(GL_TEXTURE0);
-    glUniform1f(app.uRound, 5);
-    glUniform4f(app.uCol, 1, 1, 1, 1);
-    drawQuad(app, q);
+    float c[3];
+    XrQuaternionf o = pose.orientation;
+    if (R > 0) {   // (en la curva: girado como la pantalla en ese punto)
+        const float t = lx / R;
+        for (int k = 0; k < 3; k++) c[k] = (&pose.position.x)[k] + ax[k] * R * sinf(t) + n[k] * (R - R * cosf(t)) + ay[k] * ly;
+        const XrQuaternionf turn{0, sinf(-t / 2), 0, cosf(-t / 2)};
+        o = qmulq(pose.orientation, turn);
+        float n2[3]; rotate(o, ez, n2);
+        for (int k = 0; k < 3; k++) c[k] += n2[k] * 0.002f;
+    } else for (int k = 0; k < 3; k++) c[k] = (&pose.position.x)[k] + ax[k] * lx + ay[k] * ly + n[k] * 0.002f;
+    q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q.next = chain;
+    q.space = app.space;
+    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    q.subImage.swapchain = g_curSc.handle;
+    q.subImage.imageRect = {{0, 0}, {tw, th}};
+    q.pose.orientation = o;
+    q.pose.position = {c[0], c[1], c[2]};
+    q.size = {sw, sh};
+    return true;
 }
 
 static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, int nr, const std::vector<Bar> &bars = {}, bool teleport = false) {
@@ -7403,7 +7404,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         drawQuad(app, q);
     }
     drawTvRim(app);
-    drawMacCursor(app);
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
@@ -13163,6 +13163,15 @@ static void renderFrame(App &app) {
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptHands;
         g_rhSent++;
+    }
+    // (VRmin OS: el puntero de la Mac, en su capa; si las ventanas están ocupadas justo ahora, el de la vuelta anterior: que
+    //  no falte ni un cuadro, si no parpadea)
+    static XrCompositionLayerQuad curQ;
+    static bool curOk = false;
+    if (showUi && nLayers < MAXL - 1) {
+        std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
+        if (lk.owns_lock()) curOk = cursorLayer(app, curQ, app.hasLayerSettings ? &settings : nullptr);
+        if (curOk) { curQ.next = app.hasLayerSettings ? &settings : nullptr; layers[nLayers++] = (XrCompositionLayerBaseHeader *)&curQ; }
     }
     XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView ov[2];

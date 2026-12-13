@@ -287,7 +287,6 @@ final class MouseBridge {
             if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged {
                 let lp = ev.location, db = bounds
                 if wr == nil && !mon && db.contains(lp) { CursorFeed.shared.moved(u: (lp.x - db.minX) / db.width, v: (lp.y - db.minY) / db.height) }
-                else if let r = wr, r.contains(lp) { CursorFeed.shared.moved(u: (lp.x - r.minX) / r.width, v: (lp.y - r.minY) / r.height, win: win, w: r.width) }
                 else { CursorFeed.shared.off() }
             }
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
@@ -328,7 +327,7 @@ final class MouseBridge {
                 lock.lock(); winID = to; lock.unlock()
                 CGWarpMouseCursorPosition(at)
                 print("[ventanas] El mouse pasa directo \(to != 0 ? "a la ventana \(to)" : "a la pantalla de la Mac")")
-                if to != 0 { WindowTear.shared.focus(to); if let r = WindowTear.region(to) { CursorFeed.shared.moved(u: (at.x - r.minX) / r.width, v: (at.y - r.minY) / r.height, win: to, w: r.width) } }
+                if to != 0 { WindowTear.shared.focus(to); CursorFeed.shared.off() }   // (en su pantalla, el puntero viene en el video, como en el monitor virtual)
                 else { let db = bounds; CursorFeed.shared.moved(u: (at.x - db.minX) / db.width, v: (at.y - db.minY) / db.height) }
                 return nil
             }
@@ -481,7 +480,6 @@ final class MouseBridge {
             Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
             if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) }
-            else if let r = wr { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99), win: win, w: r.width) }
             else { CursorFeed.shared.off() }
             print("[mouse] El mouse volvió a la Mac")
         }
@@ -494,22 +492,21 @@ final class CursorFeed {
     static let shared = CursorFeed()
     var send: (String) -> Void = { _ in }
     private let lock = NSLock()
-    private var lastAt = 0.0, pend: (Double, Double, UInt32, Double)?, flushing = false, isOn = false
+    private var lastAt = 0.0, pend: (Double, Double)?, flushing = false, isOn = false
     private var timer: Timer?, lastImg = Data(), seenImg = Data(), seenN = 0, shapesSent = 0, shapesAt = 0.0
 
     /// (como mucho cada 4 ms: un mouse gamer manda hasta 1000 movimientos por segundo)
-    /// win: una ventana sacada (0 = la pantalla de la Mac); w: su ancho en puntos (para el tamaño del puntero)
-    func moved(u: Double, v: Double, win: UInt32 = 0, w: Double = 0) {
+    func moved(u: Double, v: Double) {
         lock.lock()
         let now = CACurrentMediaTime()
-        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v, win, w); return }
-        pend = (u, v, win, w)
+        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v); return }
+        pend = (u, v)
         let sched = !flushing; flushing = true
         lock.unlock()
         if sched {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [self] in
                 lock.lock(); let p = pend; pend = nil; flushing = false; lastAt = CACurrentMediaTime(); if p != nil { isOn = true }; lock.unlock()
-                if let p { post(p.0, p.1, p.2, p.3) }
+                if let p { post(p.0, p.1) }
             }
         }
     }
@@ -517,9 +514,7 @@ final class CursorFeed {
         lock.lock(); let was = isOn; isOn = false; pend = nil; lock.unlock()
         if was { send("{\"type\":\"cur\",\"on\":0}") }
     }
-    private func post(_ u: Double, _ v: Double, _ win: UInt32, _ w: Double) {
-        send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f,\"win\":%u,\"ww\":%.1f}", u, v, win, w))
-    }
+    private func post(_ u: Double, _ v: Double) { send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f}", u, v)) }
 
     /// La forma del puntero: se mira cada 0,1 s mientras la Mac se ve en el visor; se manda solo si cambió
     func setActive(_ on: Bool) {
@@ -589,8 +584,15 @@ final class WindowTear {
     static let mark: Int64 = 0x56524D49
     private struct Down { let id: UInt32; let pid: pid_t; let frame: CGRect; let app: String; let title: String }
     private var down: Down?
-    private var park: VirtualMonitor?
-    private var torn: [UInt32: (pid: pid_t, origin: CGPoint)] = [:]
+    // VRmin OS: cada ventana sacada tiene su propia pantalla virtual, del tamaño de la ventana más la barra de menú de
+    // arriba, y el visor muestra esa pantalla entera (como el monitor virtual): se ven sus menús, el clic derecho, los
+    // desplegables, la barra de la app; el mouse entra en ella de verdad. La clave es el número de su pantalla en el visor
+    // (el bit de pantalla + el número de pantalla de macOS), no el de la ventana.
+    static let displayBit: UInt32 = 0x4000_0000
+    static let menuH: CGFloat = 24        // (la barra de menú de macOS en una pantalla sin muesca, en puntos)
+    static let maxTorn = 4                // (cada una es un video más)
+    private struct Torn { let win: UInt32; let pid: pid_t; let origin: CGPoint; let size: CGSize; let vm: VirtualMonitor; let app: String; let title: String }
+    private var torn: [UInt32: Torn] = [:]
     private let lock = NSLock()
 
     private static func info(_ id: UInt32) -> [String: Any]? {
@@ -613,7 +615,7 @@ final class WindowTear {
             // (las que VRmin no muestra en el visor —VRmin Host, el Dock…— no salen: quedaban «conectando» sin imagen)
             if let b = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, Lobby.hiddenApps.contains(b) { return }
             // (solo agarrando la barra de arriba: ahí se arrastra una ventana)
-            guard p.y - f.minY < 52, !isTorn(id) else { return }   // (una que ya está en el visor no sale de nuevo)
+            guard p.y - f.minY < 52, !isTornWindow(id) else { return }   // (una que ya está en el visor no sale de nuevo)
             down = Down(id: id, pid: pid, frame: f, app: i[kCGWindowOwnerName as String] as? String ?? "",
                         title: i[kCGWindowName as String] as? String ?? "")
             return
@@ -629,42 +631,75 @@ final class WindowTear {
         let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
         up?.setIntegerValueField(.eventSourceUserData, value: Self.mark)
         up?.post(tap: .cghidEventTap)
-        lock.lock(); torn[d.id] = (d.pid, d.frame.origin); lock.unlock()
-        popWatch()
+        lock.lock(); let n = torn.count; lock.unlock()
+        guard n < Self.maxTorn else { print("[ventanas] Ya hay \(Self.maxTorn) ventanas sacadas: «\(d.app)» queda en la Mac"); return true }
+        // su pantalla: del tamaño de la ventana, con la barra de menú arriba
+        let slot = (0..<Self.maxTorn).first { s in !torn.values.contains { $0.vm.serial == 0x0500 + UInt32(s) } } ?? 0
+        let W = UInt32(f.width.rounded()) & ~1, H = UInt32((f.height + Self.menuH).rounded()) & ~1
+        let vm = VirtualMonitor(name: "VRmin: \(d.app)", product: 5 + UInt32(slot), maxW: 3840, maxH: 2400, height: H)
+        vm.alone = true; vm.serial = 0x0500 + UInt32(slot)
+        vm.fixedSize = (W, H)
+        if let e = vm.create(aspect: Double(W) / Double(H)) { print("[ventanas] No se pudo crear su pantalla: \(e)"); return true }
+        let sid = Self.displayBit | vm.displayID
+        lock.lock(); torn[sid] = Torn(win: d.id, pid: d.pid, origin: d.frame.origin, size: f.size, vm: vm, app: d.app, title: d.title); lock.unlock()
         // (sh: el alto de la pantalla de la Mac, en puntos: en el visor sale del mismo tamaño que tenía al lado de esa pantalla)
-        let o: [String: Any] = ["type": "tear", "id": d.id, "app": d.app, "title": d.title, "w": Int(f.width), "h": Int(f.height),
+        let o: [String: Any] = ["type": "tear", "id": sid, "app": d.app, "title": d.title, "w": Int(W), "h": Int(H),
                                 "sh": Int(CGDisplayBounds(CGMainDisplayID()).height)]
         if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
-        print("[ventanas] «\(d.app)» sale al visor")
-        // y se guarda en la pantalla escondida (un momento después: que la Mac termine de soltarla)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
-            guard let b = parkBounds() else { print("[ventanas] No se pudo crear la pantalla escondida: la ventana queda en la Mac"); return }
-            park(d, to: freeSpot(in: b, size: f.size), tries: 6)
-        }
+        print("[ventanas] «\(d.app)» sale al visor, en su pantalla (\(vm.displayID), \(W)×\(H) puntos)")
+        // cuando su pantalla está lista: lejos de las demás, en Retina, y la ventana adentro, debajo de la barra de menú
+        place(sid, tries: 12)
         return true
     }
 
+    private func place(_ sid: UInt32, tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+            lock.lock(); let t = torn[sid]; lock.unlock()
+            guard let t, t.vm.displayID != 0 else { return }
+            let id = t.vm.displayID
+            if CGDisplayIsOnline(id) == 0 { if tries > 1 { place(sid, tries: tries - 1) } else { print("[ventanas] Su pantalla no apareció") }; return }
+            t.vm.forceRetina()
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+            CGGetOnlineDisplayList(16, &ids, &n)
+            var far = CGPoint(x: 0, y: 0)
+            for o in ids.prefix(Int(n)) where o != id { let b = CGDisplayBounds(o); far.x = max(far.x, b.maxX); far.y = max(far.y, b.maxY) }
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
+                _ = CGConfigureDisplayOrigin(cfg, id, Int32(far.x), Int32(far.y))
+                if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.putIn(sid, tries: 8) }
+        }
+    }
     /// (algunas apps —Safari— no dejan mover la ventana mientras todavía la sienten arrastrada: se reintenta un rato)
-    var restream: (UInt32) -> Void = { _ in }
-    private func park(_ d: Down, to p: CGPoint, tries: Int) {
-        let r = Self.move(d.id, pid: d.pid, to: p, title: d.title, size: d.frame.size)
-        // (VRmin OS: la captura se arranca de nuevo con la ventana ya ahí: con algunas —Finder—, la que venía de la otra
-        //  pantalla quedaba en negro)
-        if r == "" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.restream(d.id) }; return }
-        if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.park(d, to: p, tries: tries - 1) }; return }
-        print("[ventanas] No se pudo mover «\(d.app)»: \(r)")
+    private func putIn(_ sid: UInt32, tries: Int) {
+        lock.lock(); let t = torn[sid]; lock.unlock()
+        guard let t, t.vm.displayID != 0 else { return }
+        let b = CGDisplayBounds(t.vm.displayID)
+        var r = Self.move(t.win, pid: t.pid, to: CGPoint(x: b.minX, y: b.minY + Self.menuH), title: t.title, size: t.size)
+        if r == "", let w = Self.axWindow(t.win, pid: t.pid) {
+            var sz = CGSize(width: b.width, height: b.height - Self.menuH)
+            if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
+        }
+        if r == "" { return }
+        if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.putIn(sid, tries: tries - 1) }; return }
+        r = "No se pudo mover «\(t.app)»: \(r)"; print("[ventanas] \(r)")
     }
 
-    /// La ventana se cerró en el visor: vuelve a la pantalla de la Mac, donde estaba
-    func untear(_ id: UInt32) {
-        lock.lock(); let t = torn.removeValue(forKey: id); lock.unlock()
+    /// La ventana se cerró en el visor: vuelve a la pantalla de la Mac, donde estaba, y su pantalla se va
+    func untear(_ sid: UInt32) {
+        lock.lock(); let t = torn.removeValue(forKey: sid); lock.unlock()
         guard let t else { return }
         DispatchQueue.main.async {
             let m = CGDisplayBounds(CGMainDisplayID())
             let o = CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))
-            _ = Self.move(id, pid: t.pid, to: o)
-            print("[ventanas] Una ventana vuelve a la Mac")
-            self.dropParkIfEmpty()
+            _ = Self.move(t.win, pid: t.pid, to: o)
+            if let w = Self.axWindow(t.win, pid: t.pid) {
+                var sz = t.size
+                if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
+            }
+            print("[ventanas] «\(t.app)» vuelve a la Mac")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { t.vm.destroy() }
         }
     }
     func untearAll() { lock.lock(); let ids = Array(torn.keys); lock.unlock(); for id in ids { untear(id) } }
@@ -672,59 +707,16 @@ final class WindowTear {
     func untearAllNow() {
         lock.lock(); let all = torn; torn = [:]; lock.unlock()
         let m = CGDisplayBounds(CGMainDisplayID())
-        for (id, t) in all { _ = Self.move(id, pid: t.pid, to: CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))) }
+        for t in all.values { _ = Self.move(t.win, pid: t.pid, to: CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))) }
     }
-    var parkID: CGDirectDisplayID { park?.displayID ?? 0 }
-
-    // VRmin OS: los menús de las ventanas sacadas (clic derecho, desplegables, autocompletar…). Para macOS son ventanitas
-    // aparte de la app, y la captura de la ventana no las incluye. Mientras haya ventanas sacadas, cada 0,1 s se mira si la
-    // app de alguna abrió una encima de ella (en la pantalla escondida): se captura sola y el visor la muestra encima de la
-    // ventana, en el mismo lugar; al cerrarse, se va. Solo se captura mientras está abierta: casi no gasta.
-    var popupStream: (UInt32, Bool) -> Void = { _, _ in }
-    private var popups: [UInt32: (parent: UInt32, f: CGRect)] = [:]   // (con lock)
-    private var popTimer: Timer?
-    func hasPopup(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return popups[id] != nil }
-    private func popWatch() {
-        DispatchQueue.main.async { [self] in
-            guard popTimer == nil else { return }
-            popTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.checkPopups() }
-        }
-    }
-    private func checkPopups() {
-        lock.lock(); let t = torn; lock.unlock()
-        var now: [UInt32: (parent: UInt32, f: CGRect)] = [:]
-        if !t.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
-            let pb = parkID != 0 ? CGDisplayBounds(parkID) : CGRect.null
-            for i in list {
-                // (VRmin OS: solo las que van encima de las ventanas —nivel positivo—: el escritorio de Finder, que dibuja en
-                //  cada pantalla, también en la escondida, tiene nivel negativo; se tomaba como un menú, se capturaba entero
-                //  —un video enorme de más: todo andaba lento— y tapaba a Finder de negro)
-                guard let layer = i[kCGWindowLayer as String] as? Int, layer > 0, layer < 1000,
-                      let pid = i[kCGWindowOwnerPID as String] as? pid_t, let wid = i[kCGWindowNumber as String] as? UInt32,
-                      t[wid] == nil, let f = Self.frame(i), f.width > 4, f.height > 4, pb.intersects(f),
-                      (i[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { continue }
-                // (de cuál ventana sacada de esa app: la que tiene el menú encima; si no, la primera)
-                let mine = t.filter { $0.value.pid == pid }.compactMap { id, _ in Self.region(id).map { (id, $0) } }
-                guard let (tid, pr) = mine.first(where: { $0.1.intersects(f) }) ?? mine.first else { continue }
-                // (un menú es más chico que su ventana; algo del tamaño de la pantalla, no)
-                if f.width > max(pr.width * 1.3, 700) || f.height > max(pr.height * 1.3, 900) || f.size == pb.size { continue }
-                now[wid] = (tid, f)
-            }
-        }
-        lock.lock(); let before = popups; popups = now; lock.unlock()
-        for (wid, p) in now {
-            guard let r = Self.region(p.parent) else { continue }
-            if before[wid] == nil { popupStream(wid, true) }
-            if before[wid]?.f != p.f {
-                send(String(format: "{\"type\":\"popup\",\"id\":%u,\"parent\":%u,\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f}",
-                            wid, p.parent, (p.f.minX - r.minX) / r.width, (p.f.minY - r.minY) / r.height, p.f.width / r.width, p.f.height / r.height))
-            }
-        }
-        for (wid, p) in before where now[wid] == nil {
-            popupStream(wid, false)
-            send("{\"type\":\"popup\",\"id\":\(wid),\"parent\":\(p.parent),\"gone\":true}")
-        }
-        if t.isEmpty && now.isEmpty { popTimer?.invalidate(); popTimer = nil }
+    /// Agrandaste o achicaste en el visor una ventana sacada: su pantalla y la ventana, del tamaño nuevo (en puntos)
+    func resize(_ sid: UInt32, w qw: Int, h qh: Int) -> Bool {
+        lock.lock(); let t = torn[sid]; lock.unlock()
+        guard let t, t.vm.displayID != 0 else { return false }
+        t.vm.fixedSize = (UInt32(qw) & ~1, UInt32(qh) & ~1)
+        guard t.vm.apply(aspect: Double(qw) / Double(qh)) else { return true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in t.vm.forceRetina(); putIn(sid, tries: 4) }
+        return true
     }
 
     /// VRmin OS: ventanas que quedaron fuera de todas las pantallas (por ejemplo, una app que guardó su lugar en la pantalla
@@ -737,7 +729,7 @@ final class WindowTear {
         let me = ProcessInfo.processInfo.processIdentifier, m = CGDisplayBounds(CGMainDisplayID())
         for i in list {
             guard (i[kCGWindowLayer as String] as? Int) == 0, let pid = i[kCGWindowOwnerPID as String] as? pid_t, pid != me,
-                  let id = i[kCGWindowNumber as String] as? UInt32, !shared.isTorn(id), let f = frame(i), f.width >= 100, f.height >= 60 else { continue }
+                  let id = i[kCGWindowNumber as String] as? UInt32, !shared.isTornWindow(id), let f = frame(i), f.width >= 100, f.height >= 60 else { continue }
             if screens.contains(where: { $0.intersects(f.insetBy(dx: 40, dy: 20)) }) { continue }
             // (solo las que quedaron abajo o a la derecha de las pantallas, donde VRmin pone las suyas: algunas apps esconden
             //  ventanas a propósito muy a la izquierda o arriba —en negativo— y esas no se tocan)
@@ -748,73 +740,24 @@ final class WindowTear {
         }
     }
 
-    /// VRmin OS: dónde está ahora una ventana sacada (en la pantalla escondida), para que el mouse se mueva sobre ella.
-    /// Se lee de nuevo cada cuarto de segundo nomás: el mouse pregunta en cada movimiento. nil si ya no está sacada.
-    private static var regionCache: (id: UInt32, at: Double, r: CGRect)?
-    static func region(_ id: UInt32) -> CGRect? {
-        guard shared.isTorn(id) else { return nil }
-        let now = CACurrentMediaTime()
-        if let c = regionCache, c.id == id, now - c.at < 0.25 { return c.r }
-        guard let i = info(id), var f = frame(i) else { regionCache = nil; return nil }
-        let pid = shared.parkID
-        if pid != 0 { f = f.intersection(CGDisplayBounds(pid)) }   // (lo que se pasa de la pantalla escondida no se puede tocar)
-        guard f.width > 20, f.height > 20 else { return nil }
-        regionCache = (id, now, f)
-        return f
+    /// VRmin OS: dónde se mueve el mouse en una ventana sacada: su pantalla entera (con la barra de menú)
+    static func region(_ sid: UInt32) -> CGRect? {
+        shared.lock.lock(); let t = shared.torn[sid]; shared.lock.unlock()
+        guard let t, t.vm.displayID != 0, CGDisplayIsOnline(t.vm.displayID) != 0 else { return nil }
+        return CGDisplayBounds(t.vm.displayID)
     }
-    /// El mouse entró en una ventana sacada: su app pasa adelante (así el teclado de la Mac escribe en ella)
-    func focus(_ id: UInt32) {
-        lock.lock(); let t = torn[id]; lock.unlock()
+    /// El mouse entró en una ventana sacada: su app pasa adelante (así el teclado de la Mac escribe en ella y su barra de
+    /// menú es la de arriba)
+    func focus(_ sid: UInt32) {
+        lock.lock(); let t = torn[sid]; lock.unlock()
         guard let t else { return }
         NSRunningApplication(processIdentifier: t.pid)?.activate(options: [])
-        if let w = Self.axWindow(id, pid: t.pid) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+        if let w = Self.axWindow(t.win, pid: t.pid) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
     }
-    /// Dónde va una ventana nueva en la pantalla escondida: al lado de las que ya están, sin encimarse (si no entra,
-    /// arriba a la izquierda): encimadas, el mouse sobre una tocaba la otra
-    private func freeSpot(in b: CGRect, size: CGSize) -> CGPoint {
-        lock.lock(); let ids = Array(torn.keys); lock.unlock()
-        let used = ids.compactMap { id -> CGRect? in Self.info(id).flatMap(Self.frame) }.filter { $0.intersects(b) }
-        // (de izquierda a derecha y, si no entra, en otra fila más abajo: encimadas, el mouse en una tocaba la otra)
-        var y = b.minY + 40
-        while y + 60 < b.maxY {
-            var x = b.minX + 20
-            let rowUsed = used.filter { $0.maxY > y && $0.minY < y + size.height }
-            for r in rowUsed.sorted(by: { $0.minX < $1.minX }) where r.minX < x + size.width + 20 { x = max(x, r.maxX + 20) }
-            if x + size.width <= b.maxX { return CGPoint(x: x, y: y) }
-            y = (rowUsed.map { $0.maxY }.max() ?? y) + 20
-        }
-        return CGPoint(x: b.minX + 20, y: b.minY + 40)
-    }
-    func isTorn(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[id] != nil }
-
-    /// La pantalla escondida: se crea la primera vez y se acomoda en una esquina lejos de las demás (el mouse no llega:
-    /// VRmin no lo deja salir de la pantalla principal)
-    private func parkBounds() -> CGRect? {
-        if park == nil {
-            let v = VirtualMonitor(name: "VRmin (ventanas en el visor)", product: 3, height: 1600)
-            v.alone = true; v.serial = 0x0003
-            v.fixedSize = (1920, 1200)   // (en puntos: en Retina macOS le da el doble de píxeles, 3840 × 2400)
-            if let e = v.create(aspect: 1.6) { print("[ventanas] \(e)"); return nil }
-            park = v
-            v.forceRetina()
-            var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
-            CGGetOnlineDisplayList(16, &ids, &n)
-            var far = CGPoint(x: 0, y: 0)
-            for d in ids.prefix(Int(n)) where d != v.displayID { let b = CGDisplayBounds(d); far.x = max(far.x, b.maxX); far.y = max(far.y, b.maxY) }
-            var cfg: CGDisplayConfigRef?
-            if CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
-                _ = CGConfigureDisplayOrigin(cfg, v.displayID, Int32(far.x), Int32(far.y))
-                if CGCompleteDisplayConfiguration(cfg, .forSession) != .success { CGCancelDisplayConfiguration(cfg) }
-            }
-            print("[ventanas] Pantalla escondida lista (\(v.displayID))")
-        }
-        guard let id = park?.displayID, id != 0 else { return nil }
-        return CGDisplayBounds(id)
-    }
-    private func dropParkIfEmpty() {
-        lock.lock(); let empty = torn.isEmpty; lock.unlock()
-        if empty, park != nil { park?.destroy(); park = nil; print("[ventanas] Pantalla escondida quitada") }
-    }
+    func isTorn(_ sid: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[sid] != nil }
+    /// (esa ventana de la Mac ya está sacada: no sale de nuevo, y no se la mueve como «perdida»)
+    func isTornDisplay(_ d: CGDirectDisplayID) -> Bool { lock.lock(); defer { lock.unlock() }; return torn.values.contains { $0.vm.displayID == d } }
+    func isTornWindow(_ win: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn.values.contains { $0.win == win } }
 
     /// Mueve una ventana de otra app (con Accesibilidad): se busca entre las de su app la que tiene ese número
     private typealias GetWin = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -4612,7 +4555,7 @@ final class Lobby {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         guard CGGetActiveDisplayList(16, &ids, &cnt) == .success else { return [] }
         var out: [[String: Any]] = []
-        for d in ids.prefix(Int(cnt)) where d != CGMainDisplayID() && d != monitor.displayID && d != WindowTear.shared.parkID {   // (la pantalla escondida, nunca)
+        for d in ids.prefix(Int(cnt)) where d != CGMainDisplayID() && d != monitor.displayID && !WindowTear.shared.isTornDisplay(d) {   // (las de las ventanas sacadas, nunca)
             let b = CGDisplayBounds(d)
             let name = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d })?.localizedName ?? "Monitor"
             out.append(["id": Self.displayBit | d, "name": name, "w": Int(b.width), "h": Int(b.height)])
@@ -4800,6 +4743,14 @@ final class Lobby {
 
     /// La ventana del Quest cambió de tamaño: adaptar la ventana de la Mac (o el monitor) a esa forma
     private func resizeFor(_ sid: UInt32, qw: Int, qh: Int, shape: Int? = nil) {
+        // (VRmin OS: una ventana sacada: su pantalla cambia de tamaño y la captura arranca de nuevo)
+        if qw > 100, qh > 100, WindowTear.shared.resize(sid, w: qw, h: qh) {
+            queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self, self.dispStreams[sid] != nil else { return }
+                self.stopDisplay(sid); self.startDisplay(sid)
+            }
+            return
+        }
         guard qw > 100, qh > 100, !Self.isDisplay(sid) else { return }
         if let l = lastResize[sid], l == (qw, qh) { return }
         lastResize[sid] = (qw, qh)
@@ -4918,39 +4869,6 @@ final class Lobby {
         return best
     }
 
-    /// VRmin OS: la captura de una ventana, de nuevo (con la ventana donde está ahora)
-    private func restartWindow(_ id: UInt32) {
-        guard #available(macOS 13.0, *), winStreams[id] != nil else { return }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
-            guard let w = content?.windows.first(where: { $0.windowID == id }) else { return }
-            renderQueue.async { [weak self] in
-                guard let self, let old = self.winStreams[id] as? WindowStream else { return }
-                old.stop()
-                let st = WindowStream(id: id, send: { [weak self] d in self?.sendNative(d) })
-                self.winStreams[id] = st
-                self.scWins[id] = w
-                st.start(w)
-                print("[ventanas] Captura de nuevo, ya en la pantalla escondida: \(w.owningApplication?.applicationName ?? "?")")
-            }
-        }
-    }
-
-    /// VRmin OS: un menú de una ventana sacada: se captura solo mientras está abierto (ver WindowTear)
-    private func popupStream(_ pid: UInt32, _ on: Bool) {
-        guard #available(macOS 13.0, *) else { return }
-        if !on { (winStreams[pid] as? WindowStream)?.stop(); winStreams[pid] = nil; return }
-        guard winStreams[pid] == nil else { return }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
-            guard let w = content?.windows.first(where: { $0.windowID == pid }) else { return }
-            renderQueue.async { [weak self] in
-                guard let self, self.winStreams[pid] == nil, WindowTear.shared.hasPopup(pid) else { return }
-                let st = WindowStream(id: pid, send: { [weak self] d in self?.sendNative(d) })
-                self.winStreams[pid] = st
-                st.start(w)
-            }
-        }
-    }
-
     private func startWindow(_ sid: UInt32) {
         guard #available(macOS 13.0, *), winStreams[sid] == nil, let w = scWins[sid] as? SCWindow else { return }
         let st = WindowStream(id: sid, send: { [weak self] d in self?.sendNative(d) })
@@ -5060,7 +4978,10 @@ final class Lobby {
         case "win":
             guard #available(macOS 13.0, *), let sid = m.id else { return }
             if sid == VirtualMonitor.streamId { if m.on == true { startMonitor() }; return }
-            if Self.isDisplay(sid) { if m.on == true { startDisplay(sid) } else { stopDisplay(sid) }; return }
+            if Self.isDisplay(sid) {
+                if m.on == true { startDisplay(sid) } else { stopDisplay(sid); WindowTear.shared.untear(sid) }   // (VRmin OS: una ventana sacada vuelve a la Mac)
+                return
+            }
             if m.on == true {
                 if let st = winStreams[sid] as? WindowStream { st.encoder.requestKey(); return }
                 if scWins[sid] == nil { pendingWins.insert(sid); winScanAt = DispatchTime.now().uptimeNanoseconds; scanWindows(); return }
@@ -5138,8 +5059,6 @@ final class Lobby {
         MacNotes.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         WindowTear.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
-        WindowTear.shared.popupStream = { [weak self] pid, on in renderQueue.async { self?.popupStream(pid, on) } }
-        WindowTear.shared.restream = { [weak self] id in renderQueue.async { self?.restartWindow(id) } }
         FileShare.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         FileShare.shared.start()
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
