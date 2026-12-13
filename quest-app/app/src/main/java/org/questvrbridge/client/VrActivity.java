@@ -163,7 +163,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativePanelRect(int id, float x0, float y0, float x1, float y1);
 
     private static final int TV_ID = 1;
-    private static final float DENSITY = 1.25f;   // píxeles por dp en las pantallas virtuales (nitidez)
+    private static final float DENSITY = 1.75f;   // píxeles por dp en las pantallas virtuales (nitidez: con 1,25 los menús y las apps se veían algo borrosos en el Quest 3)
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<Integer, Panel> panels = new HashMap<>();
@@ -240,7 +240,12 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         startClipboard();
         Link.notif = this::showNotif;
         // VRmin OS: una ventana de la Mac arrastrada al visor: se abre su ventana (el motor la deja agarrada por el mouse)
-        Link.tear = o -> openWindow(o.optInt("id"), o.optString("app"), o.optString("title"), o.optInt("w", 1200), o.optInt("h", 800));
+        Link.tear = o -> {
+            // (del mismo tamaño que tenía al lado de la pantalla de la Mac: su ancho, en la escala de esa pantalla en el visor)
+            int w = o.optInt("w", 1200), h = o.optInt("h", 800), sh = o.optInt("sh", 0);
+            float th = panels.containsKey(TV_ID) ? nativePanelHeight(TV_ID) : 0f;
+            openWindow(o.optInt("id"), o.optString("app"), o.optString("title"), w, h, th > 0.2f && sh > 0 ? th * w / sh : 0f);
+        };
         WidgetKit.opacity = prefs().getFloat("opacity", 0.66f);
         startWidgets();
         setWidgetsHidden(!prefs().getBoolean("widgetsOn", false));   // (los widgets se agregan desde el inicio)
@@ -1009,11 +1014,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Cada ventana de la Mac flota aparte en la sala (si ya está abierta, no se duplica)
     @Override
-    public void openWindow(int id, String app, String title, int w, int h) {
+    public void openWindow(int id, String app, String title, int w, int h) { openWindow(id, app, title, w, h, 0f); }
+
+    /// wantM: el ancho en metros (una ventana de la Mac que arrastraste al visor: del tamaño que tenía en la Mac)
+    private void openWindow(int id, String app, String title, int w, int h, float wantM) {
         if (panels.containsKey(id) || id == TV_ID) return;
         float k = Math.min(1.0f, 1300f / Math.max(w, h));
         int dw = Math.max(400, Math.round(w * k)), dh = Math.max(300, Math.round(h * k));
-        float meters = 1.6f * dw / 1300f;
+        float meters = wantM > 0.15f ? wantM : 1.6f * dw / 1300f;
         // (el monitor virtual, de la misma altura que la pantalla de la Mac: se ve del mismo tamaño; ancho o ultra ancho, más ancho)
         float th = id == WindowUi.MONITOR_ID ? nativePanelHeight(TV_ID) : 0f;
         if (th > 0.2f) meters = th * dw / dh;

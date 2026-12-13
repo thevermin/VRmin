@@ -2607,6 +2607,9 @@ void main() {
         ka = mix(1.0, ka, keyOpa);
     }
     vec3 c = sgsr ? sgsrFilter(u2, t4.rgb) : t4.rgb;
+    // (la pantalla de la Mac: lo que llega sin datos —Y, U y V en 0, la franja de la muesca con una app a pantalla
+    //  completa— se decodifica como este verde, rojo y azul justo en 0; ningún video real lo da: es negro)
+    if (!stereo && keyOn < 0.5 && t4.r < 0.01 && t4.b < 0.01 && t4.g > 0.2 && t4.g < 0.6) c = vec3(0.0);
     if (filt > 0.5 && uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w) {
         if (!sgsr && adj.w > 0.0) {
             vec3 b = (videoSample(tc + vec2(texel.x, 0.0)).rgb + videoSample(tc - vec2(texel.x, 0.0)).rgb
@@ -2982,7 +2985,10 @@ static bool initXR(App &app) {
     for (int e = 0; e < 2 && e < (int)vc; e++) {
         int w = (int)views[e].recommendedImageRectWidth, h = (int)views[e].recommendedImageRectHeight;
         createSwapchain(app, app.sc[e], w, h, 1);
-        createSwapchain(app, app.overlay[e], w, h, 1);   // rayos de los controles en la sala
+        // rayos de los controles en la sala, y las barritas y puntitos de las ventanas: con un 30 % más de resolución
+        // (son finitos: a la del ojo se veían algo borrosos)
+        createSwapchain(app, app.overlay[e], std::min(w * 13 / 10, (int)views[e].maxImageRectWidth),
+                        std::min(h * 13 / 10, (int)views[e].maxImageRectHeight), 1);
     }
     LOGI("Swapchains %dx%d por ojo (%s)", app.sc[0].w, app.sc[0].h, app.srgb ? "sRGB" : "RGBA8");
     if (app.hasFoveation) {
@@ -9687,7 +9693,10 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
             for (int a = 0; a < 3; a++) { hp.gpv[a] = gp.c[a]; hp.off[a] = gp.c[a] - (r.o[a] + r.d[a] * best); }
             // (cada una, respecto de la píldora del grupo tal como está ahora)
-            hp.gpq = gp.pose.orientation; hp.gUp = gp.up;
+            // (la misma referencia con la que el grupo te mira mientras lo movés —el medio de las ventanas mirando tu cabeza—:
+            //  con la de la píldora, que va inclinada, el grupo entero se iba inclinando hacia tu pecho)
+            hp.gUp = gp.up;
+            { const float mid[3] = {gp.c[0], gp.c[1] + gp.up, gp.c[2]}; hp.gpq = facingTilt(mid, hpos); }
             const XrQuaternionf pqi = qconj(hp.gpq);
             hp.gRel.clear();
             for (UiPanel *m : g_ui) if (m->glue == gp.glue && !m->dead) {

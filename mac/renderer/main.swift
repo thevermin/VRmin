@@ -459,7 +459,7 @@ final class WindowTear {
             // (las que VRmin no muestra en el visor —VRmin Host, el Dock…— no salen: quedaban «conectando» sin imagen)
             if let b = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, Lobby.hiddenApps.contains(b) { return }
             // (solo agarrando la barra de arriba: ahí se arrastra una ventana)
-            guard p.y - f.minY < 52 else { return }
+            guard p.y - f.minY < 52, !isTorn(id) else { return }   // (una que ya está en el visor no sale de nuevo)
             down = Down(id: id, pid: pid, frame: f, app: i[kCGWindowOwnerName as String] as? String ?? "",
                         title: i[kCGWindowName as String] as? String ?? "")
             return
@@ -476,7 +476,9 @@ final class WindowTear {
         up?.setIntegerValueField(.eventSourceUserData, value: Self.mark)
         up?.post(tap: .cghidEventTap)
         lock.lock(); torn[d.id] = (d.pid, d.frame.origin); lock.unlock()
-        let o: [String: Any] = ["type": "tear", "id": d.id, "app": d.app, "title": d.title, "w": Int(f.width), "h": Int(f.height)]
+        // (sh: el alto de la pantalla de la Mac, en puntos: en el visor sale del mismo tamaño que tenía al lado de esa pantalla)
+        let o: [String: Any] = ["type": "tear", "id": d.id, "app": d.app, "title": d.title, "w": Int(f.width), "h": Int(f.height),
+                                "sh": Int(CGDisplayBounds(CGMainDisplayID()).height)]
         if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
         print("[ventanas] «\(d.app)» sale al visor")
         // y se guarda en la pantalla escondida (un momento después: que la Mac termine de soltarla)
@@ -523,7 +525,7 @@ final class WindowTear {
         if park == nil {
             let v = VirtualMonitor(name: "VRmin (ventanas en el visor)", product: 3, height: 1600)
             v.alone = true; v.serial = 0x0003
-            v.fixedSize = (3840, 2400)   // (Retina: 1920 × 1200 puntos al doble de nitidez)
+            v.fixedSize = (1920, 1200)   // (en puntos: en Retina macOS le da el doble de píxeles, 3840 × 2400)
             if let e = v.create(aspect: 1.6) { print("[ventanas] \(e)"); return nil }
             park = v
             v.forceRetina()
@@ -3293,6 +3295,7 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             cfg.width = max(2, Int(pixW * scale) & ~1)
             cfg.height = max(2, Int(pixH * scale) & ~1)
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
+            cfg.backgroundColor = CGColor(gray: 0, alpha: 1)   // (lo que no tiene nada —la franja de la muesca—, negro y no vacío: si no, en el visor se veía verde)
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
             cfg.showsCursor = true
             cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
@@ -3537,9 +3540,11 @@ final class VirtualMonitor {
     func forceRetina() {
         let id = displayID, w = Int(pixels.width), h = Int(pixels.height)
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
-        guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode],
-              let pick = all.first(where: { $0.pixelWidth == w && $0.pixelHeight == h && $0.width * 2 == w }) else {
-            print("[monitor] La pantalla escondida no tiene modo Retina"); return
+        guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode] else { return }
+        // (ese tamaño en puntos al doble de píxeles; si no está, el modo Retina más grande que haya)
+        let retina = all.filter { $0.pixelWidth == $0.width * 2 }
+        guard let pick = retina.first(where: { $0.width == w && $0.height == h }) ?? retina.max(by: { $0.width < $1.width }) else {
+            print("[monitor] La pantalla escondida no tiene modo Retina (modos: \(all.map { "\($0.width)x\($0.height)/\($0.pixelWidth)" }.joined(separator: " ")))"); return
         }
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
