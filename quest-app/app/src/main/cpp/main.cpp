@@ -2784,7 +2784,10 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
-    if (roundShape > 5.5) { a *= 1.0 - smoothstep(0.0, 1.0, uv.y); color = vec4(col.rgb * a, a); return; }   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro)
+    if (roundShape > 5.5) {   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro; el borde de afuera, suave —soft es dónde está—)
+        a *= smoothstep(0.0, soft, uv.y) * (1.0 - smoothstep(soft, 1.0, uv.y));
+        color = vec4(col.rgb * a, a); return;
+    }
     if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y)) * a; return; }
     if (roundShape > 3.5) {
         // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
@@ -7173,7 +7176,9 @@ static void drawTvRim(App &app) {
     }
     if (!have) return;
     const float x0 = (rect[0] - 0.5f) * wm, x1 = (rect[2] - 0.5f) * wm, y0 = (0.5f - rect[3]) * hm, y1 = (0.5f - rect[1]) * hm;
-    const float r = std::min(rad, std::min(x1 - x0, y1 - y0) * 0.5f), w = 0.0034f;   // (radio de las esquinas; ancho del vidrio)
+    // (radio de las esquinas; ancho del vidrio hacia adentro; y un poquito hacia afuera, donde aparece de a poco: un corte duro
+    //  de la geometría se veía en escalones, como una sierra)
+    const float r = std::min(rad, std::min(x1 - x0, y1 - y0) * 0.5f), w = 0.0034f, wo = 0.0012f;
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
     float ax[3], ay[3], n[3];
     rotate(pose.orientation, ex, ax); rotate(pose.orientation, ey, ay); rotate(pose.orientation, ez, n);
@@ -7199,13 +7204,14 @@ static void drawTvRim(App &app) {
     arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
     const size_t N = P.size() / 4;
     glUniform1f(app.uRound, 6);
+    glUniform1f(app.uSoft, wo / (w + wo));
     for (size_t i = 0; i < N; i++) {
         const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
         // (como antes: el borde brilla más arriba y apenas a los costados y abajo)
         const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, y1 - y0)));
         const float shine = ty < 0.3f ? 0.72f + (0.26f - 0.72f) * ty / 0.3f : ty < 0.75f ? 0.26f + (0.17f - 0.26f) * (ty - 0.3f) / 0.45f : 0.17f + (0.36f - 0.17f) * (ty - 0.75f) / 0.25f;
         float q[20];
-        at(a[0], a[1], q);                         at(b[0], b[1], q + 5);
+        at(a[0] - a[2] * wo, a[1] - a[3] * wo, q); at(b[0] - b[2] * wo, b[1] - b[3] * wo, q + 5);
         at(a[0] + a[2] * w, a[1] + a[3] * w, q + 10); at(b[0] + b[2] * w, b[1] + b[3] * w, q + 15);
         q[3] = 0; q[4] = 0; q[8] = 1; q[9] = 0; q[13] = 0; q[14] = 1; q[18] = 1; q[19] = 1;
         glUniform4f(app.uCol, 1, 1, 1, shine * 0.8f);
@@ -7224,11 +7230,13 @@ static void drawMacCursor(App &app) {
             if (!tex) glGenTextures(1, &tex);
             glActiveTexture(GL_TEXTURE7);
             glBindTexture(GL_TEXTURE_2D, tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            // (con niveles de detalle: el puntero se ve más chico que su imagen y, sin ellos, titilaba al moverse)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_cur.w, g_cur.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_cur.px.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
             glActiveTexture(GL_TEXTURE0);
             tw = g_cur.w; th = g_cur.h; g_cur.dirty = false;
         }

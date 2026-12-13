@@ -644,9 +644,12 @@ final class WindowTear {
     }
 
     /// (algunas apps —Safari— no dejan mover la ventana mientras todavía la sienten arrastrada: se reintenta un rato)
+    var restream: (UInt32) -> Void = { _ in }
     private func park(_ d: Down, to p: CGPoint, tries: Int) {
         let r = Self.move(d.id, pid: d.pid, to: p, title: d.title, size: d.frame.size)
-        if r == "" { return }
+        // (VRmin OS: la captura se arranca de nuevo con la ventana ya ahí: con algunas —Finder—, la que venía de la otra
+        //  pantalla quedaba en negro)
+        if r == "" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.restream(d.id) }; return }
         if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.park(d, to: p, tries: tries - 1) }; return }
         print("[ventanas] No se pudo mover «\(d.app)»: \(r)")
     }
@@ -765,10 +768,16 @@ final class WindowTear {
     private func freeSpot(in b: CGRect, size: CGSize) -> CGPoint {
         lock.lock(); let ids = Array(torn.keys); lock.unlock()
         let used = ids.compactMap { id -> CGRect? in Self.info(id).flatMap(Self.frame) }.filter { $0.intersects(b) }
-        var x = b.minX + 20
-        for r in used.sorted(by: { $0.minX < $1.minX }) where r.minX < x + size.width + 20 { x = max(x, r.maxX + 20) }
-        if x + size.width > b.maxX { x = b.minX + 20 }
-        return CGPoint(x: x, y: b.minY + 40)
+        // (de izquierda a derecha y, si no entra, en otra fila más abajo: encimadas, el mouse en una tocaba la otra)
+        var y = b.minY + 40
+        while y + 60 < b.maxY {
+            var x = b.minX + 20
+            let rowUsed = used.filter { $0.maxY > y && $0.minY < y + size.height }
+            for r in rowUsed.sorted(by: { $0.minX < $1.minX }) where r.minX < x + size.width + 20 { x = max(x, r.maxX + 20) }
+            if x + size.width <= b.maxX { return CGPoint(x: x, y: y) }
+            y = (rowUsed.map { $0.maxY }.max() ?? y) + 20
+        }
+        return CGPoint(x: b.minX + 20, y: b.minY + 40)
     }
     func isTorn(_ id: UInt32) -> Bool { lock.lock(); defer { lock.unlock() }; return torn[id] != nil }
 
@@ -4109,7 +4118,24 @@ final class WindowStream: NSObject, SCStreamOutput {
             return
         }
         lastPb = pb; lastSent = now
+        if !saidFirst { saidFirst = true; Self.report(id, pb) }
         encoder.encode(pb)
+    }
+    private var saidFirst = false
+    /// (VRmin OS: al registro, el tamaño y el brillo de la primera imagen de cada ventana: si sale negra, se ve ahí)
+    private static func report(_ id: UInt32, _ pb: CVPixelBuffer) {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return }
+        CVPixelBufferLockBaseAddress(pb, .readOnly); defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), row = CVPixelBufferGetBytesPerRow(pb)
+        var sum = 0, n = 0
+        for y in stride(from: h / 8, to: h * 7 / 8, by: max(1, h / 16)) {
+            for x in stride(from: w / 8, to: w * 7 / 8, by: max(1, w / 16)) {
+                let p = base.advanced(by: y * row + x * 4).assumingMemoryBound(to: UInt8.self)
+                sum += Int(p[0]) + Int(p[1]) + Int(p[2]); n += 3
+            }
+        }
+        print("[ventanas] Primera imagen de la ventana \(id): \(w)×\(h), brillo \(n > 0 ? sum / n : 0)/255\(n > 0 && sum / n < 6 ? " (negra)" : "")")
     }
 }
 
@@ -4886,6 +4912,23 @@ final class Lobby {
         return best
     }
 
+    /// VRmin OS: la captura de una ventana, de nuevo (con la ventana donde está ahora)
+    private func restartWindow(_ id: UInt32) {
+        guard #available(macOS 13.0, *), winStreams[id] != nil else { return }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+            guard let w = content?.windows.first(where: { $0.windowID == id }) else { return }
+            renderQueue.async { [weak self] in
+                guard let self, let old = self.winStreams[id] as? WindowStream else { return }
+                old.stop()
+                let st = WindowStream(id: id, send: { [weak self] d in self?.sendNative(d) })
+                self.winStreams[id] = st
+                self.scWins[id] = w
+                st.start(w)
+                print("[ventanas] Captura de nuevo, ya en la pantalla escondida: \(w.owningApplication?.applicationName ?? "?")")
+            }
+        }
+    }
+
     /// VRmin OS: un menú de una ventana sacada: se captura solo mientras está abierto (ver WindowTear)
     private func popupStream(_ pid: UInt32, _ on: Bool) {
         guard #available(macOS 13.0, *) else { return }
@@ -5084,6 +5127,7 @@ final class Lobby {
         MacMusic.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         WindowTear.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         WindowTear.shared.popupStream = { [weak self] pid, on in renderQueue.async { self?.popupStream(pid, on) } }
+        WindowTear.shared.restream = { [weak self] id in renderQueue.async { self?.restartWindow(id) } }
         FileShare.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         FileShare.shared.start()
         NotifWatch.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }

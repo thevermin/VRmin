@@ -39,7 +39,7 @@ final class Panos {
     // pesaba 190 MB). Están en la rama «espacios» del repositorio público de VRmin; acá quedan en files/panos.
     private static final String REMOTE = "https://raw.githubusercontent.com/thevermin/VRmin/espacios/";
     private static final String[] PARTS = {".pack", "_fx.png", "_fx2.png", "_bg.png"};   // (la foto, y lo que tenga)
-    private static final int[] SIZE_MB = {0, 25, 25, 25, 42, 26, 22};   // (lo que se baja, para avisarlo)
+    private static final int[] SIZE_MB = {0, 25, 25, 25, 30, 26, 22};   // (lo que se baja, para avisarlo)
     private static java.io.File dir(Context c) { return new java.io.File(c.getFilesDir(), "panos"); }
     private static boolean bundled(Context c, int i) {
         try (android.content.res.AssetFileDescriptor fd = c.getAssets().openFd("panos/" + FILES[i] + ".pack")) { return true; }
@@ -74,7 +74,8 @@ final class Panos {
                     java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(REMOTE + FILES[i] + part).openConnection();
                     h.setConnectTimeout(15000); h.setReadTimeout(30000);
                     int code = h.getResponseCode();
-                    if (code == 404 && !part.equals(".pack")) { h.disconnect(); continue; }   // (ese espacio no lo tiene)
+                    // (ese espacio no lo tiene; si había quedado uno de antes —la capa de atrás que ya no usa—, se borra)
+                    if (code == 404 && !part.equals(".pack")) { h.disconnect(); f.delete(); continue; }
                     if (code != 200) throw new java.io.IOException("HTTP " + code + " en " + part);
                     try (InputStream in = h.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
                         byte[] buf = new byte[1 << 16];
