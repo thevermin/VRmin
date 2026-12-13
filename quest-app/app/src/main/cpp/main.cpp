@@ -1819,14 +1819,17 @@ static bool g_mouseEnterReq = false;
 static std::atomic<int> g_tearId{-1};
 static std::atomic<long long> g_tearUntil{0};
 // VRmin OS: el puntero del mouse de la Mac, dibujado acá (no viene en el video: así no tiene su demora)
-struct MacCursor { bool on = false; float u = 0, v = 0; int w = 0, h = 0; float hx = 0, hy = 0, pw = 0, dw = 1; std::vector<uint8_t> px; bool dirty = false; };
+struct MacCursor { bool on = false; float u = 0, v = 0; int win = 0; float ww = 0; int w = 0, h = 0; float hx = 0, hy = 0, pw = 0, dw = 1; std::vector<uint8_t> px; bool dirty = false; };
 static MacCursor g_cur;
 static std::mutex g_curLock;
 static void curMessage(const std::string &t) {
     std::lock_guard<std::mutex> lk(g_curLock);
     if (t.find("\"type\":\"curimg\"") == std::string::npos) {
         g_cur.on = jsonNum(t, "\"on\":") > 0.5f;
-        if (g_cur.on) { g_cur.u = jsonNum(t, "\"u\":"); g_cur.v = jsonNum(t, "\"v\":"); }
+        if (g_cur.on) {
+            g_cur.u = jsonNum(t, "\"u\":"); g_cur.v = jsonNum(t, "\"v\":");
+            g_cur.win = (int)jsonNum(t, "\"win\":"); g_cur.ww = jsonNum(t, "\"ww\":");   // (en una ventana sacada: su número y su ancho en puntos)
+        }
         return;
     }
     const int w = (int)jsonNum(t, "\"w\":"), h = (int)jsonNum(t, "\"h\":");
@@ -2703,6 +2706,10 @@ void main() {
         highp vec2 px = 1.0 / texel, p = uv * px, lo = crect.xy * px, hi = crect.zw * px;
         highp vec2 q = abs(p - (lo + hi) * 0.5) - (hi - lo) * 0.5 + corner.x;
         highp float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner.x;   // (negativo adentro)
+        // (VRmin OS: la línea verde aparecía solo con el borde de vidrio: una línea clara y finita pegada al borde de la
+        //  capa, con lo negro de la Mac al lado. Ahora el último píxel y medio queda transparente y el vidrio es un degradé
+        //  más ancho y suave, sin un salto brusco de claro a oscuro)
+        d += 1.5;
         float inside = clamp(0.5 - d, 0.0, 1.0);
         // (un borde fino siempre blanco: semitransparente dejaba ver los colores del borde de la imagen —con un video a
         //  pantalla completa se veía verde, rojo o azul— en vez de blanco)
@@ -2710,8 +2717,7 @@ void main() {
         highp float ty = clamp((uv.y - crect.y) / max(1e-4, crect.w - crect.y), 0.0, 1.0);
         float shine = ty < 0.3 ? mix(0.72, 0.26, ty / 0.3) : ty < 0.75 ? mix(0.26, 0.17, (ty - 0.3) / 0.45) : mix(0.17, 0.36, (ty - 0.75) / 0.25);
         // (afuera el brillo; un poco más adentro, el tinte del vidrio que se va apagando)
-        float rim = (1.0 - smoothstep(0.0, corner.y * 0.45, -d)) * shine + (1.0 - smoothstep(corner.y * 0.45, corner.y, -d)) * 0.12;
-        rim = 0.0;   // (VRmin OS, prueba de la línea verde: sin el borde de vidrio, solo el redondeo)
+        float rim = (1.0 - smoothstep(0.0, corner.y * 1.2, -d)) * shine * 0.75 + (1.0 - smoothstep(corner.y * 0.6, corner.y * 1.6, -d)) * 0.08;
         c = mix(c, vec3(1.0), rim) * inside;
         a *= inside;
     }
@@ -3311,6 +3317,7 @@ static int g_rhE[5] = {0, 0, 0, 0, 0};        // errores por paso: forma del con
 static int g_rhSent = 0;                      // cuántas veces se mandó la capa de las manos (para el registro)
 static std::atomic<int> g_camAllowed{-1};     // permiso de cámara del visor: -1 sin respuesta, 0 no, 1 sí
 static bool g_camMode = false;                // este cuadro las manos se dibujan con la cámara
+static bool g_camEver = false;   // (VRmin OS: las cámaras de VRmin ya dieron imágenes alguna vez: andan)
 static XrTime g_camT = 0;                     // cuándo se tomó la última imagen de la cámara
 static int g_camDrawn = 0;                    // cuadros dibujados con la cámara (para el registro)
 static std::atomic<float> g_edgeSoft{0.6f};   // suavidad del borde de las manos (0 a 1)
@@ -4190,9 +4197,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (al esconderse, el lugar se recuerda: la próxima vez aparece ahí al toque)
         // (aparece y se va despacio, sin saltos: 0,7 s para aparecer y 1,2 s para irse)
         const bool was = g_rh.kbShown;
-        // (VRmin OS: el teclado, siempre con el passthrough de Meta —se ve entero, sin el límite de las cámaras de VRmin—;
-        //  las manos siguen con las cámaras de VRmin)
-        const bool want = g_kbWant && g_rh.kbInit && app.ptRunning;
+        // (VRmin OS: el teclado, con las cámaras de VRmin si andan; si no, con el passthrough de Meta, cuando ya está prendido)
+        const bool want = g_kbWant && g_rh.kbInit && ((g_camEver && g_camMode) || app.ptRunning);
         const double tn = nowMs();
         const float dt = g_rh.kbFadeAt > 0 ? (float)std::min(0.1, (tn - g_rh.kbFadeAt) / 1000.0) : 0.f;
         g_rh.kbFadeAt = tn;
@@ -4377,7 +4383,6 @@ struct CamFrame {
     int frames = 0;
 };
 static CamFrame g_cf[2];
-static bool g_camEver = false;   // (VRmin OS: las cámaras de VRmin ya dieron imágenes alguna vez: andan)
 static bool g_camOpenTried = false;
 static GLuint g_camProg = 0, g_camVao = 0;
 static GLint cCam2 = -1, cTex2 = -1, cUse2 = -1, cLim2 = -1;
@@ -7149,7 +7154,7 @@ static void drawHand(App &app, const float VP[16], const XrView &view, const XrP
 static void drawMacCursor(App &app) {
     static GLuint tex = 0;
     static int tw = 0, th = 0;
-    float u, v, hx, hy, pw, dw;
+    float u, v, hx, hy, pw, dw; int win;
     {
         std::lock_guard<std::mutex> lk(g_curLock);
         if (g_cur.dirty && g_cur.w > 0) {
@@ -7165,20 +7170,21 @@ static void drawMacCursor(App &app) {
             tw = g_cur.w; th = g_cur.h; g_cur.dirty = false;
         }
         if (!g_cur.on || !tex || tw <= 0) return;
-        u = g_cur.u; v = g_cur.v; hx = g_cur.hx; hy = g_cur.hy; pw = g_cur.pw; dw = g_cur.dw;
+        u = g_cur.u; v = g_cur.v; hx = g_cur.hx; hy = g_cur.hy; pw = g_cur.pw; dw = g_cur.dw; win = g_cur.win;
+        if (win > 0) dw = std::max(50.f, g_cur.ww);
     }
-    if (g_mouseOn || !g_deskVisible || g_inGameNow || pw <= 0) return;
+    if (g_mouseOn || g_inGameNow || pw <= 0 || (win == 0 && !g_deskVisible)) return;
     // la pantalla de la Mac (la última vez que se pudo leer: el dibujo no espera a nadie)
     static XrPosef pose{}; static float wm = 0, hm = 0, R = 0, rect[4] = {0, 0, 1, 1}; static bool have = false;
     {
         std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
         if (lk.owns_lock()) {
             have = false;
-            for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed && p->ready && panelShown(p)) {
+            for (UiPanel *p : g_ui) if ((win > 0 ? p->id == win : p->tv) && !p->dead && p->placed && p->ready && panelShown(p) && !hiddenByLoading(p)) {
                 pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; have = true;
+                if (win > 0) for (int k = 0; k < 4; k++) rect[k] = p->vrect[k];
             }
-            std::lock_guard<std::mutex> dl(g_depthLock);
-            for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k];
+            if (win == 0) { std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k]; }
         }
     }
     if (!have) return;
@@ -9334,15 +9340,16 @@ static XrPosef gluePivot(const UiPanel *m) {
     return P;
 }
 /// Acomoda todas las ventanas del grupo según el punto de referencia (y la curva)
-/// VRmin OS: la ventana principal de un grupo de dos (la pantalla de la Mac, o la más grande): ella es el centro —la curva
-/// y la inclinación salen de ella, y el grupo te mira desde ella—. Con tres o más, el centro es el medio del grupo.
+/// VRmin OS: la ventana principal de un grupo («la del medio»): la pantalla de la Mac si está, si no la más grande. Ella
+/// es el centro —la curva y la inclinación salen de ella (queda derecha) y el grupo te mira desde ella—, tenga el grupo
+/// dos ventanas o más.
 static UiPanel *groupMain(int glue) {
-    UiPanel *a = nullptr, *b = nullptr; int n = 0;
-    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) { if (n == 0) a = m; else b = m; n++; }
-    if (n != 2) return nullptr;
-    if (a->tv) return a;
-    if (b->tv) return b;
-    return a->wm * a->hm >= b->wm * b->hm ? a : b;
+    UiPanel *best = nullptr; int n = 0;
+    for (UiPanel *m : g_ui) if (m->glue == glue && !m->dead) {
+        n++;
+        if (!best || (m->tv && !best->tv) || (m->tv == best->tv && m->wm * m->hm > best->wm * best->hm)) best = m;
+    }
+    return n >= 2 ? best : nullptr;
 }
 
 static void glueLayout(int glue, const XrPosef &P) {
@@ -9446,10 +9453,15 @@ static void groupPillsUpdate() {
         // (VRmin OS: de a dos, debajo de la principal; si la otra está debajo de ella, debajo de esa otra —siempre abajo de la última—)
         float px = (x0 + x1) / 2, py = y0, pm = (y0 + y1) / 2;
         if (UiPanel *mm = groupMain(gp.glue)) {
-            UiPanel *o = kv.second[0] == mm ? kv.second[1] : kv.second[0];
-            const bool below = o->gy + o->hm / 2 <= mm->gy - mm->hm / 2 + 0.02f;
-            UiPanel *u = below ? o : mm;
-            px = u->gx; py = u->gy - u->hm / 2; pm = mm->gy;
+            // (centrada debajo de la principal; si hay ventanas debajo de ella, debajo de la de más abajo)
+            UiPanel *u = mm;
+            for (UiPanel *o : kv.second) {
+                if (o == mm) continue;
+                const bool below = o->gy + o->hm / 2 <= mm->gy - mm->hm / 2 + 0.02f;
+                const bool under = fabsf(o->gx - mm->gx) < (o->wm + mm->wm) / 2;   // (se superponen de costado)
+                if (below && under && o->gy - o->hm / 2 < u->gy - u->hm / 2) u = o;
+            }
+            px = mm->gx; py = u->gy - u->hm / 2; pm = mm->gy;
         }
         gp.pose = poseMul(P, glueLocal(px, py - 0.052f * gp.K, g_groupR[gp.glue], g_groupEye[gp.glue]));
         const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
@@ -11275,7 +11287,7 @@ void main() {
             const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0};
             for (UiPanel *q : g_ui) {
                 if (!steady || nO >= 4) break;
-                if (q->dead || !q->ready || !q->placed || q->hud || q->curved || !panelShown(q)) continue;
+                if (q->dead || !q->ready || !q->placed || q->hud || q->curved || !panelShown(q) || hiddenByLoading(q)) continue;   // (con el Inicio abierto se ocultan: ahí sí se ve el lugar)
                 if (q->closeAt > 0 || tn - q->openAt < 700 || q->grabK > 0.01f || q->liftX > 0.002f) continue;
                 float r[4];
                 if (q->tv) { if (!g_deskVisible) continue; std::lock_guard<std::mutex> dl(g_depthLock); for (int k = 0; k < 4; k++) r[k] = g_deskRect[k]; }

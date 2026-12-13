@@ -287,6 +287,7 @@ final class MouseBridge {
             if type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged {
                 let lp = ev.location, db = bounds
                 if wr == nil && !mon && db.contains(lp) { CursorFeed.shared.moved(u: (lp.x - db.minX) / db.width, v: (lp.y - db.minY) / db.height) }
+                else if let r = wr, r.contains(lp) { CursorFeed.shared.moved(u: (lp.x - r.minX) / r.width, v: (lp.y - r.minY) / r.height, win: win, w: r.width) }
                 else { CursorFeed.shared.off() }
             }
             if type == .keyDown { TypingWatch.shared.key(send) }   // (escribiendo en la Mac: el visor muestra tu teclado real)
@@ -326,7 +327,7 @@ final class MouseBridge {
                 push = 0
                 lock.lock(); winID = to; lock.unlock()
                 CGWarpMouseCursorPosition(at)
-                if to != 0 { WindowTear.shared.focus(to); CursorFeed.shared.off() }
+                if to != 0 { WindowTear.shared.focus(to); if let r = WindowTear.region(to) { CursorFeed.shared.moved(u: (at.x - r.minX) / r.width, v: (at.y - r.minY) / r.height, win: to, w: r.width) } }
                 else { let db = bounds; CursorFeed.shared.moved(u: (at.x - db.minX) / db.width, v: (at.y - db.minY) / db.height) }
                 return nil
             }
@@ -478,7 +479,9 @@ final class MouseBridge {
             push = 0   // (lo empujado antes no cuenta: yendo y viniendo rápido, volvía a salir con un empujoncito)
             Self.capture(false)
             CGWarpMouseCursorPosition(CGPoint(x: b.minX + min(max(u, 0.01), 0.99) * b.width, y: b.minY + min(max(v, 0.01), 0.99) * b.height))
-            if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) } else { CursorFeed.shared.off() }
+            if wr == nil && on == 0 { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99)) }
+            else if let r = wr { CursorFeed.shared.moved(u: min(max(u, 0.01), 0.99), v: min(max(v, 0.01), 0.99), win: win, w: r.width) }
+            else { CursorFeed.shared.off() }
             print("[mouse] El mouse volvió a la Mac")
         }
     }
@@ -490,21 +493,22 @@ final class CursorFeed {
     static let shared = CursorFeed()
     var send: (String) -> Void = { _ in }
     private let lock = NSLock()
-    private var lastAt = 0.0, pend: (Double, Double)?, flushing = false, isOn = false
+    private var lastAt = 0.0, pend: (Double, Double, UInt32, Double)?, flushing = false, isOn = false
     private var timer: Timer?, lastImg = Data()
 
     /// (como mucho cada 4 ms: un mouse gamer manda hasta 1000 movimientos por segundo)
-    func moved(u: Double, v: Double) {
+    /// win: una ventana sacada (0 = la pantalla de la Mac); w: su ancho en puntos (para el tamaño del puntero)
+    func moved(u: Double, v: Double, win: UInt32 = 0, w: Double = 0) {
         lock.lock()
         let now = CACurrentMediaTime()
-        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v); return }
-        pend = (u, v)
+        if now - lastAt >= 0.004 { lastAt = now; isOn = true; lock.unlock(); post(u, v, win, w); return }
+        pend = (u, v, win, w)
         let sched = !flushing; flushing = true
         lock.unlock()
         if sched {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [self] in
                 lock.lock(); let p = pend; pend = nil; flushing = false; lastAt = CACurrentMediaTime(); if p != nil { isOn = true }; lock.unlock()
-                if let p { post(p.0, p.1) }
+                if let p { post(p.0, p.1, p.2, p.3) }
             }
         }
     }
@@ -512,7 +516,9 @@ final class CursorFeed {
         lock.lock(); let was = isOn; isOn = false; pend = nil; lock.unlock()
         if was { send("{\"type\":\"cur\",\"on\":0}") }
     }
-    private func post(_ u: Double, _ v: Double) { send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f}", u, v)) }
+    private func post(_ u: Double, _ v: Double, _ win: UInt32, _ w: Double) {
+        send(String(format: "{\"type\":\"cur\",\"on\":1,\"u\":%.5f,\"v\":%.5f,\"win\":%u,\"ww\":%.1f}", u, v, win, w))
+    }
 
     /// La forma del puntero: se mira cada 0,1 s mientras la Mac se ve en el visor; se manda solo si cambió
     func setActive(_ on: Bool) {
@@ -3988,7 +3994,9 @@ final class WindowStream: NSObject, SCStreamOutput {
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // (VRmin OS: ya en el formato del video)
         cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(DESK_FPS))
-        cfg.showsCursor = true
+        // (VRmin OS: sin el puntero: con dos ventanas en la pantalla escondida, el de una se veía también en la otra; el
+        //  visor lo dibuja solo en la ventana donde está —ver CursorFeed—)
+        cfg.showsCursor = false
         cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
         if #available(macOS 14.0, *) { cfg.ignoreShadowsSingleWindow = true }
         return cfg
