@@ -2785,10 +2785,11 @@ out vec4 color;
 void main() {
     float a = col.a;
     if (roundShape > 5.5) {   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro; el borde de afuera, suave —soft es dónde está—)
-        a *= smoothstep(0.0, soft, uv.y) * (1.0 - smoothstep(soft, 1.0, uv.y));
+        float k = clamp((uv.y - soft) / (1.0 - soft), 0.0, 1.0);
+        a *= smoothstep(0.0, soft, uv.y) * (exp(-k * 4.0) - 0.0183) / 0.9817;   // (filo de luz: cae rápido hacia adentro)
         color = vec4(col.rgb * a, a); return;
     }
-    if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y)) * a; return; }
+    if (roundShape > 4.5) { color = texture(curTex, vec2(uv.x, 1.0 - uv.y), 0.6) * a; return; }   // (un poco más suave: su filo finito titilaba)
     if (roundShape > 3.5) {
         // VRmin OS: la esquina para el tamaño, de una pieza (de abajo hacia el costado, puntas redondas): aspect es el
         // radio y soft el medio grosor
@@ -7154,68 +7155,80 @@ static void drawHand(App &app, const float VP[16], const XrView &view, const XrP
     glUseProgram(app.lineProg);
 }
 
-/// VRmin OS: el borde de vidrio de la pantalla de la Mac, en la capa de encima (como las píldoras): claro afuera, más arriba
-/// que a los costados y abajo, y se apaga hacia adentro. Solo con la pantalla quieta (moviéndola, la capa se anima y el
-/// borde no la seguiría)
+/// VRmin OS: el borde de vidrio de las pantallas de la Mac —la principal, las ventanas sacadas y las demás ventanas de la
+/// Mac, el monitor virtual—, en la capa de encima (como las píldoras; en su propia capa, el Quest mostraba una línea verde).
+/// Como en visionOS: un filo de luz finito afuera, más claro arriba, y apenas un reflejo hacia adentro. Su ancho va con el
+/// tamaño de la pantalla (en una chica no queda grueso). Solo con la ventana quieta (moviéndola, su capa se anima y el
+/// borde no la seguiría).
 static float cornerM(const UiPanel *p);
+struct RimPanel { XrPosef pose; float wm, hm, R, rad, rect[4]; };
 static void drawTvRim(App &app) {
-    static XrPosef pose{}; static float wm = 0, hm = 0, R = 0, rad = 0, rect[4] = {0, 0, 1, 1}; static bool have = false;
+    static std::vector<RimPanel> rims;
     {
         std::unique_lock<std::mutex> lk(g_uiLock, std::try_to_lock);
         if (lk.owns_lock()) {
-            have = false;
+            rims.clear();
             const double tn = nowMs();
-            if (!g_inGameNow && g_deskVisible && revealAmount(app) >= 1.f)
-                for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed && p->ready && panelShown(p) && !hiddenByLoading(p)
-                                             && p->closeAt == 0 && tn - p->openAt > 650 && p->grabK < 0.01f && p->liftX < 0.002f) {
-                    pose = p->pose; wm = p->wm; hm = p->hm; R = p->curved && p->radius > 0.3f ? p->radius : 0.f; rad = cornerM(p); have = true;
+            if (!g_inGameNow && revealAmount(app) >= 1.f)
+                for (UiPanel *p : g_ui) {
+                    if (!(p->tv || p->vset || p->id == MONITOR_PANEL)) continue;
+                    if (p->dead || !p->placed || !p->ready || !panelShown(p) || hiddenByLoading(p)) continue;
+                    if (p->closeAt != 0 || tn - p->openAt < 650 || p->grabK > 0.01f || p->liftX > 0.002f) continue;
+                    RimPanel r{p->pose, p->wm, p->hm, p->curved && p->radius > 0.3f ? p->radius : 0.f, cornerM(p), {0, 0, 1, 1}};
+                    if (p->tv) {
+                        if (!g_deskVisible) continue;
+                        std::lock_guard<std::mutex> dl(g_depthLock);
+                        for (int k = 0; k < 4; k++) r.rect[k] = g_deskRect[k];
+                    } else for (int k = 0; k < 4; k++) r.rect[k] = p->vrect[k];
+                    rims.push_back(r);
                 }
-            std::lock_guard<std::mutex> dl(g_depthLock);
-            for (int k = 0; k < 4; k++) rect[k] = g_deskRect[k];
         }
     }
-    if (!have) return;
-    const float x0 = (rect[0] - 0.5f) * wm, x1 = (rect[2] - 0.5f) * wm, y0 = (0.5f - rect[3]) * hm, y1 = (0.5f - rect[1]) * hm;
-    // (radio de las esquinas; ancho del vidrio hacia adentro; y un poquito hacia afuera, donde aparece de a poco: un corte duro
-    //  de la geometría se veía en escalones, como una sierra)
-    const float r = std::min(rad, std::min(x1 - x0, y1 - y0) * 0.5f), w = 0.0034f, wo = 0.0012f;
-    const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
-    float ax[3], ay[3], n[3];
-    rotate(pose.orientation, ex, ax); rotate(pose.orientation, ey, ay); rotate(pose.orientation, ez, n);
-    auto at = [&](float lx, float ly, float *q) {
-        for (int k = 0; k < 3; k++) {
-            float c = (&pose.position.x)[k];
-            if (R > 0) c += ax[k] * R * sinf(lx / R) + n[k] * (R - R * cosf(lx / R)) + ay[k] * ly;
-            else c += ax[k] * lx + ay[k] * ly;
-            q[k] = c + n[k] * 0.001f;
-        }
-    };
-    // el contorno (rectángulo redondeado), en sentido horario desde arriba a la izquierda: punto y su normal hacia adentro
-    std::vector<float> P;   // (x, y, nx, ny)
-    auto arc = [&](float cx, float cy, float a0) {
-        for (int i = 0; i <= 8; i++) { const float a = a0 - i * 1.5707963f / 8; P.insert(P.end(), {cx + cosf(a) * r, cy + sinf(a) * r, -cosf(a), -sinf(a)}); }
-    };
-    auto line = [&](float ax0, float ay0, float ax1, float ay1, float nx, float ny) {
-        for (int i = 1; i < 24; i++) { const float t = i / 24.f; P.insert(P.end(), {ax0 + (ax1 - ax0) * t, ay0 + (ay1 - ay0) * t, nx, ny}); }
-    };
-    arc(x0 + r, y1 - r, 3.1415927f);  line(x0 + r, y1, x1 - r, y1, 0, -1);
-    arc(x1 - r, y1 - r, 1.5707963f);  line(x1, y1 - r, x1, y0 + r, -1, 0);
-    arc(x1 - r, y0 + r, 0.f);         line(x1 - r, y0, x0 + r, y0, 0, 1);
-    arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
-    const size_t N = P.size() / 4;
+    if (rims.empty()) return;
     glUniform1f(app.uRound, 6);
-    glUniform1f(app.uSoft, wo / (w + wo));
-    for (size_t i = 0; i < N; i++) {
-        const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
-        // (como antes: el borde brilla más arriba y apenas a los costados y abajo)
-        const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, y1 - y0)));
-        const float shine = ty < 0.3f ? 0.72f + (0.26f - 0.72f) * ty / 0.3f : ty < 0.75f ? 0.26f + (0.17f - 0.26f) * (ty - 0.3f) / 0.45f : 0.17f + (0.36f - 0.17f) * (ty - 0.75f) / 0.25f;
-        float q[20];
-        at(a[0] - a[2] * wo, a[1] - a[3] * wo, q); at(b[0] - b[2] * wo, b[1] - b[3] * wo, q + 5);
-        at(a[0] + a[2] * w, a[1] + a[3] * w, q + 10); at(b[0] + b[2] * w, b[1] + b[3] * w, q + 15);
-        q[3] = 0; q[4] = 0; q[8] = 1; q[9] = 0; q[13] = 0; q[14] = 1; q[18] = 1; q[19] = 1;
-        glUniform4f(app.uCol, 1, 1, 1, shine * 0.8f);
-        drawQuad(app, q);
+    std::vector<float> P;   // (x, y, nx, ny)
+    for (const RimPanel &rp : rims) {
+        const float x0 = (rp.rect[0] - 0.5f) * rp.wm, x1 = (rp.rect[2] - 0.5f) * rp.wm, y0 = (0.5f - rp.rect[3]) * rp.hm, y1 = (0.5f - rp.rect[1]) * rp.hm;
+        const float S = std::min(x1 - x0, y1 - y0);
+        // (ancho hacia adentro y lo poquito de afuera donde aparece de a poco: con la pantalla, hasta 2,2 mm)
+        const float w = std::min(0.0022f, S * 0.004f), wo = std::min(0.0008f, S * 0.0015f);
+        const float r = std::min(rp.rad, S * 0.5f);
+        glUniform1f(app.uSoft, wo / (w + wo));
+        const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+        float ax[3], ay[3], n[3];
+        rotate(rp.pose.orientation, ex, ax); rotate(rp.pose.orientation, ey, ay); rotate(rp.pose.orientation, ez, n);
+        auto at = [&](float lx, float ly, float *q) {
+            for (int k = 0; k < 3; k++) {
+                float c = (&rp.pose.position.x)[k];
+                if (rp.R > 0) c += ax[k] * rp.R * sinf(lx / rp.R) + n[k] * (rp.R - rp.R * cosf(lx / rp.R)) + ay[k] * ly;
+                else c += ax[k] * lx + ay[k] * ly;
+                q[k] = c + n[k] * 0.001f;
+            }
+        };
+        P.clear();
+        auto arc = [&](float cx, float cy, float a0) {
+            for (int i = 0; i <= 8; i++) { const float a = a0 - i * 1.5707963f / 8; P.insert(P.end(), {cx + cosf(a) * r, cy + sinf(a) * r, -cosf(a), -sinf(a)}); }
+        };
+        auto line = [&](float ax0, float ay0, float ax1, float ay1, float nx, float ny) {
+            for (int i = 1; i < 24; i++) { const float t = i / 24.f; P.insert(P.end(), {ax0 + (ax1 - ax0) * t, ay0 + (ay1 - ay0) * t, nx, ny}); }
+        };
+        arc(x0 + r, y1 - r, 3.1415927f);  line(x0 + r, y1, x1 - r, y1, 0, -1);
+        arc(x1 - r, y1 - r, 1.5707963f);  line(x1, y1 - r, x1, y0 + r, -1, 0);
+        arc(x1 - r, y0 + r, 0.f);         line(x1 - r, y0, x0 + r, y0, 0, 1);
+        arc(x0 + r, y0 + r, -1.5707963f); line(x0, y0 + r, x0, y1 - r, 1, 0);
+        const size_t N = P.size() / 4;
+        for (size_t i = 0; i < N; i++) {
+            const float *a = &P[i * 4], *b = &P[((i + 1) % N) * 4];
+            // (la luz viene de arriba: el filo de arriba claro, los costados apenas, abajo un reflejo)
+            const float ty = std::min(1.f, std::max(0.f, (y1 - (a[1] + b[1]) * 0.5f) / std::max(1e-3f, y1 - y0)));
+            const float shine = ty < 0.25f ? 0.55f + (0.16f - 0.55f) * ty / 0.25f : ty < 0.8f ? 0.16f + (0.10f - 0.16f) * (ty - 0.25f) / 0.55f : 0.10f + (0.24f - 0.10f) * (ty - 0.8f) / 0.2f;
+            float q[20];
+            at(a[0] - a[2] * wo, a[1] - a[3] * wo, q); at(b[0] - b[2] * wo, b[1] - b[3] * wo, q + 5);
+            at(a[0] + a[2] * w, a[1] + a[3] * w, q + 10); at(b[0] + b[2] * w, b[1] + b[3] * w, q + 15);
+            q[3] = 0; q[4] = 0; q[8] = 1; q[9] = 0; q[13] = 0; q[14] = 1; q[18] = 1; q[19] = 1;
+            glUniform4f(app.uCol, 1, 1, 1, shine);
+            drawQuad(app, q);
+        }
     }
 }
 
@@ -7260,7 +7273,7 @@ static void drawMacCursor(App &app) {
     }
     if (!have) return;
     const float deskW = (rect[2] - rect[0]) * wm;
-    const float sw = pw / dw * deskW, sh = sw * th / (float)tw;            // (su tamaño, en metros)
+    const float sw = 1.2f * pw / dw * deskW, sh = sw * th / (float)tw;     // (su tamaño, en metros: un poco más grande que en la Mac, como su resolución en el visor es menor)
     const float px0 = (rect[0] + u * (rect[2] - rect[0]) - 0.5f) * wm - hx / tw * sw;   // (arriba a la izquierda, en metros)
     const float py0 = (0.5f - (rect[1] + v * (rect[3] - rect[1]))) * hm + hy / th * sh;
     const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};

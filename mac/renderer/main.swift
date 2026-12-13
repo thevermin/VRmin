@@ -327,6 +327,7 @@ final class MouseBridge {
                 push = 0
                 lock.lock(); winID = to; lock.unlock()
                 CGWarpMouseCursorPosition(at)
+                print("[ventanas] El mouse pasa directo \(to != 0 ? "a la ventana \(to)" : "a la pantalla de la Mac")")
                 if to != 0 { WindowTear.shared.focus(to); if let r = WindowTear.region(to) { CursorFeed.shared.moved(u: (at.x - r.minX) / r.width, v: (at.y - r.minY) / r.height, win: to, w: r.width) } }
                 else { let db = bounds; CursorFeed.shared.moved(u: (at.x - db.minX) / db.width, v: (at.y - db.minY) / db.height) }
                 return nil
@@ -695,13 +696,18 @@ final class WindowTear {
         if !t.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
             let pb = parkID != 0 ? CGDisplayBounds(parkID) : CGRect.null
             for i in list {
-                guard let layer = i[kCGWindowLayer as String] as? Int, layer != 0, layer < 1000,
+                // (VRmin OS: solo las que van encima de las ventanas —nivel positivo—: el escritorio de Finder, que dibuja en
+                //  cada pantalla, también en la escondida, tiene nivel negativo; se tomaba como un menú, se capturaba entero
+                //  —un video enorme de más: todo andaba lento— y tapaba a Finder de negro)
+                guard let layer = i[kCGWindowLayer as String] as? Int, layer > 0, layer < 1000,
                       let pid = i[kCGWindowOwnerPID as String] as? pid_t, let wid = i[kCGWindowNumber as String] as? UInt32,
                       t[wid] == nil, let f = Self.frame(i), f.width > 4, f.height > 4, pb.intersects(f),
                       (i[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { continue }
                 // (de cuál ventana sacada de esa app: la que tiene el menú encima; si no, la primera)
                 let mine = t.filter { $0.value.pid == pid }.compactMap { id, _ in Self.region(id).map { (id, $0) } }
-                guard let (tid, _) = mine.first(where: { $0.1.intersects(f) }) ?? mine.first else { continue }
+                guard let (tid, pr) = mine.first(where: { $0.1.intersects(f) }) ?? mine.first else { continue }
+                // (un menú es más chico que su ventana; algo del tamaño de la pantalla, no)
+                if f.width > max(pr.width * 1.3, 700) || f.height > max(pr.height * 1.3, 900) || f.size == pb.size { continue }
                 now[wid] = (tid, f)
             }
         }
@@ -4982,7 +4988,13 @@ final class Lobby {
         case "tornpos":   // VRmin OS: dónde están las ventanas sacadas respecto de la pantalla de la Mac, en el visor
             var l: [UInt32: MouseBridge.TornPos] = [:]
             for t in m.torn ?? [] { if let c = t.s.first { l[t.id] = MouseBridge.TornPos(side: c, a0: t.a0, a1: t.a1, direct: t.d) } }
-            DispatchQueue.main.async { MouseBridge.shared.tornLayout = l }
+            DispatchQueue.main.async {
+                if MouseBridge.shared.tornLayout.mapValues({ "\($0.side) \(Int($0.a0 * 100))–\(Int($0.a1 * 100)) \($0.direct)" })
+                    != l.mapValues({ "\($0.side) \(Int($0.a0 * 100))–\(Int($0.a1 * 100)) \($0.direct)" }) {
+                    print("[ventanas] En el visor: " + l.map { "\($0.key) \($0.value.side) \(String(format: "%.2f–%.2f", $0.value.a0, $0.value.a1))\($0.value.direct ? "" : " (otra en el medio)")" }.joined(separator: ", "))
+                }
+                MouseBridge.shared.tornLayout = l
+            }
         case "monpos":
             monSide = m.side ?? "r"; monOff = m.off ?? 0
             arrangeMonitor()
