@@ -312,8 +312,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     if (pairMac != null) { pairMac = null; closePanel(DIALOG_ID); }
                     else if (dialogKind == 2) closePanel(DIALOG_ID);   // (la de «no responde», si quedó abierta)
                     prefs().edit().putString("lastMac", name).apply();
+                    restoreTv = true;   // (VRmin OS: al conectarte, la pantalla de la Mac se abre sola)
                 }
                 refreshApps();
+                if (connected) runOnUiThread(VrActivity.this::restoreTvNow);
             }
             @Override public void onPairing(String mac, boolean wrong) { showPair(mac, wrong); }
         });
@@ -961,19 +963,22 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     public void onMacButton(boolean show) { runOnUiThread(() -> { if (show) showMacButton(); else closeMacButton(); }); }
     private void showMacButton() {
         if (panels.containsKey(MAC_BTN_ID)) return;
-        Panel p = createPanel(MAC_BTN_ID, 300, 96, 0.15f, false);
+        // (como en visionOS: chico, sin fondo —el ícono y la palabra, con una sombra apenas para que se lean— y aparece suave)
+        Panel p = createPanel(MAC_BTN_ID, 240, 72, 0.075f, false);
         if (p == null) return;
         p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         Context c = p.pres.getContext();
-        TextView b = Ui.label(c, I18n.t("Conectar"), 26, Ui.TEXT, true);
-        Ui.leadingIcon(b, "laptop", 26, Ui.TEXT);
-        b.setCompoundDrawablePadding(Ui.dp(c, 10));
+        TextView b = Ui.label(c, I18n.t("Conectar"), 24, Color.WHITE, true);
+        Ui.leadingIcon(b, "laptop", 24, Color.WHITE);
+        b.setCompoundDrawablePadding(Ui.dp(c, 8));
         b.setGravity(android.view.Gravity.CENTER);
-        b.setBackground(Ui.glass(c, 48, 235));
-        b.setPadding(Ui.dp(c, 24), Ui.dp(c, 14), Ui.dp(c, 24), Ui.dp(c, 14));
+        b.setShadowLayer(Ui.dp(c, 6), 0, Ui.dp(c, 1), Color.argb(110, 0, 0, 0));
+        b.setPadding(Ui.dp(c, 12), Ui.dp(c, 8), Ui.dp(c, 12), Ui.dp(c, 8));
         b.setClickable(true);
         b.setOnClickListener(v -> macButtonClick());
+        b.setAlpha(0f);
         show(p, b);
+        b.animate().alpha(1f).setStartDelay(150).setDuration(450).start();
     }
     private void closeMacButton() {
         Panel p = panels.remove(MAC_BTN_ID);

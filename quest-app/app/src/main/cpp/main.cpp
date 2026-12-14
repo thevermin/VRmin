@@ -1835,7 +1835,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetGaze(JNIEnv *, jclass, jboolean on) { g_gaze = on; }
 static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
-static float g_mouseScrollCmd = 0;   // VRmin OS: la rueda con ⌘ apretado (en el aire: acerca o aleja todas las ventanas)
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
 static bool g_mouseEnterReq = false;
 // VRmin OS: una ventana de la Mac que arrastraste al visor: su ventana de VRmin aparece ya agarrada por el mouse
@@ -2259,10 +2258,7 @@ static void networkLoop() {
                         else if (t.find("\"btn\"") != std::string::npos) {
                             const int b = (int)jsonNum(t, "\"btn\":"), bit = b == 3 ? 4 : b == 2 ? 2 : 1;   // (3: el del medio)
                             if (t.find("\"down\":true") != std::string::npos) g_mouseBtn |= bit; else g_mouseBtn &= ~bit;
-                        } else if (t.find("\"scroll\"") != std::string::npos) {
-                            if (t.find("\"cmd\":true") != std::string::npos) g_mouseScrollCmd += (float)jsonNum(t, "\"scroll\":");
-                            else g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
-                        }
+                        } else if (t.find("\"scroll\"") != std::string::npos) g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
                         else { g_mouseDX += (float)jsonNum(t, "\"dx\":"); g_mouseDY += (float)jsonNum(t, "\"dy\":"); }
                     }
                     else if (t.find("\"vigiahands\"") != std::string::npos) {
@@ -2979,7 +2975,7 @@ struct KbTrack {
     XrRect3DfFB box{}; bool boxOk = false;
     double retryAt = 0, nextQuery = 0, seenAt = 0, boxAt = 0;
     bool found = false;             // (para el registro: ya lo encontró alguna vez)
-    float pos[3] = {0, 0, 0}, yaw = 0, w = 0.4f;
+    float pos[3] = {0, 0, 0}, yaw = 0, w = 0.4f, d = 0.14f;
     XrResult (*create)(XrSession, const XrDynTrackerCreateInfo *, XrDynamicObjectTrackerMETA *) = nullptr;
     XrResult (*setClasses)(XrDynamicObjectTrackerMETA, const XrDynClassesSetInfo *) = nullptr;
     XrResult (*objData)(XrSpace, XrDynObjectData *) = nullptr;
@@ -3112,6 +3108,7 @@ static bool kbTrackUpdate(App &app, XrTime t) {
     for (int k = 0; k < 3; k++) g_kbt.pos[k] = c[k];
     g_kbt.yaw = atan2f(-r[1], r[0]);
     g_kbt.w = ext[wa] + 0.06f;
+    g_kbt.d = ext[wa == o1 ? o2 : o1] / 2 + 0.03f;
     if (!g_kbt.found) {
         g_kbt.found = true;
         sendLog("[teclado] El visor encontró tu teclado: %.0f × %.0f cm, a %.0f cm de tus ojos", ext[wa] * 100, ext[wa == o1 ? o2 : o1] * 100,
@@ -3506,6 +3503,7 @@ struct RealHands {
     bool kbShown = false; double kbUntil = 0; bool kbInit = false; float kbFade = 0; double kbFadeAt = 0;
     bool kbGuess = false; double kbWaitAt = 0;   // (el lugar es supuesto, sin manos · desde cuándo se esperan las manos)
     float kbPos[3] = {0, 0, 0}, kbYaw = 0, kbW = 0.4f;
+    float kbD = 0.14f;   // VRmin OS: la mitad del fondo (hacia adelante); encontrado el teclado, el suyo; si no, 14 cm
     XrTriangleMeshFB blob = XR_NULL_HANDLE;           // forma redondeada (si no hay modelo del control)
     std::vector<float> blobPN;                        // la misma, para dibujarla con la cámara
     std::vector<uint32_t> blobIdx;
@@ -4222,7 +4220,7 @@ static bool locateJoints(RealHands::Hand &H, XrSpace space, XrTime t, XrHandJoin
 
 /// Una vez por cuadro: lee las manos (articulaciones, rayo y pellizco) y los controles, y prepara lo que se ve.
 /// show = false: esconde todo (por ejemplo, durante un juego). cam: dibujar con la cámara (tc: cuándo se tomó su imagen)
-static bool kbSeeGet(float p[3], float &yaw, float &w);
+static bool kbSeeGet(float p[3], float &yaw, float &w, float &d);
 static float g_deskY = -100.f;          // VRmin OS: la altura de la mesa (de tus manos al escribir; si no, supuesta)
 static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) {
     const bool meta = show && !cam && g_rh.ok && app.ptRunning;   // respaldo: passthrough proyectado de Meta
@@ -4378,8 +4376,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // (VRmin OS: si el visor encontró tu teclado, va justo ahí, y lo sigue si lo movés; las manos, solo si no)
         // (o, si no, nuestro detector con las cámaras de VRmin)
         bool metaKb = kbTrackUpdate(app, t);
-        float kp[3] = {g_kbt.pos[0], g_kbt.pos[1], g_kbt.pos[2]}, ky = g_kbt.yaw, kw = g_kbt.w;
-        if (!metaKb) metaKb = kbSeeGet(kp, ky, kw);
+        float kp[3] = {g_kbt.pos[0], g_kbt.pos[1], g_kbt.pos[2]}, ky = g_kbt.yaw, kw = g_kbt.w, kd = g_kbt.d;
+        if (!metaKb) metaKb = kbSeeGet(kp, ky, kw, kd);
         // (lo más seguro: la Mac avisa cuando apretás una tecla; las manos dicen dónde está el teclado)
         const bool macTyping = nowMs() < g_typingUntil.load();
         if (macTyping && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
@@ -4421,13 +4419,14 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
             for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (kp[q] - g_rh.kbPos[q]) * k;
             g_rh.kbYaw += remainderf(ky - g_rh.kbYaw, 6.2831853f) * k;
             g_rh.kbW += (kw - g_rh.kbW) * k;
+            g_rh.kbD += (kd - g_rh.kbD) * k;
             g_rh.kbInit = true; g_rh.kbGuess = false; g_rh.kbWaitAt = 0;
             // (como en visionOS: con al menos una mano encima del teclado —la palma o la punta del índice, hasta 20 cm
             //  arriba— también se ve, aunque no estés escribiendo; al sacarla, se va al rato)
             const float yw = ky, kr[2] = {cosf(yw), -sinf(yw)}, kf[2] = {-sinf(yw), -cosf(yw)};
             auto over = [&](const float p[3]) {
                 const float dx = p[0] - kp[0], dz = p[2] - kp[2], dy = p[1] - kp[1];
-                return fabsf(dx * kr[0] + dz * kr[1]) < kw / 2 + 0.04f && fabsf(dx * kf[0] + dz * kf[1]) < 0.20f && dy > -0.05f && dy < 0.20f;
+                return fabsf(dx * kr[0] + dz * kr[1]) < kw / 2 && fabsf(dx * kf[0] + dz * kf[1]) < kd + 0.02f && dy > -0.03f && dy < 0.14f;
             };
             bool hand = false;
             for (const RealHands::Hand *H : {&L, &R}) {
@@ -4435,9 +4434,13 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 const float pp[3] = {H->palmPose.position.x, H->palmPose.position.y, H->palmPose.position.z};
                 if ((H->palmOk && over(pp)) || (H->tipOk && over(H->tip))) hand = true;
             }
+            // (un cuarto de segundo encima, así no se prende con una mano que pasa de largo)
             static bool handWas = false;
-            if (hand != handWas) { handWas = hand; sendLog("[teclado] %s", hand ? "Una mano encima: se ve" : "Sin manos encima"); }
-            if (hand) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1200);
+            static double handSince = 0;
+            if (!hand) handSince = 0; else if (handSince <= 0) handSince = nowMs();
+            const bool held = hand && nowMs() - handSince > 250;
+            if (held != handWas) { handWas = held; sendLog("[teclado] %s", held ? "Una mano encima: se ve" : "Sin manos encima"); }
+            if (held) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1200);
         }
         if (macTyping && !typing) {
             float dx = g_rh.kbPos[0] - app.headPos[0], dz = g_rh.kbPos[2] - app.headPos[2];
@@ -4492,7 +4495,7 @@ static GLsizei g_kbN = 0;
 static void kbCamMesh() {
     const int NX = 28, NY = 12;
     const float yw = g_rh.kbYaw, R[3] = {cosf(yw), 0, -sinf(yw)}, F[3] = {-sinf(yw), 0, -cosf(yw)};
-    const float hx = g_rh.kbW / 2, hy = 0.14f, mx = hx + 0.10f, my = hy + 0.10f;
+    const float hx = g_rh.kbW / 2, hy = g_rh.kbD, mx = hx + 0.10f, my = hy + 0.10f;
     const float f0 = g_rh.kbFade, f = f0 * f0 * (3.f - 2.f * f0);
     std::vector<float> v; v.reserve((NX + 1) * (NY + 1) * 7);
     for (int j = 0; j <= NY; j++) for (int i = 0; i <= NX; i++) {
@@ -4944,7 +4947,8 @@ struct KbSee {
     std::mutex lk;
     // lo último encontrado, en la sala (con lk)
     double at = 0; int kind = 0; float score = 0;
-    float kb[3] = {0, 0, 0}, yaw = 0, w = 0.4f;   // el teclado (de la notebook o suelto)
+    float kb[3] = {0, 0, 0}, yaw = 0, w = 0.4f, d = 0.14f;   // el teclado (de la notebook o suelto): centro, giro, ancho y medio fondo
+    int moved = 0;                                            // (búsquedas seguidas que lo vieron en otro lado)
     float top[3] = {0, 0, 0}; double topAt = 0;   // una notebook: arriba de su pantalla
     int runs = 0, hits = 0; double msSum = 0;
 };
@@ -4970,11 +4974,11 @@ static bool seeOnPlane(const float M[12], float u, float v, const float n[3], fl
 }
 
 /// Lo que encontró el detector, si es reciente: el teclado (centro de las teclas, giro y ancho)
-static bool kbSeeGet(float p[3], float &yaw, float &w) {
+static bool kbSeeGet(float p[3], float &yaw, float &w, float &d) {
     std::lock_guard<std::mutex> l(g_see.lk);
-    if (g_see.at <= 0 || nowMs() - g_see.at > 2500) return false;
+    if (g_see.at <= 0 || nowMs() - g_see.at > 8000) return false;   // (encontrado, se revisa cada 3 s: vale un rato)
     for (int k = 0; k < 3; k++) p[k] = g_see.kb[k];
-    yaw = g_see.yaw; w = g_see.w;
+    yaw = g_see.yaw; w = g_see.w; d = g_see.d;
     return true;
 }
 
@@ -4985,12 +4989,13 @@ static void kbSeeUpdate(App &app) {
     // (las cámaras, para buscar: mirando hacia abajo sin la pantalla de la Mac —tu Mac, para el botón—, o escribiendo
     //  cuando el visor no encontró el teclado por su cuenta)
     const bool down = app.headFwd[1] < -0.2f;
-    g_seeWant = !g_inGameNow && ((!tvOpen && down) || g_kbWant) && !(g_kbt.found && now - g_kbt.seenAt < 2000);
+    const bool roomSeen = g_env == 3 || g_envBlend.load() <= 0.5f;   // (con el espacio a más de la mitad, el botón no aparece)
+    g_seeWant = !g_inGameNow && ((!tvOpen && down && roomSeen) || g_kbWant) && !(g_kbt.found && now - g_kbt.seenAt < 2000);
     // el botón de conectar: con una notebook a la vista hace poco y la pantalla de la Mac cerrada
     {
         float top[3]; double topAt;
         { std::lock_guard<std::mutex> l(g_see.lk); for (int k = 0; k < 3; k++) top[k] = g_see.top[k]; topAt = g_see.topAt; }
-        const bool show = !tvOpen && !g_inGameNow && topAt > 0 && now - topAt < (g_macBtnShown ? 4000 : 1500);
+        const bool show = !tvOpen && !g_inGameNow && roomSeen && topAt > 0 && now - topAt < (g_macBtnShown ? 5000 : 2500);
         if (topAt > 0) for (int k = 0; k < 3; k++) g_macBtnPos[k] = top[k];
         if (show != g_macBtnShown) { g_macBtnShown = show; javaMacButton(show); sendLog("[teclado] Botón para conectar a la Mac: %s", show ? "se ve" : "se va"); }
     }
@@ -5007,7 +5012,7 @@ static void kbSeeUpdate(App &app) {
     const CamFrame &F = g_cf[0];
     if (!F.have || !F.tex || now - F.gotMs > 300 || (g_kbt.found && now - g_kbt.seenAt < 2000)) return;
     double since; { std::lock_guard<std::mutex> l(g_see.lk); since = now - g_see.at; }
-    if (now - g_see.lastRun < (since < 2500 ? 1000 : 600)) return;   // (encontrado: una por segundo para seguirlo; si no, más seguido)
+    if (now - g_see.lastRun < (since < 8000 ? 2000 : 600)) return;   // (encontrado: cada 2 s, por si lo movés; si no, más seguido)
     const int S = kbDetectSize();
     if (!g_see.prog) {
         const char *vs = R"(#version 300 es
@@ -5084,7 +5089,7 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
         auto uvOf = [&](float x, float y, float &u, float &v) { u = B[0] + x * AX[0] + y * AY[0]; v = B[1] + x * AX[1] + y * AY[1]; };
         const float up[3] = {0, 1, 0};
         bool got = false; float bestD = 1e9f;
-        float kb[3] = {0, 0, 0}, yaw = 0, w = 0, top[3] = {0, 0, 0}; bool hasTop = false; int kind = 0; float score = 0;
+        float kb[3] = {0, 0, 0}, yaw = 0, w = 0, dd = 0.14f, top[3] = {0, 0, 0}; bool hasTop = false; int kind = 0; float score = 0;
         for (const KbBox &b : boxes) {
             float u, v, FL[3], FR[3];
             uvOf(b.x1, b.y2, u, v); if (!seeOnPlane(Mc.data(), u, v, up, desk, FL)) continue;
@@ -5098,8 +5103,10 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
             if (dist >= bestD) continue;   // (el más cercano: el que usás)
             const float r[2] = {-f[1], f[0]};
             float c[3];
-            if (b.kind == 1) {   // notebook: las teclas, 12 cm detrás del frente; su pantalla, arriba, detrás de la base (21 cm)
-                for (int k = 0; k < 3; k += 2) c[k] = Fm[k] + f[k / 2] * 0.12f;
+            float hd;
+            if (b.kind == 1) {   // notebook: teclado y trackpad, del frente hasta 21 cm atrás; su pantalla, arriba, detrás de la base
+                for (int k = 0; k < 3; k += 2) c[k] = Fm[k] + f[k / 2] * 0.105f;
+                hd = 0.115f;
                 c[1] = desk + 0.015f;
                 const float back[3] = {Fm[0] + f[0] * 0.21f, desk, Fm[2] + f[1] * 0.21f}, n[3] = {f[0], 0, f[1]};
                 float T[3];
@@ -5107,7 +5114,7 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
                 hasTop = seeOnPlane(Mc.data(), u, v, n, n[0] * back[0] + n[2] * back[2], T) && T[1] > desk + 0.1f && T[1] < desk + 0.5f;
                 if (!hasTop) { T[0] = back[0]; T[1] = desk + 0.22f; T[2] = back[2]; hasTop = true; }
                 for (int k = 0; k < 3; k++) top[k] = T[k];
-                w = std::min(W, 0.36f) * 0.95f;
+                w = std::min(W, 0.36f) * 0.92f;
             } else {             // teclado suelto: entre su frente y su fondo (los dos sobre la mesa)
                 float BL[3], BR[3];
                 uvOf(b.x1, b.y1, u, v); const bool okL = seeOnPlane(Mc.data(), u, v, up, desk, BL);
@@ -5117,9 +5124,11 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
                 for (int k = 0; k < 3; k += 2) c[k] = Fm[k] + f[k / 2] * D / 2;
                 c[1] = desk + 0.02f;
                 w = W;
+                hd = D / 2 + 0.015f;
                 hasTop = false;
             }
             for (int k = 0; k < 3; k++) kb[k] = c[k];
+            dd = hd;
             yaw = atan2f(-r[1], r[0]);
             kind = b.kind; score = b.score; bestD = dist; got = true;
         }
@@ -5127,16 +5136,21 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
         g_see.runs++; g_see.msSum += ms;
         if (!got) return;
         g_see.hits++;
-        // (suave: no tiembla de una búsqueda a otra; si se movió mucho, va directo)
-        const bool jump = g_see.at <= 0 || nowMs() - g_see.at > 2500 ||
-                          (kb[0] - g_see.kb[0]) * (kb[0] - g_see.kb[0]) + (kb[2] - g_see.kb[2]) * (kb[2] - g_see.kb[2]) > 0.15f * 0.15f;
-        const float k = jump ? 1.f : 0.4f;
-        if (jump && g_see.at <= 0) sendLog("[teclado] El detector encontró %s (%.0f%%): %.0f cm de ancho, a %.0f cm", kind ? "una notebook" : "un teclado", score * 100, w * 100, bestD * 100);
-        for (int q = 0; q < 3; q++) g_see.kb[q] += (kb[q] - g_see.kb[q]) * k;
-        g_see.yaw += remainderf(yaw - g_see.yaw, 6.2831853f) * k;
-        g_see.w += (w - g_see.w) * k;
+        // (encontrado, queda quieto: se mueve solo si dos búsquedas seguidas lo ven más de 6 cm corrido o girado —lo
+        //  moviste—; así no tiembla de una búsqueda a otra)
+        const bool fresh = g_see.at <= 0 || nowMs() - g_see.at > 8000;
+        const float ex = kb[0] - g_see.kb[0], ez = kb[2] - g_see.kb[2];
+        const bool away = ex * ex + ez * ez > 0.06f * 0.06f || fabsf(remainderf(yaw - g_see.yaw, 6.2831853f)) > 0.17f;
+        g_see.moved = away && !fresh ? g_see.moved + 1 : 0;
+        if (fresh || g_see.moved >= 2) {
+            if (fresh) sendLog("[teclado] El detector encontró %s (%.0f%%): %.0f × %.0f cm, a %.0f cm", kind ? "una notebook" : "un teclado", score * 100, w * 100, dd * 200, bestD * 100);
+            else sendLog("[teclado] Lo moviste: ahora a %.0f cm", bestD * 100);
+            for (int q = 0; q < 3; q++) g_see.kb[q] = kb[q];
+            g_see.yaw = yaw; g_see.w = w; g_see.d = dd; g_see.moved = 0;
+            if (hasTop) for (int q = 0; q < 3; q++) g_see.top[q] = top[q];
+        }
         g_see.at = nowMs(); g_see.kind = kind; g_see.score = score;
-        if (hasTop) { for (int q = 0; q < 3; q++) g_see.top[q] = g_see.topAt > 0 && !jump ? g_see.top[q] + (top[q] - g_see.top[q]) * 0.4f : top[q]; g_see.topAt = nowMs(); }
+        if (hasTop) g_see.topAt = nowMs();
     });
 }
 
@@ -5176,7 +5190,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
         glUniform3f(glGetUniformLocation(g_camProg, "kbC"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
         glUniform3f(glGetUniformLocation(g_camProg, "kbR"), cosf(yw), 0, -sinf(yw));
         glUniform3f(glGetUniformLocation(g_camProg, "kbF"), -sinf(yw), 0, -cosf(yw));
-        glUniform2f(glGetUniformLocation(g_camProg, "kbH"), g_rh.kbW / 2, 0.14f);
+        glUniform2f(glGetUniformLocation(g_camProg, "kbH"), g_rh.kbW / 2, g_rh.kbD);
     }
     // Sala passthrough: tus manos y controles reales ya se ven; la imagen de la cámara solo hace falta delante de las pantallas
     {
@@ -7912,7 +7926,7 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
                 q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
             }
             glUniform1f(app.uRound, 1);
-            glUniform4f(app.uCol, 0, 0, 0, (r.hit ? 0.45f : 0.3f) * A);
+            glUniform4f(app.uCol, 0, 0, 0, (r.hit ? 0.13f : 0.08f) * A);   // (apenas: solo para que no se pierda sobre blanco)
             drawQuad(app, q);
             for (int j = 0; j < 4; j++) {
                 for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * cr[j][1]) * k;
@@ -10705,16 +10719,30 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             rightWas = right;
             // la rueda en el aire: la perilla (más o menos ambiente), con su anillo; se abre hacia donde mirás
             const bool air = hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !r.hidden && noTouchT > 1e8f;
-            static double scrollAt = 0;
+            // (suave: la rueda mueve un objetivo y la perilla lo sigue, sin escalones de una muesca a otra)
+            static double scrollAt = 0, glideAt = 0;
+            static float glide = -1.f;
             if (air && fabsf(mScroll) > 0.01f && g_env != 3 && !g_loadingNow) {
                 if (nowMs() - g_dialGaugeAt > 1200) {
                     float f[2] = {app.headFwd[0], app.headFwd[2]}, l = sqrtf(f[0] * f[0] + f[1] * f[1]);
                     if (l > 1e-3f) { app.dialFwd[0] = f[0] / l; app.dialFwd[1] = 0; app.dialFwd[2] = f[1] / l; }
                 }
-                const float b0 = g_envBlend.load(), b = std::min(1.f, std::max(0.f, b0 + mScroll * 0.004f));
-                if (b != b0) g_envBlend = b;
+                if (glide < 0) glide = g_envBlend.load();
+                glide = std::min(1.f, std::max(0.f, glide + mScroll * 0.004f));
                 g_dialGaugeAt = scrollAt = nowMs();
                 mScroll = 0;
+            }
+            {
+                const double gn = nowMs();
+                const float gdt = glideAt > 0 ? (float)std::min(0.1, (gn - glideAt) / 1000.0) : 0.f;
+                glideAt = gn;
+                if (glide >= 0) {
+                    float b = g_envBlend.load();
+                    b += (glide - b) * std::min(1.f, gdt * 10.f);
+                    if (fabsf(glide - b) < 0.002f) { b = glide; glide = -1.f; }
+                    g_envBlend = b;
+                    g_dialGaugeAt = gn;
+                }
             }
             if (scrollAt > 0 && nowMs() - scrollAt > 700) { javaEnvBlend(g_envBlend.load()); scrollAt = 0; }   // (se guarda al parar)
             static bool midWas = false;
@@ -10735,22 +10763,6 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                     clickAt = 0;
                 } else clickAt = nowMs();
             }
-            // ⌘ + rueda en el aire: todas las ventanas se acercan o se alejan juntas (desde tu cabeza)
-            float cs; { std::lock_guard<std::mutex> ml(g_mouseLock); cs = g_mouseScrollCmd; g_mouseScrollCmd = 0; }
-            static double moveAt = 0;
-            if (air && fabsf(cs) > 0.01f) {
-                const float k = expf(-cs * 0.004f);
-                for (UiPanel *p : g_ui) {
-                    if (p->dead || !p->placed || p->parent || p->hud || !windowLike(p)) continue;
-                    float d[3] = {p->pose.position.x - hpos[0], p->pose.position.y - hpos[1], p->pose.position.z - hpos[2]};
-                    const float L = sqrtf(dot3(d, d));
-                    if (L < 1e-3f) continue;
-                    const float nl = std::min(6.f, std::max(0.45f, L * k)) / L;
-                    p->pose.position = {hpos[0] + d[0] * nl, hpos[1] + d[1] * nl, hpos[2] + d[2] * nl};
-                }
-                moveAt = nowMs();
-            }
-            if (moveAt > 0 && nowMs() - moveAt > 600) { for (UiPanel *p : g_ui) if (!p->dead && p->placed && !p->parent && !p->hud && windowLike(p)) saveLayout(p); moveAt = 0; }
         }
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)
@@ -12406,7 +12418,7 @@ void main() {
     glUniform3f(glGetUniformLocation(g_kbProg, "kb"), g_rh.kbPos[0], g_rh.kbPos[1], g_rh.kbPos[2]);
     glUniform3f(glGetUniformLocation(g_kbProg, "kr"), cosf(yw), 0, -sinf(yw));
     glUniform3f(glGetUniformLocation(g_kbProg, "kf"), -sinf(yw), 0, -cosf(yw));
-    glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2 * 0.86f, 0.14f);   // (de los costados, un poco más justo)
+    glUniform2f(glGetUniformLocation(g_kbProg, "hsz"), g_rh.kbW / 2 * 0.86f, g_rh.kbD);   // (de los costados, un poco más justo)
     const bool dimPass = dim >= 0.f;
     glUniform1f(glGetUniformLocation(g_kbProg, "fade"), dimPass && !g_rh.kbShown ? 0.f : g_rh.kbFade);
     glUniform1f(glGetUniformLocation(g_kbProg, "dimOn"), dimPass ? 1.f : 0.f);

@@ -328,11 +328,8 @@ final class HomeUi {
     /** La píldora de abajo: agarrarla y moverla mueve todas las ventanas juntas (la parte nativa la mueve) */
     static View movePill(Context c) {
         FrameLayout f = new FrameLayout(c);
+        // (como en visionOS: la rayita sola, sin una píldora de vidrio alrededor; el lugar para agarrarla sigue siendo el mismo)
         FrameLayout pill = new FrameLayout(c);
-        GradientDrawable g = Theme.glass(new GradientDrawable(), 255);
-        g.setCornerRadius(dp(c, 18));
-        g.setStroke(dp(c, 1), Color.argb(70, 255, 255, 255));
-        pill.setBackground(g);
         View grip = new View(c);   // (una rayita, como la barrita de una ventana)
         GradientDrawable gg = new GradientDrawable();
         gg.setColor(Color.argb(210, 255, 255, 255));
