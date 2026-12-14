@@ -599,6 +599,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Quest Pro: seguir tus ojos (el foveated rendering va donde mirás). Solo se pide en visores que lo tienen
     private static final String EYE_TRACKING = "com.oculus.permission.EYE_TRACKING";
+    private static final String USE_SCENE = "com.oculus.permission.USE_SCENE";
 
     private void askCamera() {
         try {
@@ -609,6 +610,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 if (checkSelfPermission(EYE_TRACKING) == android.content.pm.PackageManager.PERMISSION_GRANTED) nativeSetEyeAllowed(true);
                 else ask.add(EYE_TRACKING);
             }
+            // (VRmin OS: los datos espaciales: para que el visor encuentre tu teclado real)
+            if (checkSelfPermission(USE_SCENE) != android.content.pm.PackageManager.PERMISSION_GRANTED) ask.add(USE_SCENE);
             if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), CAMERA_REQUEST);
         } catch (Exception e) {
             nativeSetCameraAllowed(false);

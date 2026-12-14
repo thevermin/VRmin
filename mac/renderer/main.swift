@@ -97,6 +97,7 @@ final class BuiltinDim {
             // (los que son espejo de otra pantalla, como la de la MacBook con el ultrawide, o pantallas virtuales, no)
             let ext = ids.prefix(Int(n)).filter { CGDisplayIsBuiltin($0) == 0 && $0 != main && CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }
             // (VRmin OS: aunque no haya ninguno para poner en espejo —ya lo estaban—, igual se apagan: antes quedaban prendidos)
+            ExternalWindows.saveNow()
             var cfg: CGDisplayConfigRef?
             if !ext.isEmpty, CGBeginDisplayConfiguration(&cfg) == .success, let cfg {
                 var origins: [CGDirectDisplayID: CGPoint] = [:]
@@ -143,6 +144,7 @@ final class BuiltinDim {
             CGDisplayRestoreColorSyncSettings()
             externalOff = false
             print("[pantalla] Monitores externos prendidos otra vez")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { ExternalWindows.restore() }
         }
     }
 
@@ -668,7 +670,9 @@ final class WindowTear {
             guard let t, t.vm.displayID != 0 else { return }
             let id = t.vm.displayID
             if CGDisplayIsOnline(id) == 0 { if tries > 1 { place(sid, tries: tries - 1) } else { print("[ventanas] Su pantalla no apareció") }; return }
-            t.vm.forceRetina()
+            // (macOS a veces no la acepta recién creada —quedaba a la mitad de puntos: la ventana enorme, como pantalla
+            //  completa—: se prueba otra vez en un rato)
+            if !t.vm.forceRetina(), tries > 1 { place(sid, tries: tries - 1); return }
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &n)
             var far = CGPoint(x: 0, y: 0)
@@ -691,7 +695,11 @@ final class WindowTear {
             var sz = CGSize(width: b.width, height: b.height - Self.menuH)
             if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
         }
-        if r == "" { return }
+        if r == "" {
+            let m = CGDisplayCopyDisplayMode(t.vm.displayID)
+            print("[ventanas] «\(t.app)» en su pantalla: \(Int(b.width))×\(Int(b.height)) puntos, \(m?.pixelWidth ?? 0)×\(m?.pixelHeight ?? 0) píxeles")
+            return
+        }
         if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.putIn(sid, tries: tries - 1) }; return }
         r = "No se pudo mover «\(t.app)»: \(r)"; print("[ventanas] \(r)")
     }
@@ -3855,6 +3863,60 @@ final class DeskEncoder {
 
 /// Segundo monitor virtual: la Mac cree que tiene otra pantalla conectada (misma técnica que DeskPad o BetterDisplay,
 /// con una función interna de macOS). Mientras exista, podés arrastrar ventanas a ella como a un monitor de verdad.
+/// VRmin OS: las ventanas que estaban en un monitor externo. Al ver la Mac en el visor, macOS las trae a la pantalla
+/// del visor (los monitores pasan a ser espejo); al dejar de verla, no siempre las devolvía: quedaban todas en la
+/// principal. Se anota dónde estaba cada una y vuelven ahí.
+enum ExternalWindows {
+    private static var saved: [(id: UInt32, pid: pid_t, frame: CGRect, app: String)] = []
+    private static let lock = NSLock()
+    /// Antes de armar el espejo (desde cualquier hilo): solo la primera vez, hasta que se devuelvan
+    static func saveNow() {
+        lock.lock(); defer { lock.unlock() }
+        guard saved.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        let main = CGMainDisplayID()
+        let ext = ids.prefix(Int(n)).filter { CGDisplayIsBuiltin($0) == 0 && $0 != main && CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }.map { CGDisplayBounds($0) }
+        guard !ext.isEmpty else { return }
+        for i in list {
+            guard (i[kCGWindowLayer as String] as? Int) == 0, let id = i[kCGWindowNumber as String] as? UInt32,
+                  let pid = i[kCGWindowOwnerPID as String] as? pid_t, let bd = i[kCGWindowBounds as String] as? [String: Any],
+                  let r = CGRect(dictionaryRepresentation: bd as CFDictionary), r.width > 50, r.height > 50,
+                  ext.contains(where: { $0.contains(CGPoint(x: r.midX, y: r.midY)) }) else { continue }
+            saved.append((id, pid, r, i[kCGWindowOwnerName as String] as? String ?? "?"))
+        }
+        if !saved.isEmpty { print("[pantalla] \(saved.count) ventana(s) en monitores externos: vuelven ahí al dejar de ver la Mac en el visor (\(saved.map { $0.app }.joined(separator: ", ")))") }
+    }
+    /// (en el hilo principal) Ya sin espejo: cada una a su lugar de antes (si su monitor volvió). Dos pasadas: macOS a
+    /// veces las mueve otra vez justo después de rearmar las pantallas.
+    static func restore(pass: Int = 0) {
+        lock.lock(); let saved = self.saved; lock.unlock()
+        guard !saved.isEmpty else { return }
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        let screens = ids.prefix(Int(n)).filter { CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }.map { CGDisplayBounds($0) }
+        let now = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).reduce(into: [UInt32: CGRect]()) { m, i in
+            if let id = i[kCGWindowNumber as String] as? UInt32, let bd = i[kCGWindowBounds as String] as? [String: Any],
+               let r = CGRect(dictionaryRepresentation: bd as CFDictionary) { m[id] = r }
+        }
+        var moved = 0, fail: [String] = []
+        for w in saved {
+            guard let cur = now[w.id], screens.contains(where: { $0.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) else { continue }
+            if abs(cur.minX - w.frame.minX) < 2, abs(cur.minY - w.frame.minY) < 2 { continue }
+            let r = WindowTear.move(w.id, pid: w.pid, to: w.frame.origin, size: cur.size)
+            if r.isEmpty {
+                moved += 1
+                if abs(cur.width - w.frame.width) > 2 || abs(cur.height - w.frame.height) > 2, let ax = WindowTear.axWindow(w.id, pid: w.pid) {
+                    var sz = w.frame.size
+                    if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, v) }
+                }
+            } else { fail.append("\(w.app): \(r)") }
+        }
+        if moved > 0 || !fail.isEmpty { print("[pantalla] \(moved) ventana(s) de vuelta a su monitor externo" + (fail.isEmpty ? "" : " · no se pudo: " + fail.joined(separator: "; "))) }
+        if pass == 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { restore(pass: 1) } } else { lock.lock(); self.saved = []; lock.unlock() }
+    }
+}
+
 final class VirtualMonitor {
     static let streamId: UInt32 = 0x7FFF_0002
     private var display: NSObject?
@@ -3965,20 +4027,23 @@ final class VirtualMonitor {
 
     /// VRmin OS: la pantalla escondida va en Retina (los puntos, la mitad de los píxeles): si no, una ventana sacada al
     /// visor se veía borrosa
-    func forceRetina() {
+    @discardableResult
+    func forceRetina() -> Bool {
         let id = displayID, w = Int(pixels.width), h = Int(pixels.height)
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
         guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode] else { return }
         // (ese tamaño en puntos al doble de píxeles; si no está, el modo Retina más grande que haya)
         let retina = all.filter { $0.pixelWidth == $0.width * 2 }
         guard let pick = retina.first(where: { $0.width == w && $0.height == h }) ?? retina.max(by: { $0.width < $1.width }) else {
-            print("[monitor] La pantalla escondida no tiene modo Retina (modos: \(all.map { "\($0.width)x\($0.height)/\($0.pixelWidth)" }.joined(separator: " ")))"); return
+            print("[monitor] La pantalla escondida no tiene modo Retina (modos: \(all.map { "\($0.width)x\($0.height)/\($0.pixelWidth)" }.joined(separator: " ")))"); return false
         }
+        if let cur = CGDisplayCopyDisplayMode(id), cur.width == pick.width, cur.pixelWidth == pick.pixelWidth { return true }
         var cfg: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return }
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
         _ = CGConfigureDisplayWithDisplayMode(cfg, id, pick, nil)
         let r = CGCompleteDisplayConfiguration(cfg, .forSession)
         print("[monitor] Pantalla escondida en Retina: \(pick.width)x\(pick.height) puntos (\(r == .success ? "lista" : "macOS no la aceptó"))")
+        return r == .success
     }
 
     /// Un monitor virtual es siempre una pantalla aparte, nunca espejo de otra: macOS a veces lo mete en un espejo al
@@ -5400,6 +5465,7 @@ final class Lobby {
             vrDesk.destroy()
             if deskDisplay == old { deskDisplay = 0 }
             print("[pantalla del visor] La Mac vuelve a su pantalla de siempre")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { ExternalWindows.restore() }
             return
         }
         // (no con la ultrawide —ya es una pantalla virtual—, ni si elegiste otra pantalla para el visor, ni con la sala vieja)
@@ -5449,6 +5515,7 @@ final class Lobby {
             // pasa a ser la principal; las pantallas de verdad (no las virtuales de VRmin), en espejo de ella
             var cfg: CGDisplayConfigRef?
             guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { self.vrDesk.destroy(); return }
+            ExternalWindows.saveNow()
             _ = CGConfigureDisplayOrigin(cfg, id, 0, 0)
             for d in online where d != id && CGDisplayVendorNumber(d) != 0x5156 { _ = CGConfigureDisplayMirrorOfDisplay(cfg, d, id) }
             let r = CGCompleteDisplayConfiguration(cfg, .forSession)

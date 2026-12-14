@@ -27,6 +27,9 @@
     <!-- Forma de los controles (modelo que da Meta) -->
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
     <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
+    <!-- VRmin OS: tu teclado real, encontrado y seguido por el visor (rastreo de objetos de Meta) -->
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
     <!-- Quest Pro: el foveated rendering sigue tus ojos -->
     <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
     <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />

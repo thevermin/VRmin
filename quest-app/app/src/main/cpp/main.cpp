@@ -2790,6 +2790,17 @@ in vec2 uv;
 out vec4 color;
 void main() {
     float a = col.a;
+    if (roundShape > 6.5) {   // (VRmin OS: el indicador de la perilla: un anillo difuminado que se llena desde arriba, como
+                              //  las agujas del reloj, hasta soft; adentro, un vidrio oscuro muy suave)
+        vec2 p = uv * 2.0 - 1.0;
+        float r = length(p), turn = fract(atan(p.x, p.y) / 6.2831853 + 1.0);
+        float fill = soft > 0.995 ? 1.0 : 1.0 - smoothstep(soft - 0.035, soft + 0.035, turn);
+        float ring = exp(-pow((r - 0.68) / 0.13, 2.0));
+        float glow = exp(-pow((r - 0.68) / 0.30, 2.0)) * 0.35 * fill;
+        float lit = clamp((0.16 + 0.84 * fill) * ring + glow, 0.0, 1.0) * (1.0 - smoothstep(0.85, 1.0, r));
+        float dark = 0.30 * (1.0 - smoothstep(0.35, 0.95, r));
+        color = vec4(col.rgb * lit, lit + dark * (1.0 - lit)) * a; return;
+    }
     if (roundShape > 5.5) {   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro; el borde de afuera, suave —soft es dónde está—)
         float k = clamp((uv.y - soft) / (1.0 - soft), 0.0, 1.0);
         a *= smoothstep(0.0, soft, uv.y) * (exp(-k * 4.0) - 0.0183) / 0.9817;   // (filo de luz: cae rápido hacia adentro)
@@ -2912,6 +2923,179 @@ Java_org_questvrbridge_client_VrActivity_nativeXrExtensions(JNIEnv *env, jclass)
     return env->NewStringUTF(g_xrExts.c_str());
 }
 
+// ---------------------------------------------------------------------------
+// VRmin OS: tu teclado real, encontrado por el visor (rastreo de objetos de Meta, Quest 3 y 3S con el sistema v72 o
+// más nuevo). El visor lo busca con sus propias cámaras —no gasta las de VRmin ni el passthrough— y lo sigue si lo
+// movés. Teclados sueltos y de notebook. Hay que activarlo en Configuración → Dispositivos → Teclado.
+// (los tipos de XR_META_dynamic_object_tracker y XR_META_dynamic_object_keyboard, escritos acá: no vienen en los
+//  encabezados de Khronos)
+// ---------------------------------------------------------------------------
+XR_DEFINE_HANDLE(XrDynamicObjectTrackerMETA)
+typedef int32_t XrDynamicObjectClassMETA;
+struct XrDynTrackerCreateInfo { XrStructureType type; const void *next; };
+struct XrDynClassesSetInfo { XrStructureType type; const void *next; uint32_t classCount; const XrDynamicObjectClassMETA *classes; };
+struct XrDynObjectData { XrStructureType type; void *next; XrDynamicObjectClassMETA classType; };
+struct XrDynEventResult { XrStructureType type; const void *next; XrDynamicObjectTrackerMETA handle; XrResult result; };
+struct XrDynSystemProps { XrStructureType type; void *next; XrBool32 supported; };
+static const XrStructureType XR_TYPE_DYN_TRACKER_CREATE_INFO = (XrStructureType)1000288001;
+static const XrStructureType XR_TYPE_DYN_CLASSES_SET_INFO = (XrStructureType)1000288002;
+static const XrStructureType XR_TYPE_DYN_OBJECT_DATA = (XrStructureType)1000288003;
+static const XrStructureType XR_TYPE_DYN_EVENT_CREATE = (XrStructureType)1000288004;
+static const XrStructureType XR_TYPE_DYN_EVENT_CLASSES = (XrStructureType)1000288005;
+static const XrStructureType XR_TYPE_DYN_SYSTEM_PROPS = (XrStructureType)1000288006;
+static const XrSpaceComponentTypeFB XR_COMPONENT_DYN_OBJECT_DATA = (XrSpaceComponentTypeFB)1000288007;
+static const XrDynamicObjectClassMETA XR_DYN_CLASS_KEYBOARD = 1000587000;
+static const XrStructureType XR_TYPE_DYN_KEYBOARD_SYSTEM_PROPS = (XrStructureType)1000587001;
+
+struct KbTrack {
+    bool ext = false, ok = false;   // (las extensiones están · el visor lo tiene)
+    int state = 0;                  // 0 sin armar · 1 armándose · 2 eligiendo teclados · 3 buscando y siguiendo · -1 esperando para probar otra vez
+    XrDynamicObjectTrackerMETA tr = XR_NULL_HANDLE;
+    XrAsyncRequestIdFB query = 0;
+    XrSpace space = XR_NULL_HANDLE;
+    XrRect3DfFB box{}; bool boxOk = false;
+    double retryAt = 0, nextQuery = 0, seenAt = 0, boxAt = 0;
+    bool found = false;             // (para el registro: ya lo encontró alguna vez)
+    float pos[3] = {0, 0, 0}, yaw = 0, w = 0.4f;
+    XrResult (*create)(XrSession, const XrDynTrackerCreateInfo *, XrDynamicObjectTrackerMETA *) = nullptr;
+    XrResult (*setClasses)(XrDynamicObjectTrackerMETA, const XrDynClassesSetInfo *) = nullptr;
+    XrResult (*objData)(XrSpace, XrDynObjectData *) = nullptr;
+    PFN_xrQuerySpacesFB querySpaces = nullptr;
+    PFN_xrRetrieveSpaceQueryResultsFB retrieve = nullptr;
+    PFN_xrSetSpaceComponentStatusFB setStatus = nullptr;
+    PFN_xrGetSpaceComponentStatusFB getStatus = nullptr;
+    PFN_xrGetSpaceBoundingBox3DFB getBox = nullptr;
+};
+static KbTrack g_kbt;
+
+static void kbTrackInit(App &app) {
+    XrDynSystemProps kp{XR_TYPE_DYN_KEYBOARD_SYSTEM_PROPS, nullptr, XR_FALSE};
+    XrDynSystemProps tp{XR_TYPE_DYN_SYSTEM_PROPS, &kp, XR_FALSE};
+    XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+    sp.next = &tp;
+    const bool got = XR_SUCCEEDED(xrGetSystemProperties(app.instance, app.system, &sp));
+    auto fn = [&](const char *n, void *dst) { xrGetInstanceProcAddr(app.instance, n, (PFN_xrVoidFunction *)dst); return *(void **)dst != nullptr; };
+    bool f = fn("xrCreateDynamicObjectTrackerMETA", &g_kbt.create) & fn("xrSetDynamicObjectTrackedClassesMETA", &g_kbt.setClasses)
+           & fn("xrGetSpaceDynamicObjectDataMETA", &g_kbt.objData) & fn("xrQuerySpacesFB", &g_kbt.querySpaces)
+           & fn("xrRetrieveSpaceQueryResultsFB", &g_kbt.retrieve) & fn("xrSetSpaceComponentStatusFB", &g_kbt.setStatus)
+           & fn("xrGetSpaceComponentStatusFB", &g_kbt.getStatus) & fn("xrGetSpaceBoundingBox3DFB", &g_kbt.getBox);
+    g_kbt.ok = got && tp.supported && kp.supported && f;
+    LOGI("Rastreo de teclados de Meta: %s (sistema %d, teclados %d, funciones %d)", g_kbt.ok ? "sí" : "no", (int)tp.supported, (int)kp.supported, (int)f);
+}
+
+/// Los avisos del visor: el rastreo quedó armado, ya busca teclados, y lo que encontró
+static bool kbTrackEvent(App &app, const XrEventDataBuffer &ev) {
+    if (!g_kbt.ok) return false;
+    if (ev.type == XR_TYPE_DYN_EVENT_CREATE || ev.type == XR_TYPE_DYN_EVENT_CLASSES) {
+        const auto *r = (const XrDynEventResult *)&ev;
+        if (r->handle != g_kbt.tr) return true;
+        if (XR_FAILED(r->result)) {
+            // (XR_ERROR_INITIALIZATION_FAILED: está apagado en Configuración; se prueba de nuevo en un rato)
+            sendLog("[teclado] El visor no busca teclados (%d): Configuración → Dispositivos → Teclado → rastreo", (int)r->result);
+            g_kbt.tr = XR_NULL_HANDLE; g_kbt.state = -1; g_kbt.retryAt = nowMs() + 20000;
+            return true;
+        }
+        if (ev.type == XR_TYPE_DYN_EVENT_CREATE) {
+            const XrDynamicObjectClassMETA cls = XR_DYN_CLASS_KEYBOARD;
+            XrDynClassesSetInfo si{XR_TYPE_DYN_CLASSES_SET_INFO, nullptr, 1, &cls};
+            XrResult e = g_kbt.setClasses(g_kbt.tr, &si);
+            if (XR_FAILED(e)) { sendLog("[teclado] No se pudo pedir que busque teclados (%d)", (int)e); g_kbt.state = -1; g_kbt.retryAt = nowMs() + 20000; }
+            else g_kbt.state = 2;
+        } else { g_kbt.state = 3; sendLog("[teclado] El visor ya busca tu teclado"); }
+        return true;
+    }
+    if (ev.type == XR_TYPE_EVENT_DATA_SPACE_QUERY_RESULTS_AVAILABLE_FB) {
+        const auto *qa = (const XrEventDataSpaceQueryResultsAvailableFB *)&ev;
+        if (qa->requestId != g_kbt.query) return false;
+        XrSpaceQueryResultsFB qr{XR_TYPE_SPACE_QUERY_RESULTS_FB};
+        if (XR_FAILED(g_kbt.retrieve(app.session, qa->requestId, &qr))) return true;
+        std::vector<XrSpaceQueryResultFB> res(qr.resultCountOutput);
+        qr.resultCapacityInput = (uint32_t)res.size(); qr.results = res.data();
+        if (res.empty() || XR_FAILED(g_kbt.retrieve(app.session, qa->requestId, &qr))) return true;
+        for (const XrSpaceQueryResultFB &q : res) {
+            XrDynObjectData d{XR_TYPE_DYN_OBJECT_DATA, nullptr, 0};
+            const bool kb = XR_SUCCEEDED(g_kbt.objData(q.space, &d)) && d.classType == XR_DYN_CLASS_KEYBOARD;
+            if (!kb || (g_kbt.space != XR_NULL_HANDLE && g_kbt.seenAt > 0 && nowMs() - g_kbt.seenAt < 2000)) {
+                if (q.space != g_kbt.space) xrDestroySpace(q.space);
+                continue;
+            }
+            if (g_kbt.space != XR_NULL_HANDLE && g_kbt.space != q.space) xrDestroySpace(g_kbt.space);
+            g_kbt.space = q.space; g_kbt.boxOk = false; g_kbt.boxAt = 0;
+            // (que el visor diga dónde está: hay que pedirlo)
+            XrSpaceComponentStatusFB st{XR_TYPE_SPACE_COMPONENT_STATUS_FB};
+            if (XR_SUCCEEDED(g_kbt.getStatus(q.space, XR_SPACE_COMPONENT_TYPE_LOCATABLE_FB, &st)) && !st.enabled && !st.changePending) {
+                XrSpaceComponentStatusSetInfoFB si{XR_TYPE_SPACE_COMPONENT_STATUS_SET_INFO_FB};
+                si.componentType = XR_SPACE_COMPONENT_TYPE_LOCATABLE_FB; si.enabled = XR_TRUE; si.timeout = 0;
+                XrAsyncRequestIdFB rid; g_kbt.setStatus(q.space, &si, &rid);
+            }
+        }
+        return true;
+    }
+    if (ev.type == XR_TYPE_EVENT_DATA_SPACE_QUERY_COMPLETE_FB) {
+        if (((const XrEventDataSpaceQueryCompleteFB *)&ev)->requestId != g_kbt.query) return false;
+        g_kbt.query = 0;
+        return true;
+    }
+    return false;
+}
+
+/// Cada cuadro: arma el rastreo, busca el teclado si no lo tiene, y lo ubica. Devuelve si sabe dónde está ahora.
+static bool kbTrackUpdate(App &app, XrTime t) {
+    if (!g_kbt.ok || app.session == XR_NULL_HANDLE || !app.sessionRunning) return false;
+    const double now = nowMs();
+    if (g_kbt.state == 0 || (g_kbt.state == -1 && now > g_kbt.retryAt)) {
+        XrDynTrackerCreateInfo ci{XR_TYPE_DYN_TRACKER_CREATE_INFO, nullptr};
+        XrResult e = g_kbt.create(app.session, &ci, &g_kbt.tr);
+        if (XR_FAILED(e)) { sendLog("[teclado] No se pudo armar el rastreo de teclados (%d)", (int)e); g_kbt.state = -1; g_kbt.retryAt = now + 20000; }
+        else g_kbt.state = 1;
+        return false;
+    }
+    if (g_kbt.state != 3) return false;
+    // (sin teclado, o perdido hace un rato: se busca otra vez, una por segundo)
+    if ((g_kbt.space == XR_NULL_HANDLE || now - g_kbt.seenAt > 2000) && g_kbt.query == 0 && now > g_kbt.nextQuery) {
+        g_kbt.nextQuery = now + 1000;
+        XrSpaceStorageLocationFilterInfoFB loc{XR_TYPE_SPACE_STORAGE_LOCATION_FILTER_INFO_FB, nullptr, XR_SPACE_STORAGE_LOCATION_LOCAL_FB};
+        XrSpaceComponentFilterInfoFB comp{XR_TYPE_SPACE_COMPONENT_FILTER_INFO_FB, &loc, XR_COMPONENT_DYN_OBJECT_DATA};
+        XrSpaceQueryInfoFB qi{XR_TYPE_SPACE_QUERY_INFO_FB, nullptr, XR_SPACE_QUERY_ACTION_LOAD_FB, 16, XR_NO_DURATION,
+                              (XrSpaceFilterInfoBaseHeaderFB *)&comp, nullptr};
+        if (XR_FAILED(g_kbt.querySpaces(app.session, (XrSpaceQueryInfoBaseHeaderFB *)&qi, &g_kbt.query))) g_kbt.query = 0;
+    }
+    if (g_kbt.space == XR_NULL_HANDLE) return false;
+    XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
+    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(xrLocateSpace(g_kbt.space, app.space, t, &l)) || (l.locationFlags & need) != need) return false;
+    if (now - g_kbt.boxAt > 1000) {   // (su tamaño, cada segundo)
+        g_kbt.boxAt = now;
+        XrRect3DfFB b;
+        if (XR_SUCCEEDED(g_kbt.getBox(app.session, g_kbt.space, &b)) && b.extent.width > 0.05f) { g_kbt.box = b; g_kbt.boxOk = true; }
+    }
+    if (!g_kbt.boxOk) return false;
+    g_kbt.seenAt = now;
+    // el centro de la caja, en la sala; la cara de arriba (las teclas); el lado más largo, el ancho
+    float m[9]; quatToMat(l.pose.orientation, m);
+    const XrRect3DfFB &b = g_kbt.box;
+    const float ext[3] = {b.extent.width, b.extent.height, b.extent.depth};
+    const float cl[3] = {b.offset.x + ext[0] / 2, b.offset.y + ext[1] / 2, b.offset.z + ext[2] / 2};
+    float c[3];
+    for (int k = 0; k < 3; k++) c[k] = (&l.pose.position.x)[k] + m[k] * cl[0] + m[3 + k] * cl[1] + m[6 + k] * cl[2];
+    int up = 0;
+    for (int a = 1; a < 3; a++) if (fabsf(m[3 * a + 1]) > fabsf(m[3 * up + 1])) up = a;
+    c[1] += fabsf(m[3 * up + 1]) * ext[up] / 2;
+    const int o1 = (up + 1) % 3, o2 = (up + 2) % 3, wa = ext[o1] >= ext[o2] ? o1 : o2;
+    float r[2] = {m[3 * wa], m[3 * wa + 2]};
+    const float hr[2] = {-app.headFwd[2], app.headFwd[0]};   // (tu derecha)
+    if (r[0] * hr[0] + r[1] * hr[1] < 0) { r[0] = -r[0]; r[1] = -r[1]; }
+    for (int k = 0; k < 3; k++) g_kbt.pos[k] = c[k];
+    g_kbt.yaw = atan2f(-r[1], r[0]);
+    g_kbt.w = ext[wa] + 0.06f;
+    if (!g_kbt.found) {
+        g_kbt.found = true;
+        sendLog("[teclado] El visor encontró tu teclado: %.0f × %.0f cm, a %.0f cm de tus ojos", ext[wa] * 100, ext[wa == o1 ? o2 : o1] * 100,
+                sqrtf((c[0] - app.headPos[0]) * (c[0] - app.headPos[0]) + (c[1] - app.headPos[1]) * (c[1] - app.headPos[1]) + (c[2] - app.headPos[2]) * (c[2] - app.headPos[2])) * 100);
+    }
+    return true;
+}
+
 static bool initXR(App &app) {
     PFN_xrInitializeLoaderKHR initLoader = nullptr;
     xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&initLoader);
@@ -2960,6 +3144,13 @@ static bool initXR(App &app) {
     if (hasExt(exts, "XR_EXT_interaction_profile_battery_state_display")) { enable.push_back("XR_EXT_interaction_profile_battery_state_display"); app.hasBatteryExt = true; }
     // Transparencia por capa (aparecer y desaparecer suave)
     if (hasExt(exts, XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME)) { enable.push_back(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME); app.hasColorScale = true; }
+    // VRmin OS: tu teclado real, encontrado por el visor (rastreo de objetos de Meta: Quest 3 y 3S)
+    if (hasExt(exts, "XR_META_dynamic_object_tracker") && hasExt(exts, "XR_META_dynamic_object_keyboard") && hasExt(exts, XR_FB_SPATIAL_ENTITY_EXTENSION_NAME)
+        && hasExt(exts, XR_FB_SPATIAL_ENTITY_QUERY_EXTENSION_NAME) && hasExt(exts, XR_FB_SCENE_EXTENSION_NAME)) {
+        for (const char *e : {XR_FB_SPATIAL_ENTITY_EXTENSION_NAME, XR_FB_SPATIAL_ENTITY_QUERY_EXTENSION_NAME, XR_FB_SCENE_EXTENSION_NAME,
+                              "XR_META_dynamic_object_tracker", "XR_META_dynamic_object_keyboard"}) enable.push_back(e);
+        g_kbt.ext = true;
+    }
 
     XrInstanceCreateInfoAndroidKHR ai{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     ai.applicationVM = app.android->activity->vm;
@@ -3155,6 +3346,7 @@ static bool initXR(App &app) {
     suggestProfile("/interaction_profiles/oculus/touch_controller");
     suggestProfile("/interaction_profiles/bytedance/pico4_controller");
     suggestProfile("/interaction_profiles/bytedance/pico_neo3_controller");
+    if (g_kbt.ext) kbTrackInit(app);
     // Quest Pro: hacia dónde mirás (sin mano: su propia acción, sin «subaction»)
     if (app.hasEyeGazeExt) {
         XrSystemEyeGazeInteractionPropertiesEXT ep{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
@@ -4157,6 +4349,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
     {
         const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
         bool typing = false;
+        // (VRmin OS: si el visor encontró tu teclado, va justo ahí, y lo sigue si lo movés; las manos, solo si no)
+        const bool metaKb = kbTrackUpdate(app, t);
         // (lo más seguro: la Mac avisa cuando apretás una tecla; las manos dicen dónde está el teclado)
         const bool macTyping = nowMs() < g_typingUntil.load();
         if (macTyping && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
@@ -4164,7 +4358,8 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
             float dx = b.x - a.x, dz = b.z - a.z, sep = sqrtf(dx * dx + dz * dz);
             float midY = (a.y + b.y) / 2, below = app.headPos[1] - midY;
             typing = sep > 0.06f && sep < 0.6f && fabsf(a.y - b.y) < 0.12f && below > 0.2f && below < 1.0f;
-            if (typing) {
+            if (typing && metaKb) g_rh.kbUntil = nowMs() + 3500;
+            else if (typing) {
                 // el centro: entre las palmas y las puntas de los índices (ahí están las teclas), 3 cm más abajo
                 float c[3] = {(a.x + b.x) / 2, midY - 0.03f, (a.z + b.z) / 2};
                 if (L.tipOk && R.tipOk) { c[0] = c[0] * 0.5f + (L.tip[0] + R.tip[0]) * 0.25f; c[2] = c[2] * 0.5f + (L.tip[2] + R.tip[2]) * 0.25f; }
@@ -4187,9 +4382,20 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         // o, la primera vez, donde suele estar un teclado: abajo y adelante tuyo (se corrige solo cuando se ven las manos)
         // (antes de suponerlo se esperan tus manos 1,5 s: al soltar los controles, el visor tarda un poco en verlas)
         if (!macTyping) g_rh.kbWaitAt = 0;
+        if (metaKb) {
+            // (se desliza suave si lo movés; si estaba supuesto o lejos, va directo —se esconde un instante y aparece ahí—)
+            const float ex = g_kbt.pos[0] - g_rh.kbPos[0], ez = g_kbt.pos[2] - g_rh.kbPos[2];
+            const bool jump = !g_rh.kbInit || g_rh.kbGuess || ex * ex + ez * ez > 0.3f * 0.3f;
+            const float k = jump ? 1.f : 0.25f;
+            if (jump && g_rh.kbInit && g_rh.kbShown) g_rh.kbFade = 0;
+            for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (g_kbt.pos[q] - g_rh.kbPos[q]) * k;
+            g_rh.kbYaw += remainderf(g_kbt.yaw - g_rh.kbYaw, 6.2831853f) * k;
+            g_rh.kbW += (g_kbt.w - g_rh.kbW) * k;
+            g_rh.kbInit = true; g_rh.kbGuess = false; g_rh.kbWaitAt = 0;
+        }
         if (macTyping && !typing) {
             float dx = g_rh.kbPos[0] - app.headPos[0], dz = g_rh.kbPos[2] - app.headPos[2];
-            const bool lost = !g_rh.kbInit || dx * dx + dz * dz > 1.2f * 1.2f;
+            const bool lost = !metaKb && (!g_rh.kbInit || dx * dx + dz * dz > 1.2f * 1.2f);
             if (lost && g_rh.kbWaitAt <= 0) g_rh.kbWaitAt = nowMs();
             if (lost && nowMs() - g_rh.kbWaitAt < 1500) { /* todavía no: esperando las manos */ }
             else if (lost) {
@@ -5650,6 +5856,11 @@ static void tornArrange(App &app) {
         }
     }
     const std::string msg = "{\"type\":\"tornpos\",\"torn\":[" + list + "]}";
+    {   // (para el registro: si hay ventanas sacadas y no se manda ninguna, por qué)
+        static std::string why0;
+        std::string why = ids.empty() ? "" : list.empty() ? "sacadas " + std::to_string(ids.size()) + ", ninguna a la vista" : "ok";
+        if (why != why0) { why0 = why; if (!why.empty()) sendLog("[ventanas] Lugar de las sacadas: %s · %s", why.c_str(), msg.c_str()); }
+    }
     if (msg == sent && nowMs() - sentAt < 5000) return;
     if (list.empty() && sent.empty()) return;
     sent = list.empty() ? "" : msg; sentAt = nowMs();
@@ -5836,7 +6047,7 @@ static void drawQuad(App &app, const float v[20]) {
 }
 
 struct Bar { float c[3], ax[3], ay[3], hw, hh; bool hot; float a = 0.4f; float col = 1.f; float soft = 0.f; bool pill = false;
-             bool arc = false; float arcR = 0, arcT = 0; };   // (arc: un cuarto de círculo de radio arcR y medio grosor arcT, en fracción de hw)
+             bool arc = false; float arcR = 0, arcT = 0; bool ring = false; };   // (ring: el indicador de la perilla; soft, cuánto)   // (arc: un cuarto de círculo de radio arcR y medio grosor arcT, en fracción de hw)
 
 // ---------------------------------------------------------------------------
 // Manos: cada control se ve como un objeto (control remoto, celular, banana o lápiz), armado con cajitas.
@@ -7405,7 +7616,10 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             for (int a = 0; a < 3; a++) q[j * 5 + a] = b.c[a] + b.ax[a] * cr[j][0] * b.hw + b.ay[a] * cr[j][1] * b.hh;
             q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
         }
-        if (b.arc) {
+        if (b.ring) {
+            glUniform1f(app.uRound, 7);
+            glUniform1f(app.uSoft, b.soft);
+        } else if (b.arc) {
             glUniform1f(app.uRound, 4);
             glUniform1f(app.uAspect, b.arcR);
             glUniform1f(app.uSoft, b.arcT);
@@ -9287,7 +9501,7 @@ static void dialHideUpdate(App &app, const XrView *views, bool active) {
     if (!want && g_dialPt) sendLog("[perilla] Tu cuarto fuera de la vista: ambiente al 100%% y passthrough pausado (perilla en %.0f%%)", bl * 100);
     g_dialPt = want;
     // el porcentaje vuelve cuando el passthrough ya está andando (un poquito después, que llegue su primera imagen)
-    const bool hid = !want || !app.ptRunning || t - ptSince < 120;
+    const bool hid = !want || !app.ptRunning || t - ptSince < 50;   // (con 120 el registro daba ~140 ms: casi todo era esta espera, y a veces llegaba tarde)
     if (g_dialHidden.load() && !hid && pend > 0) {
         sendLog("[perilla] Vuelve tu cuarto: el passthrough tardó %.0f ms%s", t - pend, seen ? " (llegó tarde: ya se veía)" : "");
         pend = 0;
@@ -9303,7 +9517,7 @@ static void dialHideUpdate(App &app, const XrView *views, bool active) {
     }
 }
 
-/// El indicador de la perilla (VRmin OS): una píldora chiquita que se llena con el porcentaje, debajo de donde se abre
+/// El indicador de la perilla (VRmin OS): un anillo difuminado que se llena con el porcentaje, debajo de donde se abre
 /// el ambiente (hacia donde mirabas al apretar el grip). Aparece al girarla y se va 1 s después de soltarla.
 static void dialGauge(App &app, std::vector<Bar> &bars, float dt) {
     static float k = 0;
@@ -9323,26 +9537,10 @@ static void dialGauge(App &app, std::vector<Bar> &bars, float dt) {
     for (int a = 0; a < 3; a++) toEye[a] /= std::max(1e-3f, l);
     float ay[3] = {ax[1] * toEye[2] - ax[2] * toEye[1], ax[2] * toEye[0] - ax[0] * toEye[2], ax[0] * toEye[1] - ax[1] * toEye[0]};
     if (dot3(ay, up) < 0) for (float &v : ay) v = -v;
-    const float hw = 0.055f, hh = 0.010f, pad = 0.0035f, fr = g_envBlend.load();
-    Bar bg;
-    for (int a = 0; a < 3; a++) { bg.c[a] = c[a]; bg.ax[a] = ax[a]; bg.ay[a] = ay[a]; }
-    bg.hot = false; bg.pill = true; bg.hw = hw; bg.hh = hh; bg.col = 0.08f; bg.a = 0.55f * k;
-    bars.push_back(bg);
-    // lo lleno: desde la izquierda (tu cuarto) hasta el porcentaje (el ambiente)
-    const float iw = hw - pad, ih = hh - pad, fw = std::max(ih, iw * fr);
-    if (fr > 0.005f) {
-        Bar f = bg;
-        f.hw = fw; f.hh = ih; f.col = 1.f; f.a = 0.92f * k;
-        for (int a = 0; a < 3; a++) f.c[a] = c[a] + ax[a] * (fw - iw);
-        bars.push_back(f);
-    }
-    // marquitas cada 25 %, para leerla de un vistazo
-    for (int i = 1; i <= 3; i++) {
-        Bar x = bg;
-        x.hw = x.hh = 0.0011f; x.col = i * 0.25f < fr ? 0.25f : 0.85f; x.a = 0.6f * k;
-        for (int a = 0; a < 3; a++) x.c[a] = c[a] + ax[a] * (-iw + 2 * iw * i * 0.25f);
-        bars.push_back(x);
-    }
+    Bar g;
+    for (int a = 0; a < 3; a++) { g.c[a] = c[a]; g.ax[a] = ax[a]; g.ay[a] = ay[a]; }
+    g.hot = false; g.ring = true; g.hw = g.hh = 0.04f; g.col = 1.f; g.a = 0.95f * k; g.soft = g_envBlend.load();
+    bars.push_back(g);
 }
 
 /// La perilla con los controles: mantené el grip izquierdo y mové el joystick izquierdo arriba (más ambiente) o abajo
@@ -13406,6 +13604,7 @@ static void renderFrame(App &app) {
 static void pollXrEvents(App &app) {
     XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
     while (xrPollEvent(app.instance, &ev) == XR_SUCCESS) {
+        if (kbTrackEvent(app, ev)) { ev = {XR_TYPE_EVENT_DATA_BUFFER}; continue; }
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             auto *sc = (XrEventDataSessionStateChanged *)&ev;
             app.state = sc->state;
