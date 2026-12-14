@@ -7573,7 +7573,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     g_gtHands.begin();
     drawCamHands(app, e, VP, eye);
     g_gtHands.end();
-    const float right[3] = {V[0], V[4], V[8]}, up[3] = {V[1], V[5], V[9]};
 
     glUseProgram(app.lineProg);
     glUniformMatrix4fv(app.uVP, 1, GL_FALSE, VP);
@@ -7659,7 +7658,10 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
     for (int i = 0; i < nr; i++) {
         const Ray &r = rays[i];
         if (r.hand >= 0 && r.hand != app.activeHand) continue;   // el láser solo sale de una mano
-        if (r.mouse || r.gaze) {   // VRmin OS: el mouse de la Mac (o mirar y pellizcar): un puntito blanco donde apunta (sin rayo, como el puntero de visionOS)
+        // VRmin OS: los controles y las manos, con el mismo puntero que el mouse de la Mac: un puntito blanco donde apuntan,
+        // sin rayo (como en visionOS). Escribiendo, o sobre una pantalla que no tocan, no se ve.
+        if (!r.mouse && !r.gaze && (r.hidden || r.quiet || (g_laserNoTouch && !r.hit))) continue;
+        {
             const float rr2[3] = {V[0], V[4], V[8]}, uu2[3] = {V[1], V[5], V[9]};
             float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
             float k = 0.0045f * std::max(0.6f, r.len);
@@ -7680,57 +7682,6 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             glUniform1f(app.uRound, 1);
             glUniform4f(app.uCol, 1, 1, 1, r.hit ? 0.9f : 0.55f);
             drawQuad(app, q);
-            continue;
-        }
-        if (g_laserNoTouch && !r.hit) continue;                    // sin tocar pantallas: solo se ve sobre el menú
-        if (r.hidden || r.quiet) continue;                          // sobre una pantalla que el láser no toca, o escribiendo
-        float toEye[3] = {eye[0] - r.o[0], eye[1] - r.o[1], eye[2] - r.o[2]};
-        // Ancho perpendicular al rayo y a la mirada (siempre se ve de frente)
-        float sd[3] = {r.d[1] * toEye[2] - r.d[2] * toEye[1], r.d[2] * toEye[0] - r.d[0] * toEye[2], r.d[0] * toEye[1] - r.d[1] * toEye[0]};
-        float sl = sqrtf(dot3(sd, sd));
-        if (sl < 1e-5f) continue;
-        // Intensidad: más intensa = más opaca y un poco más gruesa
-        const float gain = g_laserGain.load();
-        const float hw = 0.0025f * (0.75f + 0.25f * std::min(gain, 1.7f));
-        for (float &c : sd) c = c / sl * hw;
-        float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
-        float v[20] = {
-            r.o[0] - sd[0], r.o[1] - sd[1], r.o[2] - sd[2], 0, 0,
-            r.o[0] + sd[0], r.o[1] + sd[1], r.o[2] + sd[2], 1, 0,
-            tip[0] - sd[0], tip[1] - sd[1], tip[2] - sd[2], 0, 1,
-            tip[0] + sd[0], tip[1] + sd[1], tip[2] + sd[2], 1, 1,
-        };
-        glUniform1f(app.uRound, 0);
-        // Color: clásico (blanco y ámbar al apuntar a algo) o uno fijo, más fuerte al apuntar a algo
-        // El color elegido (ámbar = el clásico); sin apuntar a una pantalla o ventana, la mitad de opaco
-        const float *col = accentRGB();
-        float alpha = (r.hit ? 0.9f : 0.45f) * gain;
-        glUniform4f(app.uCol, col[0], col[1], col[2], std::min(1.f, alpha));
-        drawQuad(app, v);
-        if (r.hit) {
-            // Puntero: un punto redondo donde toca el rayo, un poquito hacia adelante del panel. Crece sobre lo que se
-            // puede tocar (lo dice la parte Java) y «late» al apretar.
-            static float grow = 0;
-            static double lastG = 0;
-            double gn = nowMs();
-            float gdt = lastG > 0 ? std::min(0.1f, (float)(gn - lastG) / 1000.f) : 0.f;
-            lastG = gn;
-            grow += ((g_pointClickable.load() ? 1.f : 0.f) - grow) * std::min(1.f, gdt * 14.f);
-            float c[3] = {tip[0] - r.d[0] * 0.004f, tip[1] - r.d[1] * 0.004f, tip[2] - r.d[2] * 0.004f};
-            const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-            auto disc = [&](float k, float a) {
-                float q[20];
-                for (int j = 0; j < 4; j++) {
-                    for (int b = 0; b < 3; b++) q[j * 5 + b] = c[b] + (right[b] * cr[j][0] + up[b] * cr[j][1]) * k;
-                    q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
-                }
-                glUniform1f(app.uRound, 1);
-                glUniform4f(app.uCol, 1, 1, 1, a);
-                drawQuad(app, q);
-            };
-            float px = r.hand >= 0 ? (float)((gn - app.pressAt[r.hand]) / 380.0) : 1.f;
-            if (px >= 0.f && px < 1.f) disc(0.011f * (1.3f + 2.2f * px), 0.45f * (1.f - px) * (1.f - px));
-            disc(0.011f * (1.f + 0.45f * grow), 1.f);
         }
     }
     // Viñeta al moverte: bordes oscuros (centrados en el centro óptico de cada ojo)
@@ -10456,6 +10407,24 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         }
         // VRmin OS: tocaste en el aire (sin ninguna ventana): se cierran el centro de control y las ventanitas, como en visionOS
         if (pressed && hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !r.hidden && noTouchT > 1e8f) javaClose(-1);
+        // VRmin OS: clic derecho del mouse fuera de toda ventana: abre o cierra el Inicio (como el botón ≡ del control), así
+        // se usa casi todo con el mouse, sin controles ni manos
+        if (r.mouse) {
+            static bool rightWas = false;
+            const bool right = (g_mouseBtn & 2) != 0;
+            if (right && !rightWas && hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !r.hidden && noTouchT > 1e8f) {
+                float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
+                float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+                if (l < 1e-3f) { f[0] = 0; f[2] = -1; l = 1; }
+                g_watchWorld[0] = app.headPos[0] + f[0] / l * 0.55f;
+                g_watchWorld[1] = app.headPos[1] - 0.35f;
+                g_watchWorld[2] = app.headPos[2] + f[2] / l * 0.55f;
+                g_watchNowOk = false;
+                javaWatch();
+                sendLog("VRmin OS: clic derecho del mouse en el aire: Inicio");
+            }
+            rightWas = right;
+        }
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)
         if (hp.down >= 0) {
