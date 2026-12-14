@@ -1475,6 +1475,13 @@ Java_org_questvrbridge_client_VrActivity_nativeSetLight(JNIEnv *, jclass, jfloat
 static std::atomic<float> g_envBlend{1.f};
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetEnvBlend(JNIEnv *, jclass, jfloat b) { g_envBlend = std::min(1.f, std::max(0.f, (float)b)); }
+// VRmin OS: con la perilla a medias, mientras tu cuarto queda fuera de la vista el ambiente pasa al 100 % sin que se
+// note y el passthrough de Meta se pausa (es de lo que más gasta); al girar hacia tu cuarto vuelve antes de que se vea
+static std::atomic<bool> g_dialHidden{false};
+static double g_dialGaugeAt = 0;      // (la última vez que se giró la perilla: para el indicador)
+static bool g_dialPt = true;          // (la perilla necesita el passthrough: tu cuarto se ve o está por verse)
+static bool g_dialHolding = false;    // (girando la perilla con el control: ahí no se oculta nada)
+static float dialShown() { return g_dialHidden.load() ? 1.f : g_envBlend.load(); }
 // VRmin OS: el brillo del lugar y de tu cuarto (Centro de control), para ver una película. Las ventanas, tus manos y tu
 // teclado no cambian
 static std::atomic<float> g_envDim{1.f};
@@ -4731,7 +4738,7 @@ static void drawCamHands(App &app, int e, const float VP[16], const float eye[3]
         // (durante un juego el juego tapa el passthrough: ahí las manos van en todos lados, no solo sobre las pantallas)
         // tu cuarto real a la vista (passthrough, o un lugar con la perilla por debajo del 100%): ahí tus manos reales ya
         // se ven, así que la mano dibujada solo va delante de una pantalla; donde se ve el lugar, sí se dibuja
-        const float bl = g_envBlend.load();
+        const float bl = dialShown();
         const bool only = (g_env == 3 || bl < 0.999f) && app.hasPassthrough && !g_inGameNow;
         glUniform1f(cOnlyOver, only ? 1.f : 0.f);
         glUniform3fv(glGetUniformLocation(g_camProg, "dialFwd"), 1, app.dialFwd);
@@ -4870,7 +4877,7 @@ static double g_metaPtAt = 0;   // VRmin OS: la última vez que el passthrough d
 static std::atomic<int> g_pwrPtWhy{0};   // (por qué está prendido: 1 transición · 2 manos sin las cámaras de VRmin · 4 tu cuarto · 8 perilla · 16 teclado · 32 Pico MR)
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
-    char m[340];
+    char m[400];
     const float bl = g_envBlend.load();
     char pt[48] = "no";
     if (g_pwrPt.load()) {
@@ -4878,9 +4885,9 @@ Java_org_questvrbridge_client_VrActivity_nativePowerInfo(JNIEnv *env, jclass) {
         snprintf(pt, sizeof pt, "sí (%s%s%s%s%s%s)", w & 1 ? "transición " : "", w & 2 ? "manos " : "", w & 4 ? "cuarto " : "",
                  w & 8 ? "perilla " : "", w & 16 ? "teclado " : "", w & 32 ? "MR " : "");
     }
-    snprintf(m, sizeof m, "visor %d Hz · procesador %s · lugar %s · perilla %.0f%% · passthrough %s · cámaras de manos %s · escritorio %u cuadros · juego %s",
+    snprintf(m, sizeof m, "visor %d Hz · procesador %s · lugar %s · perilla %.0f%%%s · passthrough %s · cámaras de manos %s · escritorio %u cuadros · juego %s",
              g_pwrHz.load(), g_pwrPerf.load() == XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT ? "ahorro" : "normal",
-             g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, pt,
+             g_env.load() == 3 || bl < 0.001f ? "sin dibujar" : "dibujado", bl * 100, g_dialHidden.load() ? " (al 100%: tu cuarto fuera de la vista)" : "", pt,
              !g_camActive ? "pausadas" : g_inGameNow ? "2" : "1", g_deskDecoded.load(), g_inGameNow ? "sí" : "no");
     return env->NewStringUTF(m);
 }
@@ -9239,6 +9246,105 @@ static void watchUpdate(int activeHand, XrTime time, const XrView &head, const R
     g_watchProg = armed ? looked / need : 0;
 }
 
+/// La perilla oculta (VRmin OS): con el ambiente a medias, tu cuarto está detrás tuyo (afuera del círculo). Si ningún
+/// rincón de lo que ves llega ahí, el ambiente pasa al 100 % —no cambia nada a la vista— y el passthrough de Meta se
+/// pausa. Al girar hacia tu cuarto se prende antes de que llegue a verse (con margen, y más si girás rápido) y recién
+/// cuando ya anda vuelve el porcentaje de la perilla. Se vuelve a ocultar después de 2 s sin mirar hacia allá.
+static void dialHideUpdate(App &app, const XrView *views, bool active) {
+    static double lastT = 0, lastNeed = 0, ptSince = 0, sumAt = 0, hidAcc = 0, pend = 0;
+    static float prevA = -1, vel = 0;
+    static bool ptPrev = false;
+    static int nBack = 0, nLate = 0;
+    const double t = nowMs();
+    const float dt = lastT > 0 ? (float)std::min(0.1, (t - lastT) / 1000.0) : 0.f;
+    lastT = t;
+    if (app.ptRunning && !ptPrev) ptSince = t;
+    ptPrev = app.ptRunning;
+    const float bl = g_envBlend.load();
+    // el ángulo (desde donde se abre el ambiente) del rincón de la vista que más se acerca a tu cuarto
+    float maxA = 0;
+    for (int e = 0; e < 2; e++) {
+        float m[9]; quatToMat(views[e].pose.orientation, m);
+        const float tx[2] = {tanf(views[e].fov.angleLeft), tanf(views[e].fov.angleRight)};
+        const float ty[2] = {tanf(views[e].fov.angleDown), tanf(views[e].fov.angleUp)};
+        for (int i = 0; i < 4; i++) {
+            float d[3] = {tx[i & 1], ty[i >> 1], -1.f}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + 1.f);
+            float w[3];
+            for (int k = 0; k < 3; k++) w[k] = (m[k] * d[0] + m[3 + k] * d[1] + m[6 + k] * d[2]) / l;
+            float c = w[0] * app.dialFwd[0] + w[1] * app.dialFwd[1] + w[2] * app.dialFwd[2];
+            maxA = std::max(maxA, acosf(std::min(1.f, std::max(-1.f, c))));
+        }
+    }
+    if (prevA >= 0 && dt > 0) vel += ((maxA - prevA) / dt - vel) * std::min(1.f, dt * 15.f);
+    prevA = maxA;
+    // desde acá tu cuarto se empieza a ver (el borde del círculo es suave: 0,75 de ancho, igual que applyDial)
+    const float edge = bl * ((float)M_PI + 0.8f) - 0.65f;
+    const bool seen = maxA > edge;
+    const bool soon = maxA + std::max(0.f, vel) * 0.35f + 0.2f > edge;   // (lo que vas a ver en un tercio de segundo, más un margen)
+    if (!active || bl >= 0.999f || g_dialHolding || soon) lastNeed = t;
+    const bool want = t - lastNeed < 2000;
+    if (want && !g_dialPt && active) { nBack++; pend = t; }
+    if (!want && g_dialPt) sendLog("[perilla] Tu cuarto fuera de la vista: ambiente al 100%% y passthrough pausado (perilla en %.0f%%)", bl * 100);
+    g_dialPt = want;
+    // el porcentaje vuelve cuando el passthrough ya está andando (un poquito después, que llegue su primera imagen)
+    const bool hid = !want || !app.ptRunning || t - ptSince < 120;
+    if (g_dialHidden.load() && !hid && pend > 0) {
+        sendLog("[perilla] Vuelve tu cuarto: el passthrough tardó %.0f ms%s", t - pend, seen ? " (llegó tarde: ya se veía)" : "");
+        pend = 0;
+    }
+    if (hid && seen && active && bl < 0.999f && want) { nLate++; }
+    g_dialHidden = hid && active && bl < 0.999f;
+    if (g_dialHidden.load()) hidAcc += dt;
+    if (sumAt == 0) sumAt = t;
+    if (t - sumAt > 60000) {
+        if (hidAcc > 0 || nBack > 0)
+            sendLog("[perilla] Último minuto: oculta el %.0f%% del tiempo · volvió tu cuarto %d veces · cuadros tarde %d", hidAcc / ((t - sumAt) / 1000.0) * 100, nBack, nLate);
+        sumAt = t; hidAcc = 0; nBack = 0; nLate = 0;
+    }
+}
+
+/// El indicador de la perilla (VRmin OS): una píldora chiquita que se llena con el porcentaje, debajo de donde se abre
+/// el ambiente (hacia donde mirabas al apretar el grip). Aparece al girarla y se va 1 s después de soltarla.
+static void dialGauge(App &app, std::vector<Bar> &bars, float dt) {
+    static float k = 0;
+    static float c[3], ax[3];
+    const bool on = g_dialGaugeAt > 0 && (g_dialHolding || nowMs() - g_dialGaugeAt < 1000);
+    if (on && k < 0.01f) {   // (se ubica una vez al aparecer: quieta en el mundo, no sigue tu cabeza)
+        const float *f = app.dialFwd;
+        for (int a = 0; a < 3; a++) c[a] = app.headPos[a] + f[a] * 1.1f;
+        c[1] = app.headPos[1] - 0.30f;
+        ax[0] = -f[2]; ax[1] = 0; ax[2] = f[0];
+    }
+    k += ((on ? 1.f : 0.f) - k) * std::min(1.f, dt * (on ? 14.f : 6.f));
+    if (k < 0.01f) return;
+    // de frente a vos: un poco inclinada hacia arriba, hacia tus ojos
+    float up[3] = {0, 1, 0}, toEye[3] = {app.headPos[0] - c[0], app.headPos[1] - c[1], app.headPos[2] - c[2]};
+    float l = sqrtf(dot3(toEye, toEye));
+    for (int a = 0; a < 3; a++) toEye[a] /= std::max(1e-3f, l);
+    float ay[3] = {ax[1] * toEye[2] - ax[2] * toEye[1], ax[2] * toEye[0] - ax[0] * toEye[2], ax[0] * toEye[1] - ax[1] * toEye[0]};
+    if (dot3(ay, up) < 0) for (float &v : ay) v = -v;
+    const float hw = 0.055f, hh = 0.010f, pad = 0.0035f, fr = g_envBlend.load();
+    Bar bg;
+    for (int a = 0; a < 3; a++) { bg.c[a] = c[a]; bg.ax[a] = ax[a]; bg.ay[a] = ay[a]; }
+    bg.hot = false; bg.pill = true; bg.hw = hw; bg.hh = hh; bg.col = 0.08f; bg.a = 0.55f * k;
+    bars.push_back(bg);
+    // lo lleno: desde la izquierda (tu cuarto) hasta el porcentaje (el ambiente)
+    const float iw = hw - pad, ih = hh - pad, fw = std::max(ih, iw * fr);
+    if (fr > 0.005f) {
+        Bar f = bg;
+        f.hw = fw; f.hh = ih; f.col = 1.f; f.a = 0.92f * k;
+        for (int a = 0; a < 3; a++) f.c[a] = c[a] + ax[a] * (fw - iw);
+        bars.push_back(f);
+    }
+    // marquitas cada 25 %, para leerla de un vistazo
+    for (int i = 1; i <= 3; i++) {
+        Bar x = bg;
+        x.hw = x.hh = 0.0011f; x.col = i * 0.25f < fr ? 0.25f : 0.85f; x.a = 0.6f * k;
+        for (int a = 0; a < 3; a++) x.c[a] = c[a] + ax[a] * (-iw + 2 * iw * i * 0.25f);
+        bars.push_back(x);
+    }
+}
+
 /// La perilla con los controles: mantené el grip izquierdo y mové el joystick izquierdo arriba (más ambiente) o abajo
 /// (más tu cuarto). Cada 10 % el control da un toquecito. El círculo se abre hacia donde mirabas al apretar el grip.
 static void dialInput(App &app, XrTime time, const XrView &head) {
@@ -9255,12 +9361,14 @@ static void dialInput(App &app, XrTime time, const XrView &head) {
         if (l > 1e-3f) { app.dialFwd[0] = fx / l; app.dialFwd[1] = 0; app.dialFwd[2] = fz / l; }
     }
     if (!grip && holding) { holding = false; if (moved) javaEnvBlend(g_envBlend.load()); }
+    g_dialHolding = holding;
+    if (holding && moved) g_dialGaugeAt = nowMs();   // (el indicador: mientras la girás, y un ratito después)
     if (!holding) return;
     float y = getVec2(app, app.aStick, 0).y;
     if (fabsf(y) < 0.2f) return;
     float b0 = g_envBlend.load(), b = std::min(1.f, std::max(0.f, b0 + (y > 0 ? 1.f : -1.f) * (fabsf(y) - 0.2f) / 0.8f * 0.6f * dt));
     if ((int)(b * 10) != (int)(b0 * 10) || (b != b0 && (b == 0.f || b == 1.f))) uiPulse(0, 0.15f, 8);
-    if (b != b0) { g_envBlend = b; moved = true; }
+    if (b != b0) { g_envBlend = b; moved = true; g_dialGaugeAt = nowMs(); }
 }
 
 /// VRmin OS, como visionOS: mirá la palma de tu mano (hacia vos) y aparece un puntito arriba de ella; juntá el pulgar
@@ -10378,6 +10486,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     }
     if (!g_inGameNow) palmMenuUpdate(app, time, head);
     if (!g_inGameNow) dialInput(app, time, head);
+    if (!g_inGameNow) dialGauge(app, bars, barDt);
     if (false) {   // (manos dibujadas y reloj: reemplazados por las manos reales)
         watchUpdate(app.activeHand, time, head, rays, nr);
         static XrTime lastT = 0;
@@ -11409,7 +11518,7 @@ void main() {
         }
     }
     {   // (la perilla a medias: lo que queda afuera del círculo —tu cuarto— no se dibuja; el mismo ángulo que applyDial)
-        const float bl = g_envBlend.load();
+        const float bl = dialShown();
         glUniform3fv(glGetUniformLocation(P, "dialF"), 1, app.dialFwd);
         glUniform1f(glGetUniformLocation(P, "dialA"), bl < 0.999f && app.hasPassthrough ? bl * ((float)M_PI + 0.8f) + 0.02f : 100.f);
     }
@@ -12576,6 +12685,7 @@ static void renderFrame(App &app) {
     }
     float reveal = revealAmount(app);
     const float cross = crossAmount(app);
+    dialHideUpdate(app, views, app.hasPassthrough && !showVideo && g_env != 3 && reveal >= 1.f && cross >= 1.f && !g_loadingNow);
     if (app.hasPassthrough) {
         // El cuarto real hace falta durante la transición, y en la sala para ver tus manos reales (y en un juego, con
         // «Manos reales en el juego», cuando la cámara de VRmin no da imágenes: las manos con el passthrough de Meta)
@@ -12591,7 +12701,7 @@ static void renderFrame(App &app) {
         const bool kbByCam = g_realHands && g_camEver;
         const bool gameHandsPt = g_inGameNow && g_gameHands && camMissing;
         const int why = (reveal < 1.f ? 1 : 0) | (g_rh.ok && g_realHands && (!showVideo || gameHandsPt) && camMissing ? 2 : 0)
-                      | (g_env == 3 && !showVideo ? 4 : 0) | (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f ? 8 : 0)
+                      | (g_env == 3 && !showVideo ? 4 : 0) | (!showVideo && g_env != 3 && g_envBlend.load() < 0.999f && g_dialPt ? 8 : 0)
                       | (!showVideo && g_kbWant && !kbByCam ? 16 : 0) | (g_mrOn.load() && showVideo ? 32 : 0);   // (32: Pico, un juego en realidad mixta)
         g_pwrPtWhy = why;
         bool need = why != 0;
@@ -12726,12 +12836,12 @@ static void renderFrame(App &app) {
             glViewport(0, 0, rw, rh);
             if (e == 0) roomT0 = nowMs();
             // (con la perilla en 0% se ve solo tu cuarto: el lugar no se dibuja, gasta mucha batería)
-            const bool dialOut = g_envBlend.load() < 0.001f && app.hasPassthrough && reveal >= 1.f && cross >= 1.f;
+            const bool dialOut = dialShown() < 0.001f && app.hasPassthrough && reveal >= 1.f && cross >= 1.f;
             if (dialOut) { glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); }
             else { g_gtPlace.begin(); renderRoom(app, views[e], haveTv ? &tvInfo : nullptr); g_gtPlace.end(); }
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
             else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
-            float bl = g_envBlend.load();
+            float bl = dialShown();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
             if (g_rh.kbShown && app.hasPassthrough && app.ptRunning && !(g_camEver && g_camMode)) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado (si las cámaras de VRmin no andan)
             if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo del Centro de control
@@ -12791,7 +12901,7 @@ static void renderFrame(App &app) {
     const XrCompositionLayerBaseHeader *layers[MAXL] = { (XrCompositionLayerBaseHeader *)&layer };
     uint32_t nLayers = 1;
     XrCompositionLayerPassthroughFB ptl{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
-    const bool ptFrame = ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && g_envBlend.load() < 0.999f) || (app.anchor && g_rh.kbShown && app.ptRunning)) && !showVideo)
+    const bool ptFrame = ((reveal < 1.f || (g_env == 3 && app.anchor) || (app.anchor && dialShown() < 0.999f) || (app.anchor && g_rh.kbShown && app.ptRunning)) && !showVideo)
                          || (showVideo && g_mrOn.load() && app.hasAlphaBlend);   // (Pico: un juego en realidad mixta)
     if (ptFrame) {
         layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
@@ -13149,7 +13259,7 @@ static void renderFrame(App &app) {
     if (g_rh.h[0].active || g_rh.h[1].active || g_ctlInUse) handsSeen = nowMs();
     // (con tu cuarto a la vista, tus manos ya se ven solas: la cámara solo hace falta con una mano cerca de una ventana)
     static double overSeen = 0;
-    const bool roomOnly = (g_env == 3 || g_envBlend.load() < 0.001f) && app.hasPassthrough && !g_inGameNow;
+    const bool roomOnly = (g_env == 3 || dialShown() < 0.001f) && app.hasPassthrough && !g_inGameNow;
     if (roomOnly && app.haveEye) {
         std::lock_guard<std::mutex> lk(g_uiLock);
         for (int sd = 0; sd < 2; sd++) {
