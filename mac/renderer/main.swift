@@ -4031,7 +4031,7 @@ final class VirtualMonitor {
     func forceRetina() -> Bool {
         let id = displayID, w = Int(pixels.width), h = Int(pixels.height)
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
-        guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode] else { return }
+        guard id != 0, let all = CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode] else { return false }
         // (ese tamaño en puntos al doble de píxeles; si no está, el modo Retina más grande que haya)
         let retina = all.filter { $0.pixelWidth == $0.width * 2 }
         guard let pick = retina.first(where: { $0.width == w && $0.height == h }) ?? retina.max(by: { $0.width < $1.width }) else {
