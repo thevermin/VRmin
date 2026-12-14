@@ -1035,6 +1035,12 @@ static float jsonNum(const std::string &t, const char *key) {
     size_t p = t.find(key);
     return p == std::string::npos ? 0.f : (float)atof(t.c_str() + p + strlen(key));
 }
+/// Un número de ventana o pantalla, entero (con jsonNum, en float, los grandes —las pantallas, 0x4000_0000 + su número—
+/// perdían los últimos dígitos: 1073741928 llegaba como 1073741952 y la ventana sacada no se encontraba)
+static int jsonId(const std::string &t, const char *key) {
+    size_t p = t.find(key);
+    return p == std::string::npos ? 0 : (int)strtoll(t.c_str() + p + strlen(key), nullptr, 10);
+}
 // Vibración que pide el juego (llega por la red, se aplica en el próximo cuadro). dur en ms (< 0 = la mínima),
 // amp 0..1 (0 = parar), freq en Hz (0 = la del control).
 struct Haptic { bool pending = false; float dur = 0, amp = 0, freq = 0; };
@@ -1835,7 +1841,7 @@ static void curMessage(const std::string &t) {
         g_cur.on = jsonNum(t, "\"on\":") > 0.5f;
         if (g_cur.on) {
             g_cur.u = jsonNum(t, "\"u\":"); g_cur.v = jsonNum(t, "\"v\":");
-            g_cur.win = (int)jsonNum(t, "\"win\":"); g_cur.ww = jsonNum(t, "\"ww\":");   // (en una ventana sacada: su número y su ancho en puntos)
+            g_cur.win = jsonId(t, "\"win\":"); g_cur.ww = jsonNum(t, "\"ww\":");   // (en una ventana sacada: su número y su ancho en puntos)
         }
         return;
     }
@@ -2219,7 +2225,7 @@ static void networkLoop() {
                              || t.find("\"type\":\"tear\"") != std::string::npos || t.find("\"type\":\"files\"") != std::string::npos
                              ) {
                         if (t.find("\"type\":\"tear\"") != std::string::npos) {
-                            g_tearId = (int)jsonNum(t, "\"id\":"); g_tearUntil = nowMs() + 4000;
+                            g_tearId = jsonId(t, "\"id\":"); g_tearUntil = nowMs() + 4000;
                             std::lock_guard<std::mutex> tl(g_tornLock); g_torn.insert(g_tearId.load());
                         }
                         javaPacket(buf.data(), n);
@@ -2233,7 +2239,7 @@ static void networkLoop() {
                             g_mouseU = (float)jsonNum(t, "\"u\":"); g_mouseV = (float)jsonNum(t, "\"v\":");
                             g_mouseDeskW = std::max(100.f, (float)jsonNum(t, "\"w\":"));
                             g_mouseOnMon = t.find("\"mon\":true") != std::string::npos;
-                            g_mouseWin = t.find("\"win\":") != std::string::npos ? (int)jsonNum(t, "\"win\":") : 0;
+                            g_mouseWin = t.find("\"win\":") != std::string::npos ? jsonId(t, "\"win\":") : 0;
                             g_mouseEnterReq = true; g_mouseDX = g_mouseDY = g_mouseScroll = 0; g_mouseBtn = 0; g_mouseOn = true;
                             LOGI("VRmin OS mouse: entra u=%.3f v=%.3f w=%.0f", g_mouseU, g_mouseV, g_mouseDeskW);
                             sendLog("VRmin OS: el mouse entró al visor (u %.2f, v %.2f)", g_mouseU, g_mouseV);
@@ -2795,10 +2801,12 @@ void main() {
         vec2 p = uv * 2.0 - 1.0;
         float r = length(p), turn = fract(atan(p.x, p.y) / 6.2831853 + 1.0);
         float fill = soft > 0.995 ? 1.0 : 1.0 - smoothstep(soft - 0.035, soft + 0.035, turn);
-        float ring = exp(-pow((r - 0.68) / 0.13, 2.0));
-        float glow = exp(-pow((r - 0.68) / 0.30, 2.0)) * 0.35 * fill;
-        float lit = clamp((0.16 + 0.84 * fill) * ring + glow, 0.0, 1.0) * (1.0 - smoothstep(0.85, 1.0, r));
-        float dark = 0.30 * (1.0 - smoothstep(0.35, 0.95, r));
+        // (el anillo, a media distancia del borde del cuadrado: su luz se apaga del todo antes de llegar; si no, se
+        //  cortaba contra un borde invisible)
+        float ring = exp(-pow((r - 0.45) / 0.065, 2.0));
+        float glow = exp(-pow((r - 0.45) / 0.16, 2.0)) * 0.4 * fill;
+        float lit = clamp((0.16 + 0.84 * fill) * ring + glow, 0.0, 1.0);
+        float dark = 0.28 * (1.0 - smoothstep(0.15, 0.6, r));
         color = vec4(col.rgb * lit, lit + dark * (1.0 - lit)) * a; return;
     }
     if (roundShape > 5.5) {   // (VRmin OS: el vidrio: claro afuera, se apaga hacia adentro; el borde de afuera, suave —soft es dónde está—)
@@ -2991,7 +2999,8 @@ static bool kbTrackEvent(App &app, const XrEventDataBuffer &ev) {
         if (r->handle != g_kbt.tr) return true;
         if (XR_FAILED(r->result)) {
             // (XR_ERROR_INITIALIZATION_FAILED: está apagado en Configuración; se prueba de nuevo en un rato)
-            sendLog("[teclado] El visor no busca teclados (%d): Configuración → Dispositivos → Teclado → rastreo", (int)r->result);
+            static XrResult lastErr = XR_SUCCESS;
+            if (r->result != lastErr) { lastErr = r->result; sendLog("[teclado] El visor no busca teclados (%d): Configuración → Dispositivos → Teclado → rastreo (se sigue probando cada 20 s)", (int)r->result); }
             g_kbt.tr = XR_NULL_HANDLE; g_kbt.state = -1; g_kbt.retryAt = nowMs() + 20000;
             return true;
         }
@@ -9555,7 +9564,7 @@ static void dialGauge(App &app, std::vector<Bar> &bars, float dt) {
     if (dot3(ay, up) < 0) for (float &v : ay) v = -v;
     Bar g;
     for (int a = 0; a < 3; a++) { g.c[a] = c[a]; g.ax[a] = ax[a]; g.ay[a] = ay[a]; }
-    g.hot = false; g.ring = true; g.hw = g.hh = 0.04f; g.col = 1.f; g.a = 0.95f * k; g.soft = g_envBlend.load();
+    g.hot = false; g.ring = true; g.hw = g.hh = 0.032f; g.col = 1.f; g.a = 0.95f * k; g.soft = g_envBlend.load();
     bars.push_back(g);
 }
 

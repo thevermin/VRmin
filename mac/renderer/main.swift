@@ -647,7 +647,10 @@ final class WindowTear {
         guard n < Self.maxTorn else { print("[ventanas] Ya hay \(Self.maxTorn) ventanas sacadas: «\(d.app)» queda en la Mac"); return true }
         // su pantalla: del tamaño de la ventana, con la barra de menú arriba
         let slot = (0..<Self.maxTorn).first { s in !torn.values.contains { $0.vm.serial == 0x0500 + UInt32(s) } } ?? 0
-        let W = UInt32(f.width.rounded()) & ~1, H = UInt32((f.height + Self.menuH).rounded()) & ~1
+        // (nunca más grande que la pantalla de la Mac: una ventana que había quedado enorme —Finder, de 1840 puntos en una
+        //  pantalla de 1358— salía como una pantalla ultrawide)
+        let m = CGDisplayBounds(CGMainDisplayID())
+        let W = UInt32(min(f.width, m.width).rounded()) & ~1, H = UInt32((min(f.height, m.height - Self.menuH) + Self.menuH).rounded()) & ~1
         let vm = VirtualMonitor(name: "VRmin: \(d.app)", product: 5 + UInt32(slot), maxW: 3840, maxH: 2400, height: H)
         vm.alone = true; vm.serial = 0x0500 + UInt32(slot)
         vm.fixedSize = (W, H)
@@ -713,7 +716,7 @@ final class WindowTear {
             let o = CGPoint(x: min(max(t.origin.x, m.minX), m.maxX - 200), y: min(max(t.origin.y, m.minY + 30), m.maxY - 120))
             _ = Self.move(t.win, pid: t.pid, to: o)
             if let w = Self.axWindow(t.win, pid: t.pid) {
-                var sz = t.size
+                var sz = CGSize(width: min(t.size.width, m.width), height: min(t.size.height, m.height - Self.menuH))   // (que no vuelva enorme)
                 if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
             }
             print("[ventanas] «\(t.app)» vuelve a la Mac")
