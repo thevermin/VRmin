@@ -1832,7 +1832,7 @@ static bool g_mouseEnterReq = false;
 static std::atomic<int> g_tearId{-1};
 static std::atomic<long long> g_tearUntil{0};
 // VRmin OS: el puntero del mouse de la Mac, dibujado acá (no viene en el video: así no tiene su demora)
-struct MacCursor { bool on = false; float u = 0, v = 0; int win = 0; float ww = 0; int w = 0, h = 0; float hx = 0, hy = 0, pw = 0, dw = 1; std::vector<uint8_t> px; bool dirty = false; };
+struct MacCursor { double movedAt = 0; bool on = false; float u = 0, v = 0; int win = 0; float ww = 0; int w = 0, h = 0; float hx = 0, hy = 0, pw = 0, dw = 1; std::vector<uint8_t> px; bool dirty = false; };
 static MacCursor g_cur;
 static std::mutex g_curLock;
 static void curMessage(const std::string &t) {
@@ -1840,7 +1840,9 @@ static void curMessage(const std::string &t) {
     if (t.find("\"type\":\"curimg\"") == std::string::npos) {
         g_cur.on = jsonNum(t, "\"on\":") > 0.5f;
         if (g_cur.on) {
-            g_cur.u = jsonNum(t, "\"u\":"); g_cur.v = jsonNum(t, "\"v\":");
+            const float u = jsonNum(t, "\"u\":"), v = jsonNum(t, "\"v\":");
+            if (u != g_cur.u || v != g_cur.v) g_cur.movedAt = nowMs();   // (estás usando el mouse de la Mac)
+            g_cur.u = u; g_cur.v = v;
             g_cur.win = jsonId(t, "\"win\":"); g_cur.ww = jsonNum(t, "\"ww\":");   // (en una ventana sacada: su número y su ancho en puntos)
         }
         return;
@@ -2245,7 +2247,7 @@ static void networkLoop() {
                             sendLog("VRmin OS: el mouse entró al visor (u %.2f, v %.2f)", g_mouseU, g_mouseV);
                         }
                         else if (t.find("\"btn\"") != std::string::npos) {
-                            int bit = jsonNum(t, "\"btn\":") == 2 ? 2 : 1;
+                            const int b = (int)jsonNum(t, "\"btn\":"), bit = b == 3 ? 4 : b == 2 ? 2 : 1;   // (3: el del medio)
                             if (t.find("\"down\":true") != std::string::npos) g_mouseBtn |= bit; else g_mouseBtn &= ~bit;
                         } else if (t.find("\"scroll\"") != std::string::npos) g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
                         else { g_mouseDX += (float)jsonNum(t, "\"dx\":"); g_mouseDY += (float)jsonNum(t, "\"dy\":"); }
@@ -6043,7 +6045,8 @@ static void updateDesk(App &app) {
     app.deskNew = true;
 }
 
-struct Ray { float o[3], d[3], len; bool hit; bool hidden = false, quiet = false, gaze = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false; };
+struct Ray { float o[3], d[3], len; bool hit; bool hidden = false, quiet = false, gaze = false; int hand = -1; XrPosef pose{}; float trig = 0, squeeze = 0; bool trigTouch = false, thumbTouch = false; bool mouse = false;
+            float alpha = 1.f; };   // (VRmin OS: el puntero de la mano, apagándose mientras usás el mouse o el teclado)
 
 /// Rayos de los dos controles hasta el panel que tocan (o 2,5 m si no tocan nada).
 static int computeRays(App &app, XrTime t, const PanelPose &pl, const PanelPose &pd, Ray rays[2]) {
@@ -7664,23 +7667,30 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         {
             const float rr2[3] = {V[0], V[4], V[8]}, uu2[3] = {V[1], V[5], V[9]};
             float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
-            float k = 0.0045f * std::max(0.6f, r.len);
+            // (como en visionOS: sobre algo que se puede tocar —un botón, una lista; lo dice la parte Java— crece un poco)
+            static float grow = 0;
+            static double growAt = 0;
+            { const double gn = nowMs(); const float gdt = growAt > 0 ? std::min(0.1f, (float)(gn - growAt) / 1000.f) : 0.f; growAt = gn;
+              grow += ((r.hit && g_pointClickable.load() ? 1.f : 0.f) - grow) * std::min(1.f, gdt * 14.f); }
+            float k = 0.0045f * std::max(0.6f, r.len) * (1.f + 0.4f * grow);
+            const float A = r.alpha;
             float q[20];
             const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-            // una sombrita suave abajo (sobre fondos blancos no se pierde)
+            // una sombrita suave abajo (sobre fondos blancos no se pierde) (redonda y apagada del todo antes del borde de su
+            // cuadrado: con la píldora de borde suave, la sombra llegaba al borde y se veía cortada)
             for (int j = 0; j < 4; j++) {
-                for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * (cr[j][1] - 0.25f)) * k * 2.1f;
+                for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * (cr[j][1] - 0.25f)) * k * 2.4f;
                 q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
             }
-            glUniform1f(app.uRound, 3); glUniform1f(app.uAspect, 1); glUniform1f(app.uSoft, 0.85f);
-            glUniform4f(app.uCol, 0, 0, 0, r.hit ? 0.45f : 0.3f);
+            glUniform1f(app.uRound, 1);
+            glUniform4f(app.uCol, 0, 0, 0, (r.hit ? 0.45f : 0.3f) * A);
             drawQuad(app, q);
             for (int j = 0; j < 4; j++) {
                 for (int a = 0; a < 3; a++) q[j * 5 + a] = tip[a] + (rr2[a] * cr[j][0] + uu2[a] * cr[j][1]) * k;
                 q[j * 5 + 3] = (cr[j][0] + 1) * 0.5f; q[j * 5 + 4] = (cr[j][1] + 1) * 0.5f;
             }
             glUniform1f(app.uRound, 1);
-            glUniform4f(app.uCol, 1, 1, 1, r.hit ? 0.9f : 0.55f);
+            glUniform4f(app.uCol, 1, 1, 1, (r.hit ? 0.9f : 0.55f) * A);
             drawQuad(app, q);
         }
     }
@@ -10081,7 +10091,27 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         float trigV = byHand ? g_rh.h[h].pinch : getFloat(app, app.aTrigger, h);
         if (r.mouse) trigV = (g_mouseBtn & 1) && g_tearId.load() < 0 ? 1.f : 0.f;   // (el botón izquierdo del mouse; trayendo una ventana, todavía no)
         r.trig = trigV;
-        r.quiet = byHand && nowMs() < g_typingUntil.load() - 1500 && trigV < 0.3f;   // escribiendo: el láser de la mano no se ve (pero sigue andando)
+        // VRmin OS: usando el mouse o el teclado de la Mac, el puntero de la mano se apaga suave (sigue andando); vuelve, suave,
+        // cuando levantás o movés esa mano para usarla (12 cm desde donde estaba) o cuando pellizcás
+        if (byHand) {
+            static bool rest[2] = {false, false};
+            static float restP[2][3], vis[2] = {1.f, 1.f};
+            static double visAt[2] = {0, 0};
+            const double now = nowMs();
+            double movedAt; { std::lock_guard<std::mutex> cl(g_curLock); movedAt = g_cur.on ? g_cur.movedAt : 0; }
+            const bool busy = g_mouseOn || now - movedAt < 1500 || now < g_typingUntil.load();
+            const float p[3] = {r.o[0], r.o[1], r.o[2]};
+            if (busy) { rest[h] = true; for (int a = 0; a < 3; a++) restP[h][a] = p[a]; }
+            else if (rest[h]) {
+                const float dx = p[0] - restP[h][0], dy = p[1] - restP[h][1], dz = p[2] - restP[h][2];
+                if (dx * dx + dy * dy + dz * dz > 0.12f * 0.12f || trigV > 0.5f) rest[h] = false;
+            }
+            const float dt = visAt[h] > 0 ? (float)std::min(0.1, (now - visAt[h]) / 1000.0) : 0.f;
+            visAt[h] = now;
+            vis[h] = rest[h] ? std::max(0.f, vis[h] - dt / 0.2f) : std::min(1.f, vis[h] + dt / 0.35f);
+            r.alpha = vis[h] * vis[h] * (3.f - 2.f * vis[h]);
+        }
+        r.quiet = byHand && r.alpha < 0.01f;
         r.squeeze = getFloat(app, app.aSqueeze, h);
         r.trigTouch = getBool(app, app.aTrigTouch, h);
         r.thumbTouch = getBool(app, app.aStickTouch, h) || getBool(app, app.aATouch, h) || getBool(app, app.aBTouch, h);
@@ -10338,6 +10368,13 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             }
         }
         if (hitPanel[h] >= 0) { r.len = best; r.hit = hitKind[h] == 1; markHot(hitPanel[h]); }
+        // VRmin OS: sin tocar nada, el puntito de la mano o del control queda a la distancia de lo último que tocó (a 2,5 m
+        // se iba lejos de golpe y parecía desconectado); el del mouse ya hace lo mismo
+        if (!r.mouse) {
+            static float lastD[2] = {1.3f, 1.3f};
+            if (hitPanel[h] >= 0) lastD[h] = r.len;
+            else { lastD[h] = std::min(3.f, std::max(0.5f, lastD[h])); r.len = lastD[h]; }
+        }
         // Apuntando a una pantalla que el láser no toca (y no a algo delante, como su barra o un menú): el láser no se ve
         // (un menú o una barra pegados a esa pantalla, apenas detrás, igual cuentan como «delante»)
         r.hidden = noTouchT < best - 0.05f && hp.down < 0;
@@ -10424,6 +10461,24 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 sendLog("VRmin OS: clic derecho del mouse en el aire: Inicio");
             }
             rightWas = right;
+            // la rueda en el aire: la perilla (más o menos ambiente), con su anillo; se abre hacia donde mirás
+            const bool air = hp.down < 0 && hp.grab < 0 && hitPanel[h] < 0 && !r.hidden && noTouchT > 1e8f;
+            static double scrollAt = 0;
+            if (air && fabsf(mScroll) > 0.01f && g_env != 3 && !g_loadingNow) {
+                if (nowMs() - g_dialGaugeAt > 1200) {
+                    float f[2] = {app.headFwd[0], app.headFwd[2]}, l = sqrtf(f[0] * f[0] + f[1] * f[1]);
+                    if (l > 1e-3f) { app.dialFwd[0] = f[0] / l; app.dialFwd[1] = 0; app.dialFwd[2] = f[1] / l; }
+                }
+                const float b0 = g_envBlend.load(), b = std::min(1.f, std::max(0.f, b0 + mScroll * 0.004f));
+                if (b != b0) g_envBlend = b;
+                g_dialGaugeAt = scrollAt = nowMs();
+                mScroll = 0;
+            }
+            if (scrollAt > 0 && nowMs() - scrollAt > 700) { javaEnvBlend(g_envBlend.load()); scrollAt = 0; }   // (se guarda al parar)
+            static bool midWas = false;
+            const bool mid = (g_mouseBtn & 4) != 0;
+            if (mid && !midWas && air) { g_recenter = true; sendLog("VRmin OS: clic del medio en el aire: todo al frente"); }
+            midWas = mid;
         }
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)

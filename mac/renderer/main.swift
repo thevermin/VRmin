@@ -249,7 +249,7 @@ final class MouseBridge {
     private func ensureTap() {
         guard tap == nil else { return }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel, .keyDown, .keyUp]
+                                    .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel, .keyDown, .keyUp]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         let cb: CGEventTapCallBack = { _, type, ev, refcon in
             guard let refcon else { return Unmanaged.passUnretained(ev) }
@@ -368,6 +368,9 @@ final class MouseBridge {
             flush()
             let left = type == .leftMouseDown || type == .leftMouseUp, down = type == .leftMouseDown || type == .rightMouseDown
             send("{\"type\":\"vmouse\",\"btn\":\(left ? 1 : 2),\"down\":\(down)}")
+        case .otherMouseDown, .otherMouseUp:   // (VRmin OS: el botón del medio; en el aire, en el visor: todo al frente)
+            flush()
+            send("{\"type\":\"vmouse\",\"btn\":3,\"down\":\(type == .otherMouseDown)}")
         case .keyDown:
             let code = ev.getIntegerValueField(.keyboardEventKeycode)
             // Esc: el mouse vuelve a la Mac (por si algo falla en el visor, la Mac nunca queda sin mouse)
@@ -693,14 +696,23 @@ final class WindowTear {
         lock.lock(); let t = torn[sid]; lock.unlock()
         guard let t, t.vm.displayID != 0 else { return }
         let b = CGDisplayBounds(t.vm.displayID)
+        // (primero del tamaño de su pantalla y después adentro: una ventana más grande que la pantalla —Finder, enorme— macOS
+        //  la dejaba en la de antes y la pantalla nueva quedaba vacía)
+        var sz = CGSize(width: b.width, height: b.height - Self.menuH)
+        if let w = Self.axWindow(t.win, pid: t.pid), let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
         var r = Self.move(t.win, pid: t.pid, to: CGPoint(x: b.minX, y: b.minY + Self.menuH), title: t.title, size: t.size)
-        if r == "", let w = Self.axWindow(t.win, pid: t.pid) {
-            var sz = CGSize(width: b.width, height: b.height - Self.menuH)
-            if let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
-        }
+        if r == "", let w = Self.axWindow(t.win, pid: t.pid), let v = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
         if r == "" {
             let m = CGDisplayCopyDisplayMode(t.vm.displayID)
             print("[ventanas] «\(t.app)» en su pantalla: \(Int(b.width))×\(Int(b.height)) puntos, \(m?.pixelWidth ?? 0)×\(m?.pixelHeight ?? 0) píxeles")
+            // (se revisa que haya quedado adentro de verdad: si no, otra vez)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in
+                lock.lock(); let still = torn[sid] != nil; lock.unlock()
+                guard still, let i = Self.info(t.win), let f = Self.frame(i) else { return }
+                if b.contains(CGPoint(x: f.midX, y: f.midY)) { return }
+                print("[ventanas] «\(t.app)» no quedó en su pantalla (está en \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height)); su pantalla \(Int(b.minX)),\(Int(b.minY)))" + (tries > 1 ? ": otra vez" : ""))
+                if tries > 1 { putIn(sid, tries: tries - 1) }
+            }
             return
         }
         if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.putIn(sid, tries: tries - 1) }; return }
