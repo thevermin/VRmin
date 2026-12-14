@@ -954,6 +954,45 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         box.setOnClickListener(v -> closePortalHint());   // (tocarlo también lo cierra)
         show(p, box);
     }
+    // VRmin OS, como en visionOS: mirás tu Mac (la notebook que encuentra el detector) y arriba de su pantalla aparece un
+    // botón para conectarte: si ya estás conectado, abre la pantalla de la Mac; si no, se conecta a la última y la abre
+    private static final int MAC_BTN_ID = 0x2FFFFFB1;
+    @SuppressWarnings("unused")   // (desde la parte nativa)
+    public void onMacButton(boolean show) { runOnUiThread(() -> { if (show) showMacButton(); else closeMacButton(); }); }
+    private void showMacButton() {
+        if (panels.containsKey(MAC_BTN_ID)) return;
+        Panel p = createPanel(MAC_BTN_ID, 300, 96, 0.15f, false);
+        if (p == null) return;
+        p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        Context c = p.pres.getContext();
+        TextView b = Ui.label(c, I18n.t("Conectar"), 26, Ui.TEXT, true);
+        Ui.leadingIcon(b, "laptop", 26, Ui.TEXT);
+        b.setCompoundDrawablePadding(Ui.dp(c, 10));
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setBackground(Ui.glass(c, 48, 235));
+        b.setPadding(Ui.dp(c, 24), Ui.dp(c, 14), Ui.dp(c, 24), Ui.dp(c, 14));
+        b.setClickable(true);
+        b.setOnClickListener(v -> macButtonClick());
+        show(p, b);
+    }
+    private void closeMacButton() {
+        Panel p = panels.remove(MAC_BTN_ID);
+        if (p == null) return;
+        release(p);
+        nativeDestroyPanel(MAC_BTN_ID);
+    }
+    private void macButtonClick() {
+        closeMacButton();
+        if (Link.I.isConnected()) { showMacScreen(); return; }
+        userDisconnected = false;
+        restoreTv = true;   // (la pantalla se abre apenas se conecta)
+        String last = prefs().getString("lastMac", "");
+        Link.Mac pick = null;
+        for (Link.Mac m : Link.I.macs()) if (Link.I.isPaired(m.name) && (pick == null || m.name.equals(last))) pick = m;
+        if (pick != null) { OsLog.i("Conectar a " + pick.name + " (botón arriba de la Mac)"); Link.I.connectTo(pick); }
+        else bringApp(MAC_ID);   // (ninguna emparejada a la vista: la lista de Macs)
+    }
+
     private void closePortalHint() {
         Panel p = panels.remove(PORTAL_HINT_ID);
         if (p == null) return;

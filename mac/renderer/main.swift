@@ -393,7 +393,8 @@ final class MouseBridge {
             return nil   // (mientras el mouse está en el visor, las teclas van al visor)
         case .scrollWheel:
             let sc = Double(ev.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
-            if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f}", sc)) }
+            // (con ⌘: en el aire, el visor acerca o aleja todas las ventanas)
+            if sc != 0 { send(String(format: "{\"type\":\"vmouse\",\"scroll\":%.1f%@}", sc, ev.flags.contains(.maskCommand) ? ",\"cmd\":true" : "")) }
         default:
             return pass
         }

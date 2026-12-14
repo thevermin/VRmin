@@ -67,6 +67,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #include "cam.h"
+#include "kbdetect.h"
 
 static const int NATIVE_PORT = 9100;
 static const int BEACON_PORT = 9101;
@@ -1321,6 +1322,14 @@ static void javaWatch() {
     e->CallVoidMethod(g_act, g_jWatch);
     if (e->ExceptionCheck()) e->ExceptionClear();
 }
+/// VRmin OS: el botón para conectarte a la Mac, arriba de tu notebook (aparece o se va)
+static jmethodID g_jMacBtn = nullptr;
+static void javaMacButton(bool show) {
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jMacBtn) return;
+    e->CallVoidMethod(g_act, g_jMacBtn, (jboolean)show);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
 
 /// VRmin OS: una ventana de tamaño libre cambió de tamaño (Java acomoda su contenido)
 static jmethodID g_jPanelCrop = nullptr;
@@ -1826,6 +1835,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetGaze(JNIEnv *, jclass, jboolean on) { g_gaze = on; }
 static std::atomic<int> g_mouseBtn{0};
 static std::mutex g_mouseLock;
+static float g_mouseScrollCmd = 0;   // VRmin OS: la rueda con ⌘ apretado (en el aire: acerca o aleja todas las ventanas)
 static float g_mouseDX = 0, g_mouseDY = 0, g_mouseScroll = 0, g_mouseU = 0.5f, g_mouseV = 0.5f;
 static bool g_mouseEnterReq = false;
 // VRmin OS: una ventana de la Mac que arrastraste al visor: su ventana de VRmin aparece ya agarrada por el mouse
@@ -2249,7 +2259,10 @@ static void networkLoop() {
                         else if (t.find("\"btn\"") != std::string::npos) {
                             const int b = (int)jsonNum(t, "\"btn\":"), bit = b == 3 ? 4 : b == 2 ? 2 : 1;   // (3: el del medio)
                             if (t.find("\"down\":true") != std::string::npos) g_mouseBtn |= bit; else g_mouseBtn &= ~bit;
-                        } else if (t.find("\"scroll\"") != std::string::npos) g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
+                        } else if (t.find("\"scroll\"") != std::string::npos) {
+                            if (t.find("\"cmd\":true") != std::string::npos) g_mouseScrollCmd += (float)jsonNum(t, "\"scroll\":");
+                            else g_mouseScroll += (float)jsonNum(t, "\"scroll\":");
+                        }
                         else { g_mouseDX += (float)jsonNum(t, "\"dx\":"); g_mouseDY += (float)jsonNum(t, "\"dy\":"); }
                     }
                     else if (t.find("\"vigiahands\"") != std::string::npos) {
@@ -4209,6 +4222,8 @@ static bool locateJoints(RealHands::Hand &H, XrSpace space, XrTime t, XrHandJoin
 
 /// Una vez por cuadro: lee las manos (articulaciones, rayo y pellizco) y los controles, y prepara lo que se ve.
 /// show = false: esconde todo (por ejemplo, durante un juego). cam: dibujar con la cámara (tc: cuándo se tomó su imagen)
+static bool kbSeeGet(float p[3], float &yaw, float &w);
+static float g_deskY = -100.f;          // VRmin OS: la altura de la mesa (de tus manos al escribir; si no, supuesta)
 static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) {
     const bool meta = show && !cam && g_rh.ok && app.ptRunning;   // respaldo: passthrough proyectado de Meta
     // O las manos o los controles: si hay algún control en uso, las manos no se siguen ni se ven
@@ -4361,7 +4376,10 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         const RealHands::Hand &L = g_rh.h[0], &R = g_rh.h[1];
         bool typing = false;
         // (VRmin OS: si el visor encontró tu teclado, va justo ahí, y lo sigue si lo movés; las manos, solo si no)
-        const bool metaKb = kbTrackUpdate(app, t);
+        // (o, si no, nuestro detector con las cámaras de VRmin)
+        bool metaKb = kbTrackUpdate(app, t);
+        float kp[3] = {g_kbt.pos[0], g_kbt.pos[1], g_kbt.pos[2]}, ky = g_kbt.yaw, kw = g_kbt.w;
+        if (!metaKb) metaKb = kbSeeGet(kp, ky, kw);
         // (lo más seguro: la Mac avisa cuando apretás una tecla; las manos dicen dónde está el teclado)
         const bool macTyping = nowMs() < g_typingUntil.load();
         if (macTyping && L.active && R.active && L.palmOk && R.palmOk) {   // (con cualquier forma de ver las manos)
@@ -4386,6 +4404,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                 g_rh.kbYaw += remainderf(yaw - g_rh.kbYaw, 6.2831853f) * k;
                 g_rh.kbW += (w - g_rh.kbW) * k;
                 g_rh.kbInit = true;
+                g_deskY = g_rh.kbPos[1] - 0.015f;   // (VRmin OS: la mesa, para el detector: las teclas, apenas arriba)
                 g_rh.kbUntil = nowMs() + 3500;   // (queda un rato después de dejar de escribir: corto, prende el passthrough de Meta, que gasta batería)
             }
         }
@@ -4395,20 +4414,20 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
         if (!macTyping) g_rh.kbWaitAt = 0;
         if (metaKb) {
             // (se desliza suave si lo movés; si estaba supuesto o lejos, va directo —se esconde un instante y aparece ahí—)
-            const float ex = g_kbt.pos[0] - g_rh.kbPos[0], ez = g_kbt.pos[2] - g_rh.kbPos[2];
+            const float ex = kp[0] - g_rh.kbPos[0], ez = kp[2] - g_rh.kbPos[2];
             const bool jump = !g_rh.kbInit || g_rh.kbGuess || ex * ex + ez * ez > 0.3f * 0.3f;
             const float k = jump ? 1.f : 0.25f;
             if (jump && g_rh.kbInit && g_rh.kbShown) g_rh.kbFade = 0;
-            for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (g_kbt.pos[q] - g_rh.kbPos[q]) * k;
-            g_rh.kbYaw += remainderf(g_kbt.yaw - g_rh.kbYaw, 6.2831853f) * k;
-            g_rh.kbW += (g_kbt.w - g_rh.kbW) * k;
+            for (int q = 0; q < 3; q++) g_rh.kbPos[q] += (kp[q] - g_rh.kbPos[q]) * k;
+            g_rh.kbYaw += remainderf(ky - g_rh.kbYaw, 6.2831853f) * k;
+            g_rh.kbW += (kw - g_rh.kbW) * k;
             g_rh.kbInit = true; g_rh.kbGuess = false; g_rh.kbWaitAt = 0;
             // (como en visionOS: con al menos una mano encima del teclado —la palma o la punta del índice, hasta 20 cm
             //  arriba— también se ve, aunque no estés escribiendo; al sacarla, se va al rato)
-            const float yw = g_kbt.yaw, kr[2] = {cosf(yw), -sinf(yw)}, kf[2] = {-sinf(yw), -cosf(yw)};
+            const float yw = ky, kr[2] = {cosf(yw), -sinf(yw)}, kf[2] = {-sinf(yw), -cosf(yw)};
             auto over = [&](const float p[3]) {
-                const float dx = p[0] - g_kbt.pos[0], dz = p[2] - g_kbt.pos[2], dy = p[1] - g_kbt.pos[1];
-                return fabsf(dx * kr[0] + dz * kr[1]) < g_kbt.w / 2 + 0.04f && fabsf(dx * kf[0] + dz * kf[1]) < 0.20f && dy > -0.05f && dy < 0.20f;
+                const float dx = p[0] - kp[0], dz = p[2] - kp[2], dy = p[1] - kp[1];
+                return fabsf(dx * kr[0] + dz * kr[1]) < kw / 2 + 0.04f && fabsf(dx * kf[0] + dz * kf[1]) < 0.20f && dy > -0.05f && dy < 0.20f;
             };
             bool hand = false;
             for (const RealHands::Hand *H : {&L, &R}) {
@@ -4909,6 +4928,216 @@ static void camFrameUpdate(App &app, XrTime now) {
     bool fresh0 = g_cf[0].have && t - g_cf[0].gotMs < 600, fresh1 = g_cf[1].have && t - g_cf[1].gotMs < 600;
     g_camMode = g_realHands && g_camProg && (fresh0 || fresh1);
     g_camT = fresh0 ? g_cf[0].xt : fresh1 ? g_cf[1].xt : 0;
+}
+
+// ---------------------------------------------------------------------------
+// VRmin OS: nuestro detector de teclados y notebooks (ver kbdetect.h), con las cámaras de VRmin. Una o dos veces por
+// segundo se copia en chiquito (416 × 416) la imagen de la cámara, derecha (arriba es arriba), y en otro hilo se buscan
+// teclados y notebooks. Cada recuadro se pasa a la sala con la proyección de esa imagen: su borde de abajo es el frente,
+// apoyado en la mesa. De una notebook, el teclado está 12 cm más atrás y la pantalla arriba: ahí va el botón para
+// conectarte a la Mac, como en visionOS.
+// ---------------------------------------------------------------------------
+struct KbSee {
+    bool tried = false, loaded = false;
+    GLuint fbo = 0, tex = 0, prog = 0; GLint uBase = -1, uAx = -1, uAy = -1, uS = -1;
+    double lastRun = 0, logAt = 0;
+    std::mutex lk;
+    // lo último encontrado, en la sala (con lk)
+    double at = 0; int kind = 0; float score = 0;
+    float kb[3] = {0, 0, 0}, yaw = 0, w = 0.4f;   // el teclado (de la notebook o suelto)
+    float top[3] = {0, 0, 0}; double topAt = 0;   // una notebook: arriba de su pantalla
+    int runs = 0, hits = 0; double msSum = 0;
+};
+static KbSee g_see;
+static bool g_seeWant = false;          // (el detector quiere las cámaras prendidas)
+static const int MAC_BTN_ID = 0x2FFFFFB1;   // el botón «Connect» arriba de tu Mac
+static float g_macBtnPos[3] = {0, 0, 0};
+static bool g_macBtnShown = false;
+
+/// Un punto de la imagen (u, v de la textura) sobre un plano de la sala (n·X = d), con la proyección M de esa imagen
+static bool seeOnPlane(const float M[12], float u, float v, const float n[3], float d, float out[3]) {
+    float A[3][4];
+    for (int k = 0; k < 4; k++) { A[0][k] = M[k] - u * M[8 + k]; A[1][k] = M[4 + k] - v * M[8 + k]; }
+    A[2][0] = n[0]; A[2][1] = n[1]; A[2][2] = n[2]; A[2][3] = -d;
+    auto det3 = [](float a, float b, float c, float d, float e, float f, float g, float h, float i) { return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g); };
+    const float D = det3(A[0][0], A[0][1], A[0][2], A[1][0], A[1][1], A[1][2], A[2][0], A[2][1], A[2][2]);
+    if (fabsf(D) < 1e-9f) return false;
+    const float b0 = -A[0][3], b1 = -A[1][3], b2 = -A[2][3];
+    out[0] = det3(b0, A[0][1], A[0][2], b1, A[1][1], A[1][2], b2, A[2][1], A[2][2]) / D;
+    out[1] = det3(A[0][0], b0, A[0][2], A[1][0], b1, A[1][2], A[2][0], b2, A[2][2]) / D;
+    out[2] = det3(A[0][0], A[0][1], b0, A[1][0], A[1][1], b1, A[2][0], A[2][1], b2) / D;
+    return M[8] * out[0] + M[9] * out[1] + M[10] * out[2] + M[11] > 0;   // (delante de la cámara)
+}
+
+/// Lo que encontró el detector, si es reciente: el teclado (centro de las teclas, giro y ancho)
+static bool kbSeeGet(float p[3], float &yaw, float &w) {
+    std::lock_guard<std::mutex> l(g_see.lk);
+    if (g_see.at <= 0 || nowMs() - g_see.at > 2500) return false;
+    for (int k = 0; k < 3; k++) p[k] = g_see.kb[k];
+    yaw = g_see.yaw; w = g_see.w;
+    return true;
+}
+
+static void kbSeeUpdate(App &app) {
+    const double now = nowMs();
+    bool tvOpen = false;
+    { std::lock_guard<std::mutex> l(g_uiLock); for (UiPanel *p : g_ui) if (p->tv && !p->dead) tvOpen = true; }
+    // (las cámaras, para buscar: mirando hacia abajo sin la pantalla de la Mac —tu Mac, para el botón—, o escribiendo
+    //  cuando el visor no encontró el teclado por su cuenta)
+    const bool down = app.headFwd[1] < -0.2f;
+    g_seeWant = !g_inGameNow && ((!tvOpen && down) || g_kbWant) && !(g_kbt.found && now - g_kbt.seenAt < 2000);
+    // el botón de conectar: con una notebook a la vista hace poco y la pantalla de la Mac cerrada
+    {
+        float top[3]; double topAt;
+        { std::lock_guard<std::mutex> l(g_see.lk); for (int k = 0; k < 3; k++) top[k] = g_see.top[k]; topAt = g_see.topAt; }
+        const bool show = !tvOpen && !g_inGameNow && topAt > 0 && now - topAt < (g_macBtnShown ? 4000 : 1500);
+        if (topAt > 0) for (int k = 0; k < 3; k++) g_macBtnPos[k] = top[k];
+        if (show != g_macBtnShown) { g_macBtnShown = show; javaMacButton(show); sendLog("[teclado] Botón para conectar a la Mac: %s", show ? "se ve" : "se va"); }
+    }
+    if (!g_see.tried) {
+        g_see.tried = true;
+        g_see.loaded = kbDetectLoad(app.android->activity->assetManager);
+        sendLog("[teclado] Detector propio: %s", g_see.loaded ? "listo" : "no se pudo cargar");
+    }
+    if (!g_see.loaded) return;
+    if (now - g_see.logAt > 60000 && g_see.runs > 0) {
+        sendLog("[teclado] Detector: %d búsquedas en el último minuto, %.0f ms cada una, encontró en %d", g_see.runs, g_see.msSum / g_see.runs, g_see.hits);
+        g_see.logAt = now; g_see.runs = 0; g_see.hits = 0; g_see.msSum = 0;
+    }
+    const CamFrame &F = g_cf[0];
+    if (!F.have || !F.tex || now - F.gotMs > 300 || (g_kbt.found && now - g_kbt.seenAt < 2000)) return;
+    double since; { std::lock_guard<std::mutex> l(g_see.lk); since = now - g_see.at; }
+    if (now - g_see.lastRun < (since < 2500 ? 1000 : 600)) return;   // (encontrado: una por segundo para seguirlo; si no, más seguido)
+    const int S = kbDetectSize();
+    if (!g_see.prog) {
+        const char *vs = R"(#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0; gl_Position = vec4(p, 0.0, 1.0); })";
+        const char *fs = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+uniform samplerExternalOES cam;
+uniform vec2 base, ax, ay;
+uniform float S;
+out vec4 o;
+void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p.y * ay); })";
+        g_see.prog = glCreateProgram();
+        glAttachShader(g_see.prog, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(g_see.prog, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(g_see.prog);
+        g_see.uBase = glGetUniformLocation(g_see.prog, "base"); g_see.uAx = glGetUniformLocation(g_see.prog, "ax");
+        g_see.uAy = glGetUniformLocation(g_see.prog, "ay"); g_see.uS = glGetUniformLocation(g_see.prog, "S");
+        glGenTextures(1, &g_see.tex);
+        glBindTexture(GL_TEXTURE_2D, g_see.tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, S, S);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGenFramebuffers(1, &g_see.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_see.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_see.tex, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    float M[12]; for (int k = 0; k < 12; k++) M[k] = F.M[k];
+    // la imagen, derecha: hacia dónde van tu derecha y abajo en la textura
+    auto proj = [&](const float P[3], float uv[2]) {
+        const float z = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+        if (z < 1e-4f) return false;
+        uv[0] = (M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3]) / z; uv[1] = (M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7]) / z;
+        return true;
+    };
+    float fh[2] = {app.headFwd[0], app.headFwd[2]}, fl = sqrtf(fh[0] * fh[0] + fh[1] * fh[1]);
+    if (fl < 1e-3f) return;
+    fh[0] /= fl; fh[1] /= fl;
+    const float P0[3] = {app.headPos[0] + fh[0] * 0.6f, app.headPos[1] - 0.3f, app.headPos[2] + fh[1] * 0.6f};
+    const float Pr[3] = {P0[0] - fh[1] * 0.1f, P0[1], P0[2] + fh[0] * 0.1f}, Pd[3] = {P0[0], P0[1] - 0.1f, P0[2]};
+    float u0[2], ur[2], ud[2];
+    if (!proj(P0, u0) || !proj(Pr, ur) || !proj(Pd, ud)) return;
+    const float dr[2] = {ur[0] - u0[0], ur[1] - u0[1]}, dd[2] = {ud[0] - u0[0], ud[1] - u0[1]};
+    float ax[2], ay[2];
+    if (fabsf(dr[0]) >= fabsf(dr[1])) { ax[0] = dr[0] >= 0 ? F.sx : -F.sx; ax[1] = 0; ay[0] = 0; ay[1] = dd[1] >= 0 ? F.sy : -F.sy; }
+    else { ax[0] = 0; ax[1] = dr[1] >= 0 ? F.sy : -F.sy; ay[0] = dd[0] >= 0 ? F.sx : -F.sx; ay[1] = 0; }
+    const float base[2] = {(ax[0] < 0 || ay[0] < 0) ? F.sx : 0.f, (ax[1] < 0 || ay[1] < 0) ? F.sy : 0.f};
+    // copiarla en chiquito y leerla
+    GLint prevFbo = 0, vp[4]; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo); glGetIntegerv(GL_VIEWPORT, vp);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_see.fbo);
+    glViewport(0, 0, S, S);
+    glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
+    glUseProgram(g_see.prog);
+    glUniform2f(g_see.uBase, base[0], base[1]); glUniform2f(g_see.uAx, ax[0], ax[1]); glUniform2f(g_see.uAy, ay[0], ay[1]);
+    glUniform1f(g_see.uS, (float)S);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, F.tex);
+    glUniform1i(glGetUniformLocation(g_see.prog, "cam"), 0);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    std::vector<uint8_t> px((size_t)S * S * 4);
+    glReadPixels(0, 0, S, S, GL_RGBA, GL_UNSIGNED_BYTE, px.data());   // (fila 0 = arriba de la imagen)
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    g_see.lastRun = now;
+    // la mesa: de tus manos al escribir; si no, donde suele estar sentado
+    const float desk = g_deskY > -50.f ? g_deskY : app.headPos[1] - 0.55f;
+    const float head[3] = {app.headPos[0], app.headPos[1], app.headPos[2]};
+    std::array<float, 2> B = {base[0], base[1]}, AX = {ax[0], ax[1]}, AY = {ay[0], ay[1]};
+    std::array<float, 12> Mc; for (int k = 0; k < 12; k++) Mc[k] = M[k];
+    kbDetectStart(std::move(px), [Mc, B, AX, AY, desk, head](const std::vector<KbBox> &boxes, double ms) {
+        auto uvOf = [&](float x, float y, float &u, float &v) { u = B[0] + x * AX[0] + y * AY[0]; v = B[1] + x * AX[1] + y * AY[1]; };
+        const float up[3] = {0, 1, 0};
+        bool got = false; float bestD = 1e9f;
+        float kb[3] = {0, 0, 0}, yaw = 0, w = 0, top[3] = {0, 0, 0}; bool hasTop = false; int kind = 0; float score = 0;
+        for (const KbBox &b : boxes) {
+            float u, v, FL[3], FR[3];
+            uvOf(b.x1, b.y2, u, v); if (!seeOnPlane(Mc.data(), u, v, up, desk, FL)) continue;
+            uvOf(b.x2, b.y2, u, v); if (!seeOnPlane(Mc.data(), u, v, up, desk, FR)) continue;
+            const float Fm[3] = {(FL[0] + FR[0]) / 2, desk, (FL[2] + FR[2]) / 2};
+            const float W = sqrtf((FR[0] - FL[0]) * (FR[0] - FL[0]) + (FR[2] - FL[2]) * (FR[2] - FL[2]));
+            float f[2] = {Fm[0] - head[0], Fm[2] - head[2]};
+            const float dist = sqrtf(f[0] * f[0] + f[1] * f[1]);
+            if (dist < 0.1f || dist > 1.3f || W < 0.18f || W > 0.7f) continue;   // (algo que no puede ser tu teclado)
+            f[0] /= dist; f[1] /= dist;
+            if (dist >= bestD) continue;   // (el más cercano: el que usás)
+            const float r[2] = {-f[1], f[0]};
+            float c[3];
+            if (b.kind == 1) {   // notebook: las teclas, 12 cm detrás del frente; su pantalla, arriba, detrás de la base (21 cm)
+                for (int k = 0; k < 3; k += 2) c[k] = Fm[k] + f[k / 2] * 0.12f;
+                c[1] = desk + 0.015f;
+                const float back[3] = {Fm[0] + f[0] * 0.21f, desk, Fm[2] + f[1] * 0.21f}, n[3] = {f[0], 0, f[1]};
+                float T[3];
+                uvOf((b.x1 + b.x2) / 2, b.y1, u, v);
+                hasTop = seeOnPlane(Mc.data(), u, v, n, n[0] * back[0] + n[2] * back[2], T) && T[1] > desk + 0.1f && T[1] < desk + 0.5f;
+                if (!hasTop) { T[0] = back[0]; T[1] = desk + 0.22f; T[2] = back[2]; hasTop = true; }
+                for (int k = 0; k < 3; k++) top[k] = T[k];
+                w = std::min(W, 0.36f) * 0.95f;
+            } else {             // teclado suelto: entre su frente y su fondo (los dos sobre la mesa)
+                float BL[3], BR[3];
+                uvOf(b.x1, b.y1, u, v); const bool okL = seeOnPlane(Mc.data(), u, v, up, desk, BL);
+                uvOf(b.x2, b.y1, u, v); const bool okR = seeOnPlane(Mc.data(), u, v, up, desk, BR);
+                float D = 0.13f;
+                if (okL && okR) D = std::min(0.25f, std::max(0.08f, (((BL[0] + BR[0]) / 2 - Fm[0]) * f[0] + ((BL[2] + BR[2]) / 2 - Fm[2]) * f[1])));
+                for (int k = 0; k < 3; k += 2) c[k] = Fm[k] + f[k / 2] * D / 2;
+                c[1] = desk + 0.02f;
+                w = W;
+                hasTop = false;
+            }
+            for (int k = 0; k < 3; k++) kb[k] = c[k];
+            yaw = atan2f(-r[1], r[0]);
+            kind = b.kind; score = b.score; bestD = dist; got = true;
+        }
+        std::lock_guard<std::mutex> l(g_see.lk);
+        g_see.runs++; g_see.msSum += ms;
+        if (!got) return;
+        g_see.hits++;
+        // (suave: no tiembla de una búsqueda a otra; si se movió mucho, va directo)
+        const bool jump = g_see.at <= 0 || nowMs() - g_see.at > 2500 ||
+                          (kb[0] - g_see.kb[0]) * (kb[0] - g_see.kb[0]) + (kb[2] - g_see.kb[2]) * (kb[2] - g_see.kb[2]) > 0.15f * 0.15f;
+        const float k = jump ? 1.f : 0.4f;
+        if (jump && g_see.at <= 0) sendLog("[teclado] El detector encontró %s (%.0f%%): %.0f cm de ancho, a %.0f cm", kind ? "una notebook" : "un teclado", score * 100, w * 100, bestD * 100);
+        for (int q = 0; q < 3; q++) g_see.kb[q] += (kb[q] - g_see.kb[q]) * k;
+        g_see.yaw += remainderf(yaw - g_see.yaw, 6.2831853f) * k;
+        g_see.w += (w - g_see.w) * k;
+        g_see.at = nowMs(); g_see.kind = kind; g_see.score = score;
+        if (hasTop) { for (int q = 0; q < 3; q++) g_see.top[q] = g_see.topAt > 0 && !jump ? g_see.top[q] + (top[q] - g_see.top[q]) * 0.4f : top[q]; g_see.topAt = nowMs(); }
+    });
 }
 
 static void poseMatrix(const XrPosef &p, const float s[3], float out[16]) {
@@ -8868,6 +9097,13 @@ static void placePanel(App &app, UiPanel *p) {
         p->placed = true;
         return;
     }
+    if (p->id == MAC_BTN_ID) {   // VRmin OS: arriba de la pantalla de tu notebook, mirándote (como en visionOS)
+        const float pos[3] = {g_macBtnPos[0], g_macBtnPos[1] + 0.04f + p->hm / 2, g_macBtnPos[2]};
+        p->pose.position = {pos[0], pos[1], pos[2]};
+        p->pose.orientation = facingTilt(pos, app.headPos);
+        p->placed = true;
+        return;
+    }
     if (p->id == WRIST_MENU_ID && g_menuAtDock) {
         // Menú abierto desde el dock: delante tuyo, a la altura de la vista, arriba del grupo de widgets
         float pos[3] = {app.anc[0] + app.fwd[0] * 1.25f, app.eyeH - 0.04f, app.anc[2] + app.fwd[2] * 1.25f};
@@ -9013,6 +9249,12 @@ static void updateUiPanels(App &app) {
         }
         i++;
         if (p->openAt == 0 && p->ready && p->placed) p->openAt = nowMs();
+        if (p->id == MAC_BTN_ID && p->placed) {   // VRmin OS: el botón de conectar sigue a tu Mac (suave), de frente a vos
+            const float tgt[3] = {g_macBtnPos[0], g_macBtnPos[1] + 0.04f + p->hm / 2, g_macBtnPos[2]};
+            float *pp = &p->pose.position.x;
+            for (int k = 0; k < 3; k++) pp[k] += (tgt[k] - pp[k]) * 0.2f;
+            p->pose.orientation = facingTilt(pp, app.headPos);
+        }
         if (p->id == WRIST_MENU_ID && p->placed && g_wristFollow && g_watchNowOk) {
             // Menú del reloj: encima del reloj, un poco hacia vos, mirándote; sigue al reloj (suave, sin temblar)
             float tgt[3] = {g_watchNow[0], g_watchNow[1] + 0.06f + p->hm / 2, g_watchNow[2]};
@@ -10479,6 +10721,36 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             const bool mid = (g_mouseBtn & 4) != 0;
             if (mid && !midWas && air) { g_recenter = true; sendLog("VRmin OS: clic del medio en el aire: todo al frente"); }
             midWas = mid;
+            // doble clic en el aire: de tu cuarto al espacio entero, o al revés (0 % ⇄ 100 %)
+            static double clickAt = 0;
+            if (pressed && air) {
+                if (nowMs() - clickAt < 400 && g_env != 3 && !g_loadingNow) {
+                    if (nowMs() - g_dialGaugeAt > 1200) {
+                        float f[2] = {app.headFwd[0], app.headFwd[2]}, l = sqrtf(f[0] * f[0] + f[1] * f[1]);
+                        if (l > 1e-3f) { app.dialFwd[0] = f[0] / l; app.dialFwd[1] = 0; app.dialFwd[2] = f[1] / l; }
+                    }
+                    g_envBlend = g_envBlend.load() < 0.5f ? 1.f : 0.f;
+                    javaEnvBlend(g_envBlend.load());
+                    g_dialGaugeAt = nowMs();
+                    clickAt = 0;
+                } else clickAt = nowMs();
+            }
+            // ⌘ + rueda en el aire: todas las ventanas se acercan o se alejan juntas (desde tu cabeza)
+            float cs; { std::lock_guard<std::mutex> ml(g_mouseLock); cs = g_mouseScrollCmd; g_mouseScrollCmd = 0; }
+            static double moveAt = 0;
+            if (air && fabsf(cs) > 0.01f) {
+                const float k = expf(-cs * 0.004f);
+                for (UiPanel *p : g_ui) {
+                    if (p->dead || !p->placed || p->parent || p->hud || !windowLike(p)) continue;
+                    float d[3] = {p->pose.position.x - hpos[0], p->pose.position.y - hpos[1], p->pose.position.z - hpos[2]};
+                    const float L = sqrtf(dot3(d, d));
+                    if (L < 1e-3f) continue;
+                    const float nl = std::min(6.f, std::max(0.45f, L * k)) / L;
+                    p->pose.position = {hpos[0] + d[0] * nl, hpos[1] + d[1] * nl, hpos[2] + d[2] * nl};
+                }
+                moveAt = nowMs();
+            }
+            if (moveAt > 0 && nowMs() - moveAt > 600) { for (UiPanel *p : g_ui) if (!p->dead && p->placed && !p->parent && !p->hud && windowLike(p)) saveLayout(p); moveAt = 0; }
         }
         if (active < 0 && (hp.down >= 0 || hitKind[h] == 1)) active = h;
         // Clic / arrastre / soltar (el panel donde empezó el clic recibe todo hasta soltar)
@@ -13529,6 +13801,7 @@ static void renderFrame(App &app) {
     //  se cortaba antes, donde la otra cámara sí veía)
     g_camWanted = g_realHands && (!g_inGameNow || g_gameHands) && nowMs() - handsSeen < 2000 && (!roomOnly || nowMs() - overSeen < 1500);
     if (g_realHands && g_kbWant && !g_inGameNow) g_camWanted = true;   // (VRmin OS: el teclado también va con las cámaras)
+    if (g_seeWant) g_camWanted = true;   // (VRmin OS: el detector de teclados busca tu teclado o tu Mac)
     // (VRmin OS: con el passthrough de Meta prendido por otra cosa —la perilla, el teclado, la transición—, tus manos ya
     //  están en esa imagen: las cámaras de VRmin se apagan; prendidas las dos a la vez se gastaba batería dos veces. Se
     //  esperan 3 s antes de volver a prenderlas: el teclado prende y apaga el passthrough seguido)
@@ -13537,6 +13810,7 @@ static void renderFrame(App &app) {
     (void)metaPtOn;
     camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: siempre las de VRmin, aunque el de Meta esté prendido por la perilla)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
+    kbSeeUpdate(app);
     // La batería de los controles, cada 5 s (con las manos, los controles no cuentan: se sigue mostrando la última)
     g_ctlBatExt = app.hasBatteryExt;
     if (app.hasBatteryExt) {
@@ -13770,6 +14044,7 @@ void android_main(android_app *a) {
     g_jPointer = env->GetMethodID(ac, "onPointer", "(IIFFF)V");
     g_jMacs = env->GetMethodID(ac, "onMacs", "(Ljava/lang/String;)V");
     g_jWatch = env->GetMethodID(ac, "onWatch", "()V");
+    g_jMacBtn = env->GetMethodID(ac, "onMacButton", "(Z)V");
     g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
     g_jLookDown = env->GetMethodID(ac, "onLookDown", "(Z)V");   // VRmin OS: miraste hacia abajo (la píldora que mueve todo)
     g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");

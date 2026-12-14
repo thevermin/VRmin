@@ -12,6 +12,13 @@ add_library(quickjs STATIC quickjs/quickjs.c quickjs/libregexp.c quickjs/libunic
 target_compile_definitions(quickjs PRIVATE _GNU_SOURCE)
 target_compile_options(quickjs PRIVATE -O2 -w)
 
+# VRmin OS: el detector de teclados y notebooks (NanoDet con ncnn, BSD 3-Clause; compilado sin RTTI ni excepciones: va en
+# su propia biblioteca para que eso no toque al resto)
+set(ncnn_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ncnn/lib/cmake/ncnn)
+find_package(ncnn REQUIRED)
+add_library(kbdetect STATIC kbdetect.cpp)
+target_link_libraries(kbdetect PRIVATE ncnn android)
+
 add_library(qvbclient SHARED main.cpp widgets.cpp widgets_jni.cpp)
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -u ANativeActivity_onCreate")
-target_link_libraries(qvbclient quickjs native_app_glue OpenXR::openxr_loader android log EGL GLESv3 mediandk camera2ndk aaudio nativewindow z)
+target_link_libraries(qvbclient kbdetect quickjs native_app_glue OpenXR::openxr_loader android log EGL GLESv3 mediandk camera2ndk aaudio nativewindow z)
