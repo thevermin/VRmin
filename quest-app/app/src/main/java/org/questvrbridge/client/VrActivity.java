@@ -52,6 +52,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetPanelInGame(int id, boolean on);
     static native void nativeSetGameHands(boolean on);
     static native void nativeCloseGameMenu();
+    private native String nativeUndo();   // (VRmin OS: ⌘Z)
+    static native void nativeSetSpatialAudio(boolean on);
     static native void nativeSetVersion(String v);
     static native void nativeSetCrashFile(String path);
     static native void nativeSetMicAllowed(boolean ok);
@@ -226,12 +228,19 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
         nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);
-        loadClick();   // (VRmin OS: el clic de los botones)   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
+        loadClick();   // (VRmin OS: el clic de los botones)
+        nativeSetSpatialAudio(prefs().getBoolean("spatialAudio", true));   // (VRmin OS: el sonido de la Mac, desde su pantalla)   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         nativeSetEnvDim(prefs().getInt("envDim", 100) / 100f);   // (el brillo del lugar y del cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
         Link.vkey = o -> {
             nativeTyping();   // (escribiendo en una ventana del visor con el teclado de la Mac: también se ve tu teclado)
+            // VRmin OS: ⌘Z sin un campo de texto abierto: deshace la última acción (mover, cambiar el tamaño, cerrar una ventana)
+            if (o.optBoolean("cmd") && "z".equalsIgnoreCase(o.optString("text")) && KeyboardUi.local == null) {
+                String what = nativeUndo();
+                OsLog.i(what.isEmpty() ? "Deshacer: no hay nada" : "Deshacer: " + what);
+                return;
+            }
             KeyboardUi.Target t = KeyboardUi.local != null ? KeyboardUi.local : LocalInput.last;
             if (t == null) return;
             boolean cmd = o.optBoolean("cmd");
@@ -794,18 +803,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
         } catch (Exception ignored) { }
         Link.I.setBridgeMacs(list);
-        runOnUiThread(() -> {
-            // VRmin OS: sin ventana previa, se conecta sola a la Mac de siempre (una ya emparejada), salvo que la hayas desconectado
-            if (Link.I.target() == null && !userDisconnected) {
-                String last = prefs().getString("lastMac", "");
-                Link.Mac pick = null;
-                for (Link.Mac m : list) if (Link.I.isPaired(m.name) && (pick == null || m.name.equals(last))) pick = m;
-                if (pick != null) Link.I.connectTo(pick);
-            }
-            refreshApps();
-        });
+        // (VRmin OS, como en visionOS: al abrir VRmin no se conecta sola; mirás tu Mac y tocás «Connect» —o desde la app Mac—)
+        runOnUiThread(this::refreshApps);
     }
-    private boolean userDisconnected = false;
 
     /** Puntero de un control sobre un panel: 0 mover, 1 apretar, 2 arrastrar, 3 soltar, 4 rueda, 5 salió. */
     void onPointer(int id, int action, float u, float v, float scroll) {
@@ -957,6 +957,21 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         box.setOnClickListener(v -> closePortalHint());   // (tocarlo también lo cierra)
         show(p, box);
     }
+    // VRmin OS: ⌘Z volvió atrás un «cerrar»: se abre de nuevo (la parte nativa la pone donde estaba). false si no se puede
+    // (una ventana sacada de la Mac ya volvió a la Mac: esa no)
+    private final java.util.Map<Integer, Object[]> closedRecipe = new java.util.HashMap<>();
+    @SuppressWarnings("unused")   // (desde la parte nativa)
+    boolean reopenForUndo(int id) {
+        if (panels.containsKey(id)) return true;
+        if (id == TV_ID) { if (!Link.I.isConnected()) return false; showMacScreen(); return true; }
+        if (id == Widgets.GROUP_ID) { setWidgetsHidden(false); return true; }
+        if (id >= GAMES_ID && id <= FILES_ID) { bringApp(id); return true; }
+        Object[] r = closedRecipe.get(id);
+        if (r == null || tornWins.contains(id) || (id & WindowUi.DISPLAY_BIT) != 0) return false;
+        openWindow(id, (String) r[0], (String) r[1], (Integer) r[2], (Integer) r[3], (Float) r[4]);
+        return true;
+    }
+
     // VRmin OS, como en visionOS: un clic suave al tocar un botón, que suena desde donde está (izquierda o derecha, más
     // bajo si está lejos). El sonido se arma acá mismo (un «tic» de 30 ms: dos tonos que se apagan rápido) y se guarda una vez.
     private android.media.SoundPool clicks;
@@ -1023,7 +1038,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private void macButtonClick() {
         closeMacButton();
         if (Link.I.isConnected()) { showMacScreen(); return; }
-        userDisconnected = false;
         restoreTv = true;   // (la pantalla se abre apenas se conecta)
         String last = prefs().getString("lastMac", "");
         Link.Mac pick = null;
@@ -1111,6 +1125,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// wantM: el ancho en metros (una ventana de la Mac que arrastraste al visor: del tamaño que tenía en la Mac)
     private void openWindow(int id, String app, String title, int w, int h, float wantM) {
         if (panels.containsKey(id) || id == TV_ID) return;
+        closedRecipe.put(id, new Object[]{app, title, w, h, wantM});   // (VRmin OS: para volver a abrirla con ⌘Z)
         float k = Math.min(1.0f, 1300f / Math.max(w, h));
         int dw = Math.max(400, Math.round(w * k)), dh = Math.max(300, Math.round(h * k));
         float meters = wantM > 0.15f ? wantM : 1.6f * dw / 1300f;
@@ -1731,7 +1746,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 () -> {
                     OsLog.i("Emparejar: Cancelar");
                     pairMac = null; pairDigits.setLength(0);
-                    userDisconnected = true;
                     Link.I.cancelPairing();
                     closePanel(DIALOG_ID);
                     appKey = ""; refreshMacUi();
@@ -2043,13 +2057,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }
         @Override public void connect(Link.Mac m) {
             OsLog.i("Conectar a " + m.name);
-            userDisconnected = false; prefs().edit().putString("lastMac", m.name).apply();
+            prefs().edit().putString("lastMac", m.name).apply();
             Link.I.disconnect(); Link.I.connectTo(m); appKey = ""; refreshMacUi();
             watchConnect(m);
         }
         @Override public void disconnect() {
             OsLog.i("Desconectar / cancelar");
-            userDisconnected = true; connectAt = 0;
+            connectAt = 0;
             if (pairMac != null) { pairMac = null; closePanel(DIALOG_ID); Link.I.cancelPairing(); } else Link.I.disconnect();
             appKey = ""; refreshMacUi();
         }
@@ -2057,7 +2071,6 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             Link.Mac t = Link.I.target();
             if (t == null) return;
             showAlert(3, I18n.t("¿Olvidar esta Mac?"), I18n.t("La próxima vez vas a tener que poner el código de nuevo."), I18n.t("Cancelar"), I18n.t("Olvidar"), () -> {
-                userDisconnected = true;
                 Link.I.forget(t.name);
                 Link.I.disconnect();
                 appKey = ""; refreshMacUi();
@@ -2160,7 +2173,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         int at = tipSteps[tipWin];
         // (el alto, según su texto: con un texto largo, el botón quedaba afuera y no se podía cerrar)
         String step = (tipWin + 1) + " / " + tipSteps.length;
-        android.view.View probe = Tips.bubble(this, at, step, () -> { });
+        android.view.View probe = Tips.bubble(this, at, step, () -> { }, () -> { });
         float den = getResources().getDisplayMetrics().density;
         probe.measure(android.view.View.MeasureSpec.makeMeasureSpec(Math.round(Tips.BUBBLE_W * den), android.view.View.MeasureSpec.EXACTLY),
                 android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
@@ -2169,7 +2182,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (p == null) return;
         nativeAttachPanel(COACH_ID, tipWinId);
         nativeSetDockAt(COACH_ID, at == 4 ? Tips.AT_PILL : at);
-        show(p, Tips.bubble(p.pres.getContext(), at, step, () -> { tipWin++; showWindowTip(); }));
+        show(p, Tips.bubble(p.pres.getContext(), at, step, () -> { tipWin++; showWindowTip(); },
+                () -> { tipWin = tipSteps.length; showWindowTip(); }));   // (el tilde: se termina y no vuelve —showWindowTip lo anota—)
     }
 
     /// VRmin OS: las ventanas que sacaste de la Mac: se cierran con su pantalla (sin ella, el mouse casi no llega a ellas) y

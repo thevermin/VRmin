@@ -57,7 +57,7 @@ final class Tips {
             {"Tu mouse", "Llevá el mouse más allá del borde de la pantalla: sigue en el espacio y llega a las otras ventanas. Agarrando la píldora con el mouse, la ruedita la acerca o la aleja."},
     };
 
-    static View bubble(Context c, int i, String step, Runnable next) {
+    static View bubble(Context c, int i, String step, Runnable next, Runnable never) {
         FrameLayout root = new FrameLayout(c);
         // la flechita que señala hacia arriba (a la parte de la ventana); el último no señala nada
         if (i != 4) {
@@ -83,6 +83,32 @@ final class Tips {
         TextView t = text(c, I18n.t(WINDOW[i][1]));
         t.setGravity(Gravity.START);
         card.addView(t, top(c, 4));
+        // VRmin OS: un tilde para no ver más este tutorial (se marca y se cierra)
+        LinearLayout tick = new LinearLayout(c);
+        tick.setOrientation(LinearLayout.HORIZONTAL);
+        tick.setGravity(Gravity.CENTER_VERTICAL);
+        TextView box = new TextView(c);
+        box.setGravity(Gravity.CENTER);
+        box.setTextColor(Color.WHITE);
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        GradientDrawable bb = new GradientDrawable();
+        bb.setCornerRadius(dp(c, 5));
+        bb.setStroke(dp(c, 1.5f), Color.argb(170, 255, 255, 255));
+        box.setBackground(bb);
+        tick.addView(box, new LinearLayout.LayoutParams(dp(c, 20), dp(c, 20)));
+        TextView tl = text(c, I18n.t("No volver a mostrar"));
+        tl.setGravity(Gravity.START);
+        tl.setPadding(dp(c, 8), 0, 0, 0);
+        tick.addView(tl);
+        tick.setPadding(0, dp(c, 6), dp(c, 10), dp(c, 6));
+        tick.setClickable(true);
+        tick.setOnClickListener(v -> {
+            bb.setColor(WidgetKit.ACCENT); bb.setStroke(dp(c, 1.5f), WidgetKit.ACCENT);
+            box.setText("✓");
+            v.setClickable(false);
+            v.postDelayed(never, 250);   // (que se vea el tilde y se cierra)
+        });
+        card.addView(tick, top(c, 8));
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -90,7 +116,7 @@ final class Tips {
         s.setGravity(Gravity.START);
         row.addView(s, new LinearLayout.LayoutParams(0, -2, 1f));
         row.addView(button(c, I18n.t("Entendido"), next), new LinearLayout.LayoutParams(dp(c, 110), dp(c, 34)));
-        card.addView(row, top(c, 10));
+        card.addView(row, top(c, 4));
         FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-1, -1);
         cl.topMargin = dp(c, 11);
         root.addView(card, cl);

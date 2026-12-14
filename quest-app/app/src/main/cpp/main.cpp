@@ -570,6 +570,13 @@ static double g_aFrac = 0, g_aFill = 0, g_aTarget = 0.06, g_aGain = 0;
 static float g_aLast[2] = {0, 0};
 static int64_t g_aCalm = 0;                                // cuadros seguidos sin quedarse sin sonido
 static std::atomic<uint32_t> g_aUnder{0};                  // veces que el sonido se quedó sin colchón (un corte)
+// VRmin OS, como en visionOS: el sonido de la Mac sale de su pantalla (más de un lado si está a tu izquierda o derecha, y
+// un poco más bajo si está lejos). La parte de dibujo dice cuánto va a cada oído; acá se sigue suave, sin saltos.
+static std::atomic<float> g_aSpatL{1.f}, g_aSpatR{1.f};
+static float g_aSmL = 1.f, g_aSmR = 1.f;
+static std::atomic<bool> g_spatialAudio{true};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeSetSpatialAudio(JNIEnv *, jclass, jboolean on) { g_spatialAudio = on; }
 
 static aaudio_data_callback_result_t audioCb(AAudioStream *, void *, void *data, int32_t frames) {
     int16_t *out = (int16_t *)data;
@@ -608,8 +615,10 @@ static aaudio_data_callback_result_t audioCb(AAudioStream *, void *, void *data,
         double f = g_aFrac - floor(g_aFrac);
         const int16_t *s0 = &g_aRing[(idx % AUD_CAP) * 2], *s1 = &g_aRing[((idx + 1) % AUD_CAP) * 2];
         g_aGain = std::min(1.0, g_aGain + fadeStep);
+        g_aSmL += (g_aSpatL.load(std::memory_order_relaxed) - g_aSmL) * 0.0005f;   // (~40 ms para acomodarse)
+        g_aSmR += (g_aSpatR.load(std::memory_order_relaxed) - g_aSmR) * 0.0005f;
         for (int c = 0; c < 2; c++) {
-            float v = (float)((s0[c] + (s1[c] - s0[c]) * f) * g_aGain);
+            float v = (float)((s0[c] + (s1[c] - s0[c]) * f) * g_aGain) * (c == 0 ? g_aSmL : g_aSmR);
             g_aLast[c] = v;
             out[i * 2 + c] = (int16_t)std::max(-32768.f, std::min(32767.f, v));
         }
@@ -1714,6 +1723,58 @@ static bool layoutKeeps(const UiPanel *p) {
     if (p->id >= WIDGET_BASE_ID + 0x90 && p->id <= WIDGET_BASE_ID + 0x9F) return true;    // (las apps: para volver a abrirlas donde estaban)
     return (p->id >= WIDGET_BASE_ID && p->id < WIDGET_BASE_ID + 0x100) || (p->id == WRIST_MENU_ID && g_menuAtDock);
 }
+// ---------------------------------------------------------------------------
+// VRmin OS: deshacer (⌘Z con el mouse en el visor). Se guarda cómo estaba todo antes de cada acción —mover una ventana o un
+// grupo, cambiarle el tamaño, cerrarla— y ⌘Z vuelve atrás la última (hasta 20).
+// ---------------------------------------------------------------------------
+struct UndoPanel { int id; XrPosef pose; float wm, hm, curve; int glue; float gx, gy; };
+struct UndoOp { int kind = 0; std::vector<UndoPanel> ps; };   // kind: 0 mover o tamaño · 1 cerrar
+static std::vector<UndoOp> g_undo;
+static std::map<int, UndoPanel> g_undoRestore;   // (las que se vuelven a abrir: al aparecer, van a donde estaban)
+static UndoPanel undoSnap(const UiPanel *p) { return {p->id, p->pose, p->wm, p->hm, p->curveAmt, p->glue, p->gx, p->gy}; }
+static void undoPush(int kind, std::vector<UndoPanel> ps) {
+    if (ps.empty()) return;
+    g_undo.push_back({kind, std::move(ps)});
+    if (g_undo.size() > 20) g_undo.erase(g_undo.begin());
+}
+/// (al soltar: si no cambió nada —un toque sin mover—, no cuenta como acción)
+static void undoKeepIfChanged() {
+    if (g_undo.empty() || g_undo.back().kind != 0) return;
+    for (const UndoPanel &u : g_undo.back().ps)
+        for (UiPanel *p : g_ui) if (p->id == u.id && !p->dead) {
+            const float dx = p->pose.position.x - u.pose.position.x, dy = p->pose.position.y - u.pose.position.y, dz = p->pose.position.z - u.pose.position.z;
+            if (dx * dx + dy * dy + dz * dz > 0.01f * 0.01f || fabsf(p->wm - u.wm) > 0.005f || p->glue != u.glue) return;
+        }
+    g_undo.pop_back();
+}
+
+static void saveLayout(const UiPanel *p);
+/// ⌘Z: deshace la última acción. Devuelve qué fue (para el registro), o "" si no había nada.
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeUndo(JNIEnv *env, jobject act) {
+    UndoOp op;
+    {
+        std::lock_guard<std::mutex> lk(g_uiLock);
+        if (g_undo.empty()) return env->NewStringUTF("");
+        op = g_undo.back(); g_undo.pop_back();
+        if (op.kind == 0) {
+            for (const UndoPanel &u : op.ps) for (UiPanel *p : g_ui) if (p->id == u.id && !p->dead) {
+                p->pose = u.pose; p->wm = u.wm; p->hm = u.hm; p->curveAmt = u.curve; p->glue = u.glue; p->gx = u.gx; p->gy = u.gy;
+                saveLayout(p);
+            }
+            return env->NewStringUTF(op.ps.size() > 1 ? "mover el grupo" : "mover o cambiar el tamaño");
+        }
+    }
+    // (cerrada: la parte Java la vuelve a abrir —sin el candado: crear una ventana lo usa— y, al aparecer, va a donde estaba)
+    jclass c = env->GetObjectClass(act);
+    jmethodID m = env->GetMethodID(c, "reopenForUndo", "(I)Z");
+    const int id = op.ps[0].id;
+    const bool ok = m && env->CallBooleanMethod(act, m, (jint)id);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (ok) { std::lock_guard<std::mutex> lk(g_uiLock); g_undoRestore[id] = op.ps[0]; }
+    return env->NewStringUTF(ok ? "cerrar una ventana" : "");
+}
+
 static void saveLayout(const UiPanel *p) {
     if (!layoutKeeps(p)) return;
     std::lock_guard<std::mutex> lk(g_layoutLock);
@@ -4985,7 +5046,9 @@ static bool seeOnPlane(const float M[12], float u, float v, const float n[3], fl
 /// Lo que encontró el detector, si es reciente: el teclado (centro de las teclas, giro y ancho)
 static bool kbSeeGet(float p[3], float &yaw, float &w, float &d) {
     std::lock_guard<std::mutex> l(g_see.lk);
-    if (g_see.at <= 0 || nowMs() - g_see.at > 8000) return false;   // (encontrado, se revisa cada 3 s: vale un rato)
+    // (encontrado, vale hasta que se mueva —y 10 minutos sin verlo—: antes vencía a los 8 s y, con la pantalla de la Mac
+    //  abierta, el teclado volvía a ubicarse con tus manos: se veía solo la parte alrededor de la mano)
+    if (g_see.at <= 0 || nowMs() - g_see.at > 600000) return false;
     for (int k = 0; k < 3; k++) p[k] = g_see.kb[k];
     yaw = g_see.yaw; w = g_see.w; d = g_see.d;
     return true;
@@ -4999,7 +5062,8 @@ static void kbSeeUpdate(App &app) {
     //  cuando el visor no encontró el teclado por su cuenta)
     const bool down = app.headFwd[1] < -0.2f;
     const bool roomSeen = g_env == 3 || g_envBlend.load() <= 0.5f;   // (con el espacio a más de la mitad, el botón no aparece)
-    g_seeWant = !g_inGameNow && ((!tvOpen && down && roomSeen) || g_kbWant) && !(g_kbt.found && now - g_kbt.seenAt < 2000);
+    double seenAge; { std::lock_guard<std::mutex> l(g_see.lk); seenAge = g_see.at > 0 ? now - g_see.at : 1e12; }
+    g_seeWant = !g_inGameNow && ((!tvOpen && down && roomSeen) || (down && seenAge > 60000) || g_kbWant) && !(g_kbt.found && now - g_kbt.seenAt < 2000);
     // el botón de conectar: con una notebook a la vista hace poco y la pantalla de la Mac cerrada
     {
         float top[3]; double topAt;
@@ -5021,7 +5085,7 @@ static void kbSeeUpdate(App &app) {
     const CamFrame &F = g_cf[0];
     if (!F.have || !F.tex || now - F.gotMs > 300 || (g_kbt.found && now - g_kbt.seenAt < 2000)) return;
     double since; { std::lock_guard<std::mutex> l(g_see.lk); since = now - g_see.at; }
-    if (now - g_see.lastRun < (since < 8000 ? 2000 : 600)) return;   // (encontrado: cada 2 s, por si lo movés; si no, más seguido)
+    if (now - g_see.lastRun < (since < 600000 ? 3000 : 700)) return;   // (encontrado: cada 3 s —con las cámaras ya prendidas—, por si lo movés)
     const int S = kbDetectSize();
     if (!g_see.prog) {
         const char *vs = R"(#version 300 es
@@ -5099,7 +5163,10 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
         const float up[3] = {0, 1, 0};
         bool got = false; float bestD = 1e9f;
         float kb[3] = {0, 0, 0}, yaw = 0, w = 0, dd = 0.14f, top[3] = {0, 0, 0}; bool hasTop = false; int kind = 0; float score = 0;
+        bool anyLaptop = false;
+        for (const KbBox &b : boxes) if (b.kind == 1 && b.score >= 0.4f) anyLaptop = true;
         for (const KbBox &b : boxes) {
+            if (b.score < (b.kind == 1 ? 0.4f : 0.5f) || (anyLaptop && b.kind == 0)) continue;   // (VRmin OS: la notebook primero)
             float u, v, FL[3], FR[3];
             uvOf(b.x1, b.y2, u, v); if (!seeOnPlane(Mc.data(), u, v, up, desk, FL)) continue;
             uvOf(b.x2, b.y2, u, v); if (!seeOnPlane(Mc.data(), u, v, up, desk, FR)) continue;
@@ -5147,11 +5214,11 @@ void main() { vec2 p = gl_FragCoord.xy / S; o = texture(cam, base + p.x * ax + p
         g_see.hits++;
         // (encontrado, queda quieto: se mueve solo si dos búsquedas seguidas lo ven más de 6 cm corrido o girado —lo
         //  moviste—; así no tiembla de una búsqueda a otra)
-        const bool fresh = g_see.at <= 0 || nowMs() - g_see.at > 8000;
+        const bool fresh = g_see.at <= 0 || nowMs() - g_see.at > 600000;
         const float ex = kb[0] - g_see.kb[0], ez = kb[2] - g_see.kb[2];
-        const bool away = ex * ex + ez * ez > 0.06f * 0.06f || fabsf(remainderf(yaw - g_see.yaw, 6.2831853f)) > 0.17f;
+        const bool away = ex * ex + ez * ez > 0.10f * 0.10f || fabsf(remainderf(yaw - g_see.yaw, 6.2831853f)) > 0.26f;
         g_see.moved = away && !fresh ? g_see.moved + 1 : 0;
-        if (fresh || g_see.moved >= 2) {
+        if (fresh || g_see.moved >= 3) {
             if (fresh) sendLog("[teclado] El detector encontró %s (%.0f%%): %.0f × %.0f cm, a %.0f cm", kind ? "una notebook" : "un teclado", score * 100, w * 100, dd * 200, bestD * 100);
             else sendLog("[teclado] Lo moviste: ahora a %.0f cm", bestD * 100);
             for (int q = 0; q < 3; q++) g_see.kb[q] = kb[q];
@@ -9290,6 +9357,28 @@ static void updateUiPanels(App &app) {
             for (UiPanel *q : g_ui) if (q->id == WIDGET_BASE_ID + 0x82 && !q->dead && q->closeAt == 0) home = true;
             g_homeK = home ? std::min(1.f, g_homeK + dt / 0.25f) : std::max(0.f, g_homeK - dt / 0.3f);
         }
+        if (p->placed && !g_undoRestore.empty()) {   // VRmin OS: una ventana que volvió con «deshacer»: a donde estaba
+            auto it = g_undoRestore.find(p->id);
+            if (it != g_undoRestore.end()) {
+                p->pose = it->second.pose; p->wm = it->second.wm; p->hm = it->second.hm; p->curveAmt = it->second.curve;
+                saveLayout(p); g_undoRestore.erase(it);
+            }
+        }
+        if (p->id == WIDGET_BASE_ID + 0x86 && p->placed && p->closeAt == 0) {
+            // VRmin OS, como en visionOS: el aviso entra por arriba de tu vista y baja a su lugar (0,45 s); mientras está, te
+            // sigue suave —queda arriba de lo que mirás—, así no se pierde si girás la cabeza
+            float f[3] = {app.headFwd[0], app.headFwd[1], app.headFwd[2]};
+            float l = sqrtf(dot3(f, f));
+            if (l > 1e-3f) {
+                const float x = p->openAt > 0 ? (float)std::min(1.0, (nowMs() - p->openAt) / 450.0) : 0.f;
+                const float e = 1.f - (1.f - x) * (1.f - x) * (1.f - x);
+                const float tgt[3] = {app.headPos[0] + f[0] / l, app.headPos[1] + f[1] / l + 0.24f + 0.12f * (1.f - e), app.headPos[2] + f[2] / l};
+                float *pp = &p->pose.position.x;
+                const float k = x < 1.f ? 1.f : 0.06f;   // (al entrar, pegado a la animación; después, despacito detrás de tu cabeza)
+                for (int q = 0; q < 3; q++) pp[q] += (tgt[q] - pp[q]) * k;
+                p->pose.orientation = facingTilt(pp, app.headPos);
+            }
+        }
         if (p->id == MAC_BTN_ID && p->placed) {   // VRmin OS: el botón de conectar sigue a tu Mac (suave), de frente a vos
             const float tgt[3] = {g_macBtnPos[0], g_macBtnPos[1] + 0.04f + p->hm / 2, g_macBtnPos[2]};
             float *pp = &p->pose.position.x;
@@ -10450,7 +10539,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (hp.resize >= 0) {
             UiPanel *g = nullptr;
             for (UiPanel *p : g_ui) if (p->id == hp.resize && !p->dead) g = p;
-            if (!g || released) { if (g) { saveLayout(g); if (g->freeform) javaPanelCrop(g->id, g->cw, g->ch); } hp.resize = -1; }
+            if (!g || released) { if (g) { saveLayout(g); if (g->freeform) javaPanelCrop(g->id, g->cw, g->ch); } undoKeepIfChanged(); hp.resize = -1; }
             else {
                 float ax[3], ay[3], n[3]; axesOf(g, ax, ay, n);
                 float den = dot3(r.d, n);
@@ -10509,6 +10598,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
                 }
                 g_snapFx.tgt = 0;
                 g_moveAllHeld = false;
+                undoKeepIfChanged();
                 hp.grab = -1; hp.grabGroup = false; hp.snapTo = -1; g_snapSaid = -1;
             }
             else {
@@ -10666,13 +10756,19 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         // Portal: dibujando el círculo (pellizco o gatillo fuera de las ventanas)
         if (hp.down < 0 && portalInput(h, byHand, r.o, pressed, released, hitPanel[h] >= 0 || noTouchT < 1e8f)) { hp.hover = -1; continue; }
         // VRmin OS: el puntito cierra la ventana
-        if (pressed && hitKind[h] == 3 && hp.down < 0) { uiPulse(h, 0.2f, 10); javaClose(hitPanel[h]); continue; }
+        if (pressed && hitKind[h] == 3 && hp.down < 0) {
+            uiPulse(h, 0.2f, 10);
+            for (UiPanel *p : g_ui) if (p->id == hitPanel[h] && !p->dead) undoPush(1, {undoSnap(p)});   // (VRmin OS: para deshacer)
+            javaClose(hitPanel[h]);
+            continue;
+        }
         if (pressed && hitKind[h] == 5 && hp.down < 0) { uiPulse(h, 0.2f, 10); javaFx(hitPanel[h]); continue; }
         if (pressed && hitKind[h] == 4 && hp.down < 0) {
             for (UiPanel *p : g_ui) if (p->id == hitPanel[h]) {
                 uiPulse(h, 0.2f, 10);
                 float ax[3], ay[3], n[3]; axesOf(p, ax, ay, n);
                 float q[3] = {r.o[0] + r.d[0] * best - p->pose.position.x, r.o[1] + r.d[1] * best - p->pose.position.y, r.o[2] + r.d[2] * best - p->pose.position.z};
+                undoPush(0, {undoSnap(p)});
                 hp.resize = p->id; hp.resW0 = p->wm; hp.resL0 = fabsf(dot3(q, ax)); hp.resR0 = p->curved ? p->radius : 0;
                 if (p->curved && p->radius > 0.3f) hp.resL0 = fabsf(curvedArc(p, r.o, r.d));
             }
@@ -10688,6 +10784,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (pressed && hitKind[h] == 6 && hitGroup[h] >= 0 && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
             const GroupPill &gp = g_groupPills[hitGroup[h]];
+            { std::vector<UndoPanel> ps; for (UiPanel *m : g_ui) if (m->glue == gp.glue && !m->dead) ps.push_back(undoSnap(m)); undoPush(0, ps); }
             hp.grab = gp.lead->id; hp.grabGroup = true; hp.glue = gp.glue; hp.snapTo = -1;
             hp.grabT = best; hp.grabT0 = best;
             hp.reach0 = sqrtf((r.o[0] - hpos[0]) * (r.o[0] - hpos[0]) + (r.o[1] - hpos[1]) * (r.o[1] - hpos[1]) + (r.o[2] - hpos[2]) * (r.o[2] - hpos[2]));
@@ -10713,6 +10810,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (pressed && (hitKind[h] == 2 || (hitKind[h] == 1 && hitPanel[h] == WIDGET_BASE_ID + 0x87)) && hp.down < 0) {
             uiPulse(h, 0.2f, 10);
             for (UiPanel *p : g_ui) if (p->id == hitPanel[h]) {
+                undoPush(0, {undoSnap(p)});   // (VRmin OS: para deshacer)
                 unglue(p);   // VRmin OS: la barrita de una ventana pegada la saca del grupo (si la soltás cerca, se vuelve a pegar)
                 hp.grabGroup = false; hp.snapTo = -1;
                 hp.grab = p->id; hp.grabT = best;
@@ -12389,6 +12487,77 @@ static void applyReveal(App &app, const XrView &view, float r) {
 
 /// La perilla (VRmin OS): como girar la corona en visionOS, el ambiente ocupa un círculo que se abre desde adelante
 /// (0 = solo tu cuarto, 1 = todo el ambiente); afuera del círculo se ve tu cuarto real
+/// VRmin OS, como en visionOS: la sombra de cada ventana en el piso, muy suave (más leve y más ancha cuanto más alta está
+/// la ventana). Ayuda a sentir dónde está. En tu cuarto y en los lugares; en la Vía Láctea no (no hay piso).
+static void drawShadows(App &app, const XrView &view) {
+    if (!app.stageSpace || g_env == 17 || g_inGameNow) return;
+    static GLuint prog = 0; static GLint uVP = -1, uA = -1;
+    if (!prog) {
+        const char *vs = R"(#version 300 es
+layout(location = 0) in vec3 pos;
+layout(location = 1) in vec2 uvIn;
+uniform mat4 VP;
+out vec2 uv;
+void main() { uv = uvIn * 2.0 - 1.0; gl_Position = VP * vec4(pos, 1.0); })";
+        const char *fs = R"(#version 300 es
+precision mediump float;
+uniform float a;
+in vec2 uv;
+out vec4 o;
+void main() { float k = exp(-dot(uv, uv) * 3.0) * (1.0 - smoothstep(0.75, 1.0, length(uv))); o = vec4(0.0, 0.0, 0.0, a * k); })";
+        prog = glCreateProgram();
+        glAttachShader(prog, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(prog, compileShader(GL_FRAGMENT_SHADER, fs));
+        glBindAttribLocation(prog, 0, "pos"); glBindAttribLocation(prog, 1, "uvIn");
+        glLinkProgram(prog);
+        uVP = glGetUniformLocation(prog, "VP"); uA = glGetUniformLocation(prog, "a");
+    }
+    float P[16], V[16], VP[16];
+    projMatrix(view.fov, P); viewMatrix(view.pose, V); mul4(P, V, VP);
+    std::vector<float> q;
+    std::vector<float> al;
+    {
+        std::unique_lock<std::mutex> ul(g_uiLock, std::try_to_lock);
+        if (!ul.owns_lock()) return;
+        for (UiPanel *p : g_ui) {
+            if (p->dead || !p->placed || p->hud || p->parent || !(p->tv || windowLike(p)) || hiddenByLoading(p)) continue;
+            const float bottom = p->pose.position.y - p->hm / 2;
+            if (bottom < 0.05f) continue;
+            const float lift = std::min(1.f, bottom / 2.5f);
+            const float a = 0.22f * (1.f - 0.7f * lift) * (1.f - g_homeK);
+            if (a < 0.01f) continue;
+            float ax[3]; const float ex[3] = {1, 0, 0}; rotate(p->pose.orientation, ex, ax);
+            float hl = sqrtf(ax[0] * ax[0] + ax[2] * ax[2]); if (hl < 1e-3f) continue;
+            const float r[2] = {ax[0] / hl, ax[2] / hl}, f[2] = {-r[1], r[0]};
+            const float hw = p->wm * (0.6f + 0.4f * lift), hd = 0.25f + 0.35f * lift + p->wm * 0.12f;   // (más alta, más difuminada)
+            const float cx = p->pose.position.x, cz = p->pose.position.z;
+            const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+            const int idx[6] = {0, 1, 2, 2, 1, 3};
+            for (int j : idx) {
+                q.push_back(cx + r[0] * cr[j][0] * hw + f[0] * cr[j][1] * hd); q.push_back(0.005f);
+                q.push_back(cz + r[1] * cr[j][0] * hw + f[1] * cr[j][1] * hd);
+                q.push_back((cr[j][0] + 1) * 0.5f); q.push_back((cr[j][1] + 1) * 0.5f);
+            }
+            al.push_back(a);
+        }
+    }
+    if (al.empty()) return;
+    glUseProgram(prog);
+    glUniformMatrix4fv(uVP, 1, GL_FALSE, VP);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // (oscurece; en tu cuarto, tapa un poco el passthrough)
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 20, q.data());
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 20, q.data() + 3);
+    for (size_t i = 0; i < al.size(); i++) { glUniform1f(uA, al[i]); glDrawArrays(GL_TRIANGLES, (GLint)(i * 6), 6); }
+    glDisableVertexAttribArray(0); glDisableVertexAttribArray(1);
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 /// VRmin OS: de un lugar con foto a otro, directo. La foto vieja se guarda (ver el cambio de sala) y se dibuja encima de
 /// la nueva: entera mientras la nueva carga; cuando la nueva está, se va desde atrás tuyo hacia adelante en 0,9 s, con el
 /// mismo borde suave que al entrar. Después se borra (y si la nueva no llega en 20 s, también).
@@ -13468,6 +13637,7 @@ static void renderFrame(App &app) {
             // Passthrough: no se dibuja ninguna sala, se ve tu cuarto real (las ventanas y las manos van encima)
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
+            drawShadows(app, views[e]);   // (VRmin OS: la sombra de las ventanas, sobre tu piso real)
             if (g_envDim.load() < 0.999f) applyKeyboard(app, views[e], g_envDim.load());   // el brillo de tu cuarto
         } else if (app.anchor && app.roomProg) {
             // (con una foto espacial abierta, a resolución completa: se dibuja acá mismo y a 90 % perdía mucho detalle)
@@ -13509,6 +13679,7 @@ static void renderFrame(App &app) {
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
             else if (cross < 1.f && app.envFrom != 3 && !g_xOld.tex) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
             if (g_xOld.tex) drawOldPano(app, views[e]);   // VRmin OS: la foto de antes, mientras entra la nueva
+            drawShadows(app, views[e]);
             float bl = dialShown();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
             if (g_rh.kbShown && app.hasPassthrough && app.ptRunning && !(g_camEver && g_camMode)) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado (si las cámaras de VRmin no andan)
@@ -13965,6 +14136,26 @@ static void renderFrame(App &app) {
     camSetActive(g_camWanted && !g_handsMeta, true);   // (VRmin OS: siempre las de VRmin, aunque el de Meta esté prendido por la perilla)
     if (!g_inGameNow || g_gameHands) camFrameUpdate(app, fs.predictedDisplayTime); else g_camMode = false;
     kbSeeUpdate(app);
+    // VRmin OS: el sonido de la Mac, desde su pantalla (en los juegos no: el juego ya tiene su sonido alrededor tuyo)
+    {
+        float gl = 1.f, gr = 1.f;
+        if (g_spatialAudio.load() && !g_inGameNow) {
+            std::unique_lock<std::mutex> ul(g_uiLock, std::try_to_lock);
+            UiPanel *tv = nullptr;
+            if (ul.owns_lock()) for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) tv = p;
+            if (tv) {
+                float d[3] = {tv->pose.position.x - app.headPos[0], tv->pose.position.y - app.headPos[1], tv->pose.position.z - app.headPos[2]};
+                const float L = std::max(0.3f, sqrtf(dot3(d, d)));
+                const float rt[3] = {-app.headFwd[2], 0, app.headFwd[0]};   // (tu derecha)
+                const float rl = sqrtf(rt[0] * rt[0] + rt[2] * rt[2]);
+                const float pan = rl > 1e-3f ? std::max(-1.f, std::min(1.f, dot3(d, rt) / (L * rl))) * 0.8f : 0.f;
+                const float a = (pan + 1.f) * (float)M_PI / 4.f, m = std::max(cosf(a), sinf(a));
+                const float k = std::max(0.6f, std::min(1.f, 1.4f / L));
+                gl = cosf(a) / m * k; gr = sinf(a) / m * k;
+            } else if (!ul.owns_lock()) { gl = g_aSpatL.load(); gr = g_aSpatR.load(); }
+        }
+        g_aSpatL = gl; g_aSpatR = gr;
+    }
     // La batería de los controles, cada 5 s (con las manos, los controles no cuentan: se sigue mostrando la última)
     g_ctlBatExt = app.hasBatteryExt;
     if (app.hasBatteryExt) {

@@ -227,6 +227,13 @@ final class I18nEn {
         m.put("Teclado abierto", "Keyboard open");
         m.put("Teclado cerrado", "Keyboard closed");
         m.put("Dibujá el portal", "Draw the portal");
+        m.put("Otra pantalla, en su ventana", "Another display, in its own window");
+        m.put("Dónde suena la Mac", "Where the Mac plays sound");
+        m.put("Desde su pantalla", "From its screen");
+        m.put("Clic al tocar botones", "Click sound on buttons");
+        m.put("Olvidar esta Mac", "Forget This Mac");
+        m.put("No volver a mostrar", "Don’t show again");
+        m.put("«Desde su pantalla»: el sonido de la Mac viene de donde está su pantalla en el visor.", "“From its screen”: the Mac’s sound comes from where its screen is in the headset.");
         m.put("Fuera de las ventanas, pellizcá con la mano del láser (o apretá el gatillo) y, sin soltar, recorré el contorno de lo que querés ver con la punta del índice o del control. Al soltar, el portal queda listo.", "Outside the windows, pinch with the laser hand (or press the trigger) and, without letting go, trace the outline of what you want to see with your index fingertip or the controller tip. When you let go, the portal is ready.");
         m.put("espacio", "space");
         m.put("Real", "Real");

@@ -10,6 +10,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -129,7 +130,7 @@ final class OsScreens {
     static View mac(Context c, Actions a) {
         Link.Mac t = Link.I.target();
         boolean conn = Link.I.isConnected() && t != null;
-        return window(c, I18n.t("Mac"), macBody(c, a), !conn && !Link.I.macs().isEmpty());
+        return window(c, I18n.t("Mac"), macBody(c, a), conn || !Link.I.macs().isEmpty());   // (conectada, con scroll: si no, lo de abajo —el sonido— quedaba cortado)
     }
 
     /**
@@ -142,41 +143,65 @@ final class OsScreens {
         Link.Mac t = Link.I.target();
         boolean conn = Link.I.isConnected();
         if (conn && t != null) {
+            // (VRmin OS, como las listas de visionOS: grupos de filas, el nombre a la izquierda y lo que se elige a la derecha)
             JSONObject st = Link.I.state();
+            android.content.SharedPreferences pr = c.getSharedPreferences("qvb", Context.MODE_PRIVATE);
+            // la Mac: su nombre y desconectar
             LinearLayout r = row(c);
+            TextView name = text(c, t.name, 18, true);
+            Ui.leadingIcon(name, "laptop", 22, WidgetKit.text());
+            name.setCompoundDrawablePadding(dp(c, 10));
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(text(c, t.name, 18, true));
+            col.addView(name);
             TextView s = text(c, I18n.t("Conectada"), 14, false);
             s.setTextColor(WidgetKit.sub());
+            s.setPadding(dp(c, 32), 0, 0, 0);
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
             r.addView(button(c, I18n.t("Desconectar"), false, v -> a.disconnect()));
-            LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(-2, -2);
-            fl.leftMargin = dp(c, 8);
-            r.addView(button(c, I18n.t("Olvidar"), false, v -> a.forget()), fl);
             body.addView(r, new LinearLayout.LayoutParams(-1, -2));
-            // la pantalla, y su forma (normal o ultrawide, como en visionOS)
+            // la pantalla
             body.addView(section(c, I18n.t("Pantalla")));
-            LinearLayout sr = row(c);
+            LinearLayout g1 = group(c);
             double uw = st == null ? 0 : st.optDouble("ultrawide", 0);
-            sr.addView(chips(c, new String[]{I18n.t("Normal"), I18n.t("Ancha"), I18n.t("Ultra ancha")}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
-                    k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0)), new LinearLayout.LayoutParams(0, -2, 1f));
-            sr.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
-            body.addView(sr, new LinearLayout.LayoutParams(-1, -2));
-            LinearLayout xr = row(c);   // otra pantalla más, al lado (un monitor que tengas conectado, o uno virtual)
-            xr.addView(note(c, I18n.t("Otra pantalla de la Mac, en su propia ventana.")), new LinearLayout.LayoutParams(0, -2, 1f));
-            xr.addView(button(c, I18n.t("Agregar pantalla"), false, v -> a.addDisplay()));
-            body.addView(xr, new LinearLayout.LayoutParams(-1, -2));
-            // el sonido de la Mac: en el visor o en la Mac (como en la pantalla virtual de visionOS)
+            g1.addView(item(c, I18n.t("Tamaño"), chips(c, new String[]{I18n.t("Normal"), I18n.t("Ancha"), I18n.t("Ultra ancha")}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
+                    k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0))));
+            g1.addView(divider(c));
+            g1.addView(item(c, I18n.t("Pantalla de la Mac"), button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen())));
+            g1.addView(divider(c));
+            g1.addView(item(c, I18n.t("Otra pantalla, en su ventana"), button(c, I18n.t("Agregar pantalla"), false, v -> a.addDisplay())));
+            body.addView(g1, new LinearLayout.LayoutParams(-1, -2));
+            // el sonido
             body.addView(section(c, I18n.t("Sonido")));
-            boolean inQuest = "quest".equals(c.getSharedPreferences("qvb", Context.MODE_PRIVATE).getString("deskAudio", "mac"));
-            body.addView(chips(c, new String[]{I18n.t("En el visor"), I18n.t("En la Mac")}, inQuest ? 0 : 1,
-                    k -> a.setDeskAudio(k == 0 ? "quest" : "mac")), wrap(c, 0));
+            LinearLayout g2 = group(c);
+            boolean inQuest = "quest".equals(pr.getString("deskAudio", "mac"));
+            g2.addView(item(c, I18n.t("Dónde suena la Mac"), chips(c, new String[]{I18n.t("En el visor"), I18n.t("En la Mac")}, inQuest ? 0 : 1,
+                    k -> a.setDeskAudio(k == 0 ? "quest" : "mac"))));
+            g2.addView(divider(c));
+            g2.addView(item(c, I18n.t("Desde su pantalla"), toggle(c, pr.getBoolean("spatialAudio", true), on -> {
+                pr.edit().putBoolean("spatialAudio", on).apply();
+                VrActivity.nativeSetSpatialAudio(on);
+            })));
+            g2.addView(divider(c));
+            g2.addView(item(c, I18n.t("Clic al tocar botones"), toggle(c, pr.getBoolean("clickSound", true), on -> pr.edit().putBoolean("clickSound", on).apply())));
+            body.addView(g2, new LinearLayout.LayoutParams(-1, -2));
+            TextView sn = note(c, I18n.t("«Desde su pantalla»: el sonido de la Mac viene de donde está su pantalla en el visor."));
+            sn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            sn.setPadding(dp(c, 6), dp(c, 6), dp(c, 6), 0);
+            body.addView(sn);
             String uwErr = st == null ? "" : st.optString("ultrawideErr");
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
             String mErr = st == null ? "" : st.optString("mouseErr");
             if (!mErr.isEmpty()) { TextView me = note(c, mErr); me.setTextColor(WidgetKit.ACCENT); me.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(me); }
+            // olvidar, abajo y aparte (como en visionOS: lo que borra, en rojo y lejos de lo demás)
+            TextView forget = text(c, I18n.t("Olvidar esta Mac"), 15, true);
+            forget.setTextColor(Color.rgb(255, 105, 97));
+            forget.setGravity(Gravity.CENTER);
+            forget.setPadding(0, dp(c, 22), 0, dp(c, 6));
+            forget.setClickable(true);
+            forget.setOnClickListener(v -> a.forget());
+            body.addView(forget, new LinearLayout.LayoutParams(-1, -2));
             return body;
         }
         java.util.List<Link.Mac> list = Link.I.macs();
@@ -201,6 +226,60 @@ final class OsScreens {
             body.addView(r, rl);
         }
         return body;
+    }
+
+    /** VRmin OS: un grupo de filas (como las listas de visionOS: una sola lámina, con rayitas entre las filas). */
+    static LinearLayout group(Context c) {
+        LinearLayout g = new LinearLayout(c);
+        g.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(22, 255, 255, 255));
+        bg.setCornerRadius(dp(c, 20));
+        g.setBackground(bg);
+        return g;
+    }
+    /** Una fila: el nombre a la izquierda y el control a la derecha. */
+    static View item(Context c, String label, View control) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(c, 16), dp(c, 10), dp(c, 12), dp(c, 10));
+        r.setMinimumHeight(dp(c, 56));
+        r.addView(text(c, label, 16, false), new LinearLayout.LayoutParams(0, -2, 1f));
+        r.addView(control);
+        return r;
+    }
+    static View divider(Context c) {
+        View d = new View(c);
+        d.setBackgroundColor(Color.argb(28, 255, 255, 255));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(c, 0.7f)));
+        lp.leftMargin = dp(c, 16);
+        d.setLayoutParams(lp);
+        return d;
+    }
+    /** Un interruptor como el de visionOS: verde prendido, gris apagado; la bolita se desliza. */
+    static View toggle(Context c, boolean on0, java.util.function.Consumer<Boolean> change) {
+        FrameLayout f = new FrameLayout(c);
+        GradientDrawable track = new GradientDrawable();
+        track.setCornerRadius(dp(c, 16));
+        View knob = new View(c);
+        GradientDrawable kd = new GradientDrawable();
+        kd.setShape(GradientDrawable.OVAL);
+        kd.setColor(Color.WHITE);
+        knob.setBackground(kd);
+        f.setBackground(track);
+        f.addView(knob, new FrameLayout.LayoutParams(dp(c, 26), dp(c, 26), Gravity.CENTER_VERTICAL));
+        final boolean[] on = {on0};
+        Runnable paint = () -> {
+            track.setColor(on[0] ? Color.rgb(52, 199, 89) : Color.argb(60, 255, 255, 255));
+            knob.animate().translationX(on[0] ? dp(c, 22) : 0).setDuration(160).start();
+        };
+        f.setPadding(dp(c, 3), 0, dp(c, 3), 0);
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(c, 54), dp(c, 32)));
+        f.setClickable(true);
+        f.setOnClickListener(v -> { on[0] = !on[0]; paint.run(); change.accept(on[0]); });
+        paint.run();
+        return f;
     }
 
     /** Título chico de una parte de la pantalla. */
