@@ -227,13 +227,13 @@ final class I18nEn {
         m.put("Teclado abierto", "Keyboard open");
         m.put("Teclado cerrado", "Keyboard closed");
         m.put("Dibujá el portal", "Draw the portal");
-        m.put("Otra pantalla, en su ventana", "Another display, in its own window");
+        m.put("Otra pantalla", "Another Display");
         m.put("Dónde suena la Mac", "Where the Mac plays sound");
         m.put("Desde su pantalla", "From its screen");
         m.put("Clic al tocar botones", "Click sound on buttons");
         m.put("Olvidar esta Mac", "Forget This Mac");
         m.put("No volver a mostrar", "Don’t show again");
-        m.put("«Desde su pantalla»: el sonido de la Mac viene de donde está su pantalla en el visor.", "“From its screen”: the Mac’s sound comes from where its screen is in the headset.");
+        m.put("Fuera de los juegos: 72 Hz, sin el passthrough de Meta (el lugar se ve entero), una cámara para las manos y el lugar con un poco menos de detalle. Los juegos no cambian.", "Outside games: 72 Hz, no Meta passthrough (the place is shown in full), one camera for your hands and slightly less detail in the place. Games don’t change.");
         m.put("Fuera de las ventanas, pellizcá con la mano del láser (o apretá el gatillo) y, sin soltar, recorré el contorno de lo que querés ver con la punta del índice o del control. Al soltar, el portal queda listo.", "Outside the windows, pinch with the laser hand (or press the trigger) and, without letting go, trace the outline of what you want to see with your index fingertip or the controller tip. When you let go, the portal is ready.");
         m.put("espacio", "space");
         m.put("Real", "Real");
@@ -972,7 +972,6 @@ final class I18nEn {
         m.put("Oscuro", "Dark");
         m.put("Claro", "Light");
         m.put("Ahorro de batería", "Battery saver");
-        m.put("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota.", "Outside games the headset runs at 72 Hz: it lasts much longer and you barely notice.");
         m.put("Sobre las ventanas y en los espacios. En tu cuarto ya se ven solas.", "Over windows and in spaces. In your room you already see them.");
         m.put("El de los botones, lo elegido, el láser y el puntero.", "Buttons, selections, the laser and the pointer.");
         m.put("Blanco", "White");

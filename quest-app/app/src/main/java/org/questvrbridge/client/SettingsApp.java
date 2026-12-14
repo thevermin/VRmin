@@ -272,7 +272,7 @@ final class SettingsApp {
         b.addView(OsScreens.chips(c, new String[]{"English", "Español"}, I18n.english() ? 0 : 1, k -> { I18n.setLang(k == 0 ? "en" : "es"); h.refresh(); }), OsScreens.wrap(c, 0));
         toggle(b, I18n.t("Abrir el teclado solo"), I18n.t("Cuando tocás un lugar para escribir en la Mac."), h.prefs().getBoolean("kbAuto", true),
                 on -> h.prefs().edit().putBoolean("kbAuto", on).apply());
-        toggle(b, I18n.t("Ahorro de batería"), I18n.t("Fuera de los juegos, el visor va a 72 Hz: dura bastante más y casi no se nota."), h.prefs().getBoolean("saver", true),
+        toggle(b, I18n.t("Ahorro de batería"), I18n.t("Fuera de los juegos: 72 Hz, sin el passthrough de Meta (el lugar se ve entero), una cámara para las manos y el lugar con un poco menos de detalle. Los juegos no cambian."), h.prefs().getBoolean("saver", true),
                 on -> h.setSaver(on));
         toggle(b, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi)."), h.prefs().getBoolean("cableOnly", false),
                 on -> { h.prefs().edit().putBoolean("cableOnly", on).apply(); h.menuHost().setCableOnly(on); });

@@ -159,7 +159,10 @@ final class OsScreens {
             s.setPadding(dp(c, 32), 0, 0, 0);
             col.addView(s);
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-            r.addView(button(c, I18n.t("Desconectar"), false, v -> a.disconnect()));
+            r.addView(button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen()));
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2);
+            dl.leftMargin = dp(c, 8);
+            r.addView(button(c, I18n.t("Desconectar"), false, v -> a.disconnect()), dl);
             body.addView(r, new LinearLayout.LayoutParams(-1, -2));
             // la pantalla
             body.addView(section(c, I18n.t("Pantalla")));
@@ -168,9 +171,7 @@ final class OsScreens {
             g1.addView(item(c, I18n.t("Tamaño"), chips(c, new String[]{I18n.t("Normal"), I18n.t("Ancha"), I18n.t("Ultra ancha")}, uw <= 0 ? 0 : uw < 3 ? 1 : 2,
                     k -> a.setUltrawide(k == 0 ? 0 : k == 1 ? 21.0 / 9.0 : 32.0 / 9.0))));
             g1.addView(divider(c));
-            g1.addView(item(c, I18n.t("Pantalla de la Mac"), button(c, I18n.t("Ver pantalla"), true, v -> a.showMacScreen())));
-            g1.addView(divider(c));
-            g1.addView(item(c, I18n.t("Otra pantalla, en su ventana"), button(c, I18n.t("Agregar pantalla"), false, v -> a.addDisplay())));
+            g1.addView(item(c, I18n.t("Otra pantalla"), button(c, I18n.t("Agregar"), false, v -> a.addDisplay())));
             body.addView(g1, new LinearLayout.LayoutParams(-1, -2));
             // el sonido
             body.addView(section(c, I18n.t("Sonido")));
@@ -179,17 +180,15 @@ final class OsScreens {
             g2.addView(item(c, I18n.t("Dónde suena la Mac"), chips(c, new String[]{I18n.t("En el visor"), I18n.t("En la Mac")}, inQuest ? 0 : 1,
                     k -> a.setDeskAudio(k == 0 ? "quest" : "mac"))));
             g2.addView(divider(c));
-            g2.addView(item(c, I18n.t("Desde su pantalla"), toggle(c, pr.getBoolean("spatialAudio", true), on -> {
-                pr.edit().putBoolean("spatialAudio", on).apply();
-                VrActivity.nativeSetSpatialAudio(on);
-            })));
-            g2.addView(divider(c));
+            if (inQuest) {   // (desde su pantalla: solo tiene sentido si suena en el visor)
+                g2.addView(item(c, I18n.t("Desde su pantalla"), toggle(c, pr.getBoolean("spatialAudio", true), on -> {
+                    pr.edit().putBoolean("spatialAudio", on).apply();
+                    VrActivity.nativeSetSpatialAudio(on);
+                })));
+                g2.addView(divider(c));
+            }
             g2.addView(item(c, I18n.t("Clic al tocar botones"), toggle(c, pr.getBoolean("clickSound", true), on -> pr.edit().putBoolean("clickSound", on).apply())));
             body.addView(g2, new LinearLayout.LayoutParams(-1, -2));
-            TextView sn = note(c, I18n.t("«Desde su pantalla»: el sonido de la Mac viene de donde está su pantalla en el visor."));
-            sn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            sn.setPadding(dp(c, 6), dp(c, 6), dp(c, 6), 0);
-            body.addView(sn);
             String uwErr = st == null ? "" : st.optString("ultrawideErr");
             if (!uwErr.isEmpty()) { TextView ue = note(c, uwErr); ue.setTextColor(WidgetKit.ACCENT); ue.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(ue); }
             String mErr = st == null ? "" : st.optString("mouseErr");
@@ -271,7 +270,7 @@ final class OsScreens {
         f.addView(knob, new FrameLayout.LayoutParams(dp(c, 26), dp(c, 26), Gravity.CENTER_VERTICAL));
         final boolean[] on = {on0};
         Runnable paint = () -> {
-            track.setColor(on[0] ? Color.rgb(52, 199, 89) : Color.argb(60, 255, 255, 255));
+            track.setColor(on[0] ? WidgetKit.ACCENT : Color.argb(60, 255, 255, 255));   // (prendido, en ámbar: el color de VRmin)
             knob.animate().translationX(on[0] ? dp(c, 22) : 0).setDuration(160).start();
         };
         f.setPadding(dp(c, 3), 0, dp(c, 3), 0);
@@ -320,7 +319,11 @@ final class OsScreens {
         View content = body;
         if (scroll) {
             ScrollView sv = new ScrollView(c);
-            sv.setVerticalScrollBarEnabled(false);
+            // (VRmin OS: que se note que hay más abajo: abajo se desvanece y la barrita se ve)
+            sv.setVerticalScrollBarEnabled(true);
+            sv.setScrollbarFadingEnabled(false);
+            sv.setVerticalFadingEdgeEnabled(true);
+            sv.setFadingEdgeLength(dp(c, 36));
             sv.addView(body);
             content = sv;
         }

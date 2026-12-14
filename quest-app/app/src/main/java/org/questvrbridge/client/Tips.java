@@ -83,7 +83,7 @@ final class Tips {
         TextView t = text(c, I18n.t(WINDOW[i][1]));
         t.setGravity(Gravity.START);
         card.addView(t, top(c, 4));
-        // VRmin OS: un tilde para no ver más este tutorial (se marca y se cierra)
+        // VRmin OS: un tilde para no ver más este tutorial: se marca (o se desmarca) y vale recién al tocar «Entendido»
         LinearLayout tick = new LinearLayout(c);
         tick.setOrientation(LinearLayout.HORIZONTAL);
         tick.setGravity(Gravity.CENTER_VERTICAL);
@@ -101,12 +101,13 @@ final class Tips {
         tl.setPadding(dp(c, 8), 0, 0, 0);
         tick.addView(tl);
         tick.setPadding(0, dp(c, 6), dp(c, 10), dp(c, 6));
+        final boolean[] ticked = {false};
         tick.setClickable(true);
         tick.setOnClickListener(v -> {
-            bb.setColor(WidgetKit.ACCENT); bb.setStroke(dp(c, 1.5f), WidgetKit.ACCENT);
-            box.setText("✓");
-            v.setClickable(false);
-            v.postDelayed(never, 250);   // (que se vea el tilde y se cierra)
+            ticked[0] = !ticked[0];
+            bb.setColor(ticked[0] ? WidgetKit.ACCENT : Color.TRANSPARENT);
+            bb.setStroke(dp(c, 1.5f), ticked[0] ? WidgetKit.ACCENT : Color.argb(170, 255, 255, 255));
+            box.setText(ticked[0] ? "✓" : "");
         });
         card.addView(tick, top(c, 8));
         LinearLayout row = new LinearLayout(c);
@@ -115,7 +116,7 @@ final class Tips {
         TextView s = text(c, step);
         s.setGravity(Gravity.START);
         row.addView(s, new LinearLayout.LayoutParams(0, -2, 1f));
-        row.addView(button(c, I18n.t("Entendido"), next), new LinearLayout.LayoutParams(dp(c, 110), dp(c, 34)));
+        row.addView(button(c, I18n.t("Entendido"), () -> (ticked[0] ? never : next).run()), new LinearLayout.LayoutParams(dp(c, 110), dp(c, 34)));
         card.addView(row, top(c, 4));
         FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-1, -1);
         cl.topMargin = dp(c, 11);

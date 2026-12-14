@@ -679,7 +679,20 @@ final class WindowTear {
                                 "sh": Int(CGDisplayBounds(CGMainDisplayID()).height)]
         if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
         print("[ventanas] «\(d.app)» sale al visor (\(W)×\(H) puntos): su pantalla, al soltarla")
+        watchRelease(tries: 500)
         return true
+    }
+
+    /// (VRmin OS) Para sacarla, la Mac suelta el botón por su cuenta: cuando lo soltás de verdad, macOS no avisa nada —para
+    /// él ya estaba suelto— y había que hacer otro clic. Mientras la traés, se mira el botón físico cada 30 ms.
+    private func watchRelease(tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [self] in
+            lock.lock(); let waiting = !pending.isEmpty; lock.unlock()
+            guard waiting else { return }
+            if CGEventSource.buttonState(.hidSystemState, button: .left) && tries > 0 { watchRelease(tries: tries - 1); return }
+            send("{\"type\":\"vmouse\",\"btn\":1,\"down\":false}")
+            drop()
+        }
     }
 
     /// Soltaste en el visor la ventana que traías (o pasaron 10 s): recién ahora su pantalla —del tamaño de la ventana,
@@ -3921,12 +3934,13 @@ enum ExternalWindows {
     /// Antes de armar el espejo (desde cualquier hilo): solo la primera vez, hasta que se devuelvan
     static func saveNow() {
         lock.lock(); defer { lock.unlock() }
-        guard saved.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        guard saved.isEmpty else { print("[pantalla] Ventanas: ya estaban anotadas (\(saved.count))"); return }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { print("[pantalla] Ventanas: macOS no dio la lista"); return }
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
         CGGetOnlineDisplayList(16, &ids, &n)
         // (todas las pantallas de verdad —la de la MacBook también—: cada ventana vuelve a la suya)
         let ext = ids.prefix(Int(n)).filter { CGDisplayMirrorsDisplay($0) == 0 && CGDisplayVendorNumber($0) != 0x5156 }.map { CGDisplayBounds($0) }
-        guard ext.count > 1 else { return }   // (con una sola pantalla no hace falta: macOS las deja donde estaban)
+        guard ext.count > 1 else { print("[pantalla] Ventanas: una sola pantalla (\(n) en total): no hace falta anotarlas"); return }
         for i in list {
             guard (i[kCGWindowLayer as String] as? Int) == 0, let id = i[kCGWindowNumber as String] as? UInt32,
                   let pid = i[kCGWindowOwnerPID as String] as? pid_t, let bd = i[kCGWindowBounds as String] as? [String: Any],
@@ -3934,6 +3948,7 @@ enum ExternalWindows {
                   ext.contains(where: { $0.contains(CGPoint(x: r.midX, y: r.midY)) }) else { continue }
             saved.append((id, pid, r, i[kCGWindowOwnerName as String] as? String ?? "?"))
         }
+        if saved.isEmpty { print("[pantalla] Ventanas: ninguna para anotar (\(list.count) en la lista, \(ext.count) pantallas)") }
         if !saved.isEmpty { print("[pantalla] \(saved.count) ventana(s) anotadas: vuelven a su pantalla al dejar de ver la Mac en el visor (\(Set(saved.map { $0.app }).joined(separator: ", ")))") }
     }
     /// (en el hilo principal) Ya sin espejo: cada una a su lugar de antes (si su monitor volvió). Cuatro pasadas: macOS a
@@ -5495,6 +5510,7 @@ final class Lobby {
                 //  espejo de la del visor: se apagaban, se prendían y se apagaban de nuevo)
                 self.queue.async { [weak self] in
                     guard let self, self.desktopOn else { return }
+                    ExternalWindows.saveNow()   // (VRmin OS: dónde está cada ventana, antes de tocar las pantallas)
                     if !self.setVrDesk(true) { BuiltinDim.shared.dim(true) }
                 }
             }

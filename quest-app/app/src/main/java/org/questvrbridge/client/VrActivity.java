@@ -1011,24 +1011,48 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     @SuppressWarnings("unused")   // (desde la parte nativa)
     public void onMacButton(boolean show) { runOnUiThread(() -> { if (show) showMacButton(); else closeMacButton(); }); }
     private void showMacButton() {
-        if (panels.containsKey(MAC_BTN_ID)) return;
-        // (como en visionOS: chico, sin fondo —el ícono y la palabra, con una sombra apenas para que se lean— y aparece suave)
-        Panel p = createPanel(MAC_BTN_ID, 240, 72, 0.075f, false);
+        if (panels.containsKey(MAC_BTN_ID) || macBtnDismissed) return;
+        // (como en visionOS —visto en un video—: justo arriba de la pantalla, chiquito: un circulito con la cruz para
+        //  descartarlo y, al lado, una cápsula de vidrio oscuro con el ícono de pantalla y «Connect»; aparece suave)
+        Panel p = createPanel(MAC_BTN_ID, 220, 44, 0.085f, false);
         if (p == null) return;
         p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         Context c = p.pres.getContext();
-        TextView b = Ui.label(c, I18n.t("Conectar"), 24, Color.WHITE, true);
-        Ui.leadingIcon(b, "laptop", 24, Color.WHITE);
-        b.setCompoundDrawablePadding(Ui.dp(c, 8));
+        android.widget.LinearLayout row = new android.widget.LinearLayout(c);
+        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER);
+        TextView x = new TextView(c);
+        x.setText("×");
+        x.setTextColor(Color.WHITE);
+        x.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        x.setGravity(android.view.Gravity.CENTER);
+        x.setIncludeFontPadding(false);
+        android.graphics.drawable.GradientDrawable xd = new android.graphics.drawable.GradientDrawable();
+        xd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        xd.setColor(Color.argb(170, 40, 40, 44));
+        x.setBackground(xd);
+        x.setClickable(true);
+        x.setOnClickListener(v -> { macBtnDismissed = true; closeMacButton(); });
+        row.addView(x, new android.widget.LinearLayout.LayoutParams(Ui.dp(c, 32), Ui.dp(c, 32)));
+        TextView b = Ui.label(c, I18n.t("Conectar"), 15, Color.WHITE, true);
+        Ui.leadingIcon(b, "display", 16, Color.WHITE);
+        b.setCompoundDrawablePadding(Ui.dp(c, 6));
         b.setGravity(android.view.Gravity.CENTER);
-        b.setShadowLayer(Ui.dp(c, 6), 0, Ui.dp(c, 1), Color.argb(110, 0, 0, 0));
-        b.setPadding(Ui.dp(c, 12), Ui.dp(c, 8), Ui.dp(c, 12), Ui.dp(c, 8));
+        android.graphics.drawable.GradientDrawable bd = new android.graphics.drawable.GradientDrawable();
+        bd.setCornerRadius(Ui.dp(c, 16));
+        bd.setColor(Color.argb(170, 40, 40, 44));
+        b.setBackground(bd);
+        b.setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 14), 0);
         b.setClickable(true);
         b.setOnClickListener(v -> macButtonClick());
-        b.setAlpha(0f);
-        show(p, b);
-        b.animate().alpha(1f).setStartDelay(150).setDuration(450).start();
+        android.widget.LinearLayout.LayoutParams bl = new android.widget.LinearLayout.LayoutParams(-2, Ui.dp(c, 32));
+        bl.leftMargin = Ui.dp(c, 6);
+        row.addView(b, bl);
+        row.setAlpha(0f);
+        show(p, row);
+        row.animate().alpha(1f).setStartDelay(150).setDuration(450).start();
     }
+    private boolean macBtnDismissed = false;   // (la cruz: no vuelve hasta que reabras VRmin)
     private void closeMacButton() {
         Panel p = panels.remove(MAC_BTN_ID);
         if (p == null) return;
@@ -1879,7 +1903,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             restyleAll();
             refresh();
         }
-        @Override public void setSaver(boolean on) { prefs().edit().putBoolean("saver", on).apply(); nativeSetSaver(on); }
+        @Override public void setSaver(boolean on) {
+            prefs().edit().putBoolean("saver", on).apply(); nativeSetSaver(on);
+            if (Link.I.isConnected()) DeskUi.sendCfg(VrActivity.this);   // (las imágenes de la Mac: hasta 72 por segundo con el ahorro)
+        }
         @Override public void setAccent(int i) {
             WidgetKit.setAccent(i);
             prefs().edit().putInt("accent", i).putInt("laserCol", i).apply();
@@ -1947,7 +1974,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(id)) { nativeResetPanel(id); return; }
         // ancho y alto en dp; la distancia sale de la parte nativa (Juegos y Navegador 1,5 m · Mac y Notas 1,4 m · Ajustes 1,25 m)
         int w = id == GAMES_ID || id == BROWSER_ID ? 1000 : id == PHOTOS_ID ? 960 : id == TIPS_ID ? 900 : id == FILES_ID ? 860 : id == MUSIC_ID ? 420 : id == NOTES_ID ? 740 : id == PLAYER_ID ? 250 : id == SETTINGS_ID ? 940 : 560;
-        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == FILES_ID ? 580 : id == MUSIC_ID ? 520 : id == NOTES_ID ? 520 : id == MAC_ID ? 330 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
+        int h = id == GAMES_ID || id == BROWSER_ID ? 660 : id == PHOTOS_ID ? 660 : id == TIPS_ID ? 600 : id == FILES_ID ? 580 : id == MUSIC_ID ? 520 : id == NOTES_ID ? 520 : id == MAC_ID ? 470 : id == PLAYER_ID ? 230 : id == SETTINGS_ID ? 640 : 520;   // (Mac: lo justo)
         float dist = id == GAMES_ID || id == BROWSER_ID || id == PHOTOS_ID ? 1.5f : id == NOTES_ID || id == MAC_ID ? 1.4f : id == PLAYER_ID ? 1.1f : 1.25f;
         final boolean free = id == BROWSER_ID || id == NOTES_ID;   // (como Safari en visionOS: se agrandan libremente, sin forma fija)
         int bw = free ? 1700 : w, bh = free ? 1200 : h;
@@ -2157,6 +2184,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// La primera ventana de la Mac: globitos debajo de cada parte (la píldora, cerrar, los efectos, la esquina y el mouse)
     private void windowTipsMaybe(int winId) {
+        // (VRmin OS: los de bienvenida primero —al terminar, siguen estos—: si no, esperando a que termine de cargar un
+        //  espacio, se veían estos y los de bienvenida no aparecían nunca)
+        if (!prefs().getBoolean("tipsIntro", false)) { introTipsMaybe(); return; }
         if (prefs().getBoolean("tipsWindow", false) || tipWin >= 0 || tipIntro >= 0 || !panels.containsKey(winId)) return;
         tipWinId = winId;
         tipSteps = new int[]{Tips.AT_PILL, Tips.AT_CLOSE, Tips.AT_FX, Tips.AT_CORNER, 4};
