@@ -1007,7 +1007,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     // VRmin OS, como en visionOS: mirás tu Mac (la notebook que encuentra el detector) y arriba de su pantalla aparece un
     // botón para conectarte: si ya estás conectado, abre la pantalla de la Mac; si no, se conecta a la última y la abre
-    private static final int MAC_BTN_ID = 0x2FFFFFB1;
+    private static final int MAC_BTN_ID = 0x2FFFFFB5;   // (no 0xB1: ese es el menú de efectos)
     @SuppressWarnings("unused")   // (desde la parte nativa)
     public void onMacButton(boolean show) { runOnUiThread(() -> { if (show) showMacButton(); else closeMacButton(); }); }
     private void showMacButton() {

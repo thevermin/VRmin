@@ -5038,7 +5038,7 @@ static void camFrameUpdate(App &app, XrTime now) {
 // conectarte a la Mac, como en visionOS.
 // ---------------------------------------------------------------------------
 static bool g_seeWant = false;          // (el detector quiere las cámaras prendidas)
-static const int MAC_BTN_ID = 0x2FFFFFB1;   // el botón «Connect» arriba de tu Mac
+static const int MAC_BTN_ID = 0x2FFFFFB5;   // el botón «Connect» arriba de tu Mac (no 0xB1: ese es el menú de efectos)
 static float g_macBtnPos[3] = {0, 0, 0};
 static bool g_macBtnShown = false;
 

@@ -679,9 +679,11 @@ final class WindowTear {
                                 "sh": Int(CGDisplayBounds(CGMainDisplayID()).height)]
         if let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) { send(s) }
         print("[ventanas] «\(d.app)» sale al visor (\(W)×\(H) puntos): su pantalla, al soltarla")
+        tearAt = Date(); stillMs = 0; lastLoc = CGEvent(source: nil)?.location ?? .zero
         watchRelease(tries: 500)
         return true
     }
+    private var tearAt = Date(), stillMs = 0, lastLoc = CGPoint.zero
 
     /// (VRmin OS) Para sacarla, la Mac suelta el botón por su cuenta: cuando lo soltás de verdad, macOS no avisa nada —para
     /// él ya estaba suelto— y había que hacer otro clic. Mientras la traés, se mira el botón físico cada 30 ms.
@@ -689,7 +691,12 @@ final class WindowTear {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [self] in
             lock.lock(); let waiting = !pending.isEmpty; lock.unlock()
             guard waiting else { return }
-            if CGEventSource.buttonState(.hidSystemState, button: .left) && tries > 0 { watchRelease(tries: tries - 1); return }
+            // (soltada: el botón arriba y el mouse quieto un momento —mientras la seguís moviendo, nada: así no se corta—)
+            let loc = CGEvent(source: nil)?.location ?? lastLoc
+            stillMs = hypot(loc.x - lastLoc.x, loc.y - lastLoc.y) > 2 ? 0 : stillMs + 30
+            lastLoc = loc
+            let down = CGEventSource.buttonState(.hidSystemState, button: .left)
+            if (down || stillMs < 300 || Date().timeIntervalSince(tearAt) < 0.8) && tries > 0 { watchRelease(tries: tries - 1); return }
             send("{\"type\":\"vmouse\",\"btn\":1,\"down\":false}")
             drop()
         }
@@ -720,7 +727,11 @@ final class WindowTear {
             if CGDisplayIsOnline(id) == 0 { if tries > 1 { place(sid, tries: tries - 1) } else { print("[ventanas] Su pantalla no apareció") }; return }
             // (macOS a veces no la acepta recién creada —quedaba a la mitad de puntos: la ventana enorme, como pantalla
             //  completa—: se prueba otra vez en un rato)
-            if !t.vm.forceRetina(), tries > 1 { place(sid, tries: tries - 1); return }
+            if !t.vm.forceRetina() {
+                if tries > 1 { place(sid, tries: tries - 1); return }
+                // (no hubo caso: del tamaño exacto de la ventana, aunque no sea Retina —si no, quedaba al doble y la ventana enorme—)
+                t.vm.forceMode()
+            }
             var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
             CGGetOnlineDisplayList(16, &ids, &n)
             var far = CGPoint(x: 0, y: 0)
