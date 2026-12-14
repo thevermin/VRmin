@@ -1322,6 +1322,14 @@ static void javaWatch() {
     e->CallVoidMethod(g_act, g_jWatch);
     if (e->ExceptionCheck()) e->ExceptionClear();
 }
+/// VRmin OS: el clic suave al tocar un botón, desde donde está (pan: -1 izquierda … 1 derecha; vol: 0 a 1)
+static jmethodID g_jClick = nullptr;
+static void javaClick(float pan, float vol) {
+    JNIEnv *e = jenv();
+    if (!e || !g_act || !g_jClick) return;
+    e->CallVoidMethod(g_act, g_jClick, (jfloat)pan, (jfloat)vol);
+    if (e->ExceptionCheck()) e->ExceptionClear();
+}
 /// VRmin OS: el botón para conectarte a la Mac, arriba de tu notebook (aparece o se va)
 static jmethodID g_jMacBtn = nullptr;
 static void javaMacButton(bool show) {
@@ -1544,6 +1552,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetLoading(JNIEnv *, jclass, jboolean on) { g_loading = on; }
 /// Durante la pantalla de carga solo se ven su panel, el menú del reloj y el teclado (lo demás de la sala vuelve después)
 static bool hiddenByLoading(const UiPanel *p);
+static float g_homeK = 0;   // VRmin OS: cuánto está abierto el Inicio (0 a 1): las ventanas se desvanecen y se alejan
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSet3DStrength(JNIEnv *, jclass, jfloat s) { g_3dStrength = std::min(0.04f, std::max(0.f, (float)s)); }
 extern "C" JNIEXPORT void JNICALL
@@ -7909,13 +7918,22 @@ static void renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
         if (!r.mouse && !r.gaze && (r.hidden || r.quiet || (g_laserNoTouch && !r.hit))) continue;
         {
             const float rr2[3] = {V[0], V[4], V[8]}, uu2[3] = {V[1], V[5], V[9]};
-            float tip[3] = {r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len};
+            // (de una ventana a otra a distinta distancia, el puntito se desliza en ~0,1 s en vez de saltar; el segundo ojo
+            //  usa el mismo valor: el tiempo entre los dos es casi cero)
+            static float showL[2] = {-1.f, -1.f};
+            static double showAt[2] = {0, 0};
+            const int hi = r.hand == 1 ? 1 : 0;
+            { const double sn = nowMs(); const float sdt = showAt[hi] > 0 ? (float)std::min(0.1, (sn - showAt[hi]) / 1000.0) : 0.f; showAt[hi] = sn;
+              if (showL[hi] < 0 || fabsf(r.len - showL[hi]) < 0.002f || sdt > 0.09f) showL[hi] = r.len;
+              else showL[hi] += (r.len - showL[hi]) * std::min(1.f, sdt / 0.04f); }
+            const float len = showL[hi];
+            float tip[3] = {r.o[0] + r.d[0] * len, r.o[1] + r.d[1] * len, r.o[2] + r.d[2] * len};
             // (como en visionOS: sobre algo que se puede tocar —un botón, una lista; lo dice la parte Java— crece un poco)
             static float grow = 0;
             static double growAt = 0;
             { const double gn = nowMs(); const float gdt = growAt > 0 ? std::min(0.1f, (float)(gn - growAt) / 1000.f) : 0.f; growAt = gn;
               grow += ((r.hit && g_pointClickable.load() ? 1.f : 0.f) - grow) * std::min(1.f, gdt * 14.f); }
-            float k = 0.0045f * std::max(0.6f, r.len) * (1.f + 0.4f * grow);
+            float k = 0.0045f * std::max(0.6f, len) * (1.f + 0.4f * grow);
             const float A = r.alpha;
             float q[20];
             const float cr[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
@@ -9256,13 +9274,22 @@ static void updateUiPanels(App &app) {
     std::lock_guard<std::mutex> lk(g_uiLock);
     for (size_t i = 0; i < g_ui.size();) {
         UiPanel *p = g_ui[i];
-        if (p->closeAt > 0 && nowMs() - p->closeAt > 190) p->dead = true;
+        if (p->closeAt > 0 && nowMs() - p->closeAt > 260) p->dead = true;   // (el fundido de cerrar dura 250 ms)
         if (p->dead) {
             if (p->id == MONITOR_PANEL && p->placed) { g_monLastPose = p->pose; g_monLastWm = p->wm; g_monLastAt = nowMs(); }
             glFinish(); destroyPanelGL(app, p); delete p; g_ui.erase(g_ui.begin() + i); continue;
         }
         i++;
         if (p->openAt == 0 && p->ready && p->placed) p->openAt = nowMs();
+        if (i == 1) {   // (una vez por cuadro) el Inicio: las ventanas se van en 250 ms y vuelven en 300
+            static double hkAt = 0;
+            const double tn = nowMs();
+            const float dt = hkAt > 0 ? (float)std::min(0.1, (tn - hkAt) / 1000.0) : 0.f;
+            hkAt = tn;
+            bool home = false;
+            for (UiPanel *q : g_ui) if (q->id == WIDGET_BASE_ID + 0x82 && !q->dead && q->closeAt == 0) home = true;
+            g_homeK = home ? std::min(1.f, g_homeK + dt / 0.25f) : std::max(0.f, g_homeK - dt / 0.3f);
+        }
         if (p->id == MAC_BTN_ID && p->placed) {   // VRmin OS: el botón de conectar sigue a tu Mac (suave), de frente a vos
             const float tgt[3] = {g_macBtnPos[0], g_macBtnPos[1] + 0.04f + p->hm / 2, g_macBtnPos[2]};
             float *pp = &p->pose.position.x;
@@ -9529,7 +9556,8 @@ static bool hiddenByLoading(const UiPanel *p) {
     if (top->id == LOADING_ID) return !g_loadingNow;
     if (g_winsAway && windowLike(top)) return true;
     // VRmin OS, como en visionOS: con el Inicio abierto, las ventanas se ocultan (vuelven al cerrarlo o al abrir una app)
-    if (!g_inGameNow && windowLike(top)) for (UiPanel *q : g_ui) if (q->id == WIDGET_BASE_ID + 0x82 && !q->dead && q->closeAt == 0) return true;
+    // (se desvanecen —ver g_homeK—; recién del todo ocultas dejan de dibujarse y de tocarse)
+    if (!g_inGameNow && windowLike(top) && g_homeK > 0.98f) return true;
     return g_loadingNow && !top->hud;   // (la pantalla de carga es solo eso: ni menús ni ventanas)
 }
 
@@ -10780,6 +10808,15 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             hp.down = hitPanel[h];
             app.pressAt[h] = nowMs();
             javaPointer(hp.down, 1, hu[h], hv[h], 0);
+            // VRmin OS, como en visionOS: un clic suave, desde donde está el botón (a tu izquierda o derecha, más bajo si está lejos)
+            if (g_pointClickable.load()) {
+                const float ex[3] = {1, 0, 0};
+                float rt[3]; rotate(head.pose.orientation, ex, rt);
+                const float q[3] = {r.o[0] + r.d[0] * best - hpos[0], r.o[1] + r.d[1] * best - hpos[1], r.o[2] + r.d[2] * best - hpos[2]};   // (de tu cabeza al botón)
+                const float dist = std::max(0.2f, sqrtf(dot3(q, q)));
+                const float pan = std::max(-1.f, std::min(1.f, dot3(q, rt) / dist));
+                javaClick(pan, std::max(0.35f, std::min(1.f, 1.f / dist)));
+            }
             uiPulse(h, 0.25f, 12);
         }
         hp.hover = hitKind[h] == 1 ? hitPanel[h] : -1;
@@ -10856,8 +10893,8 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         b.hw = (0.05f + 0.006f * p->barK + 0.004f * p->grabK) * K; b.hh = (0.0036f + 0.0006f * p->barK) * K;
         b.col = 0.93f + 0.07f * p->barK;
         b.a = 0.5f + 0.42f * p->barK;
-        if (p->closeAt > 0) b.a *= std::max(0.f, 1.f - (float)(nowMs() - p->closeAt) / 150.f);
-        if (p->openAt > 0 && nowMs() - p->openAt < 320) b.a *= (float)(nowMs() - p->openAt) / 320.f;
+        if (p->closeAt > 0) b.a *= std::max(0.f, 1.f - (float)(nowMs() - p->closeAt) / 250.f);
+        if (p->openAt > 0 && nowMs() - p->openAt < 350) b.a *= (float)(nowMs() - p->openAt) / 350.f;
         { Bar sh = b; sh.col = 0; sh.a = b.a * 0.18f; sh.hw += 0.0025f * K; sh.hh += 0.0025f * K; sh.soft = 0.9f;   // (la sombra)
           for (int k = 0; k < 3; k++) sh.c[k] -= b.ay[k] * 0.0008f * K;
           bars.push_back(sh); }
@@ -12352,6 +12389,73 @@ static void applyReveal(App &app, const XrView &view, float r) {
 
 /// La perilla (VRmin OS): como girar la corona en visionOS, el ambiente ocupa un círculo que se abre desde adelante
 /// (0 = solo tu cuarto, 1 = todo el ambiente); afuera del círculo se ve tu cuarto real
+/// VRmin OS: de un lugar con foto a otro, directo. La foto vieja se guarda (ver el cambio de sala) y se dibuja encima de
+/// la nueva: entera mientras la nueva carga; cuando la nueva está, se va desde atrás tuyo hacia adelante en 0,9 s, con el
+/// mismo borde suave que al entrar. Después se borra (y si la nueva no llega en 20 s, también).
+struct XOld { GLuint tex = 0; float yaw = 0; double at = 0, since = 0; };
+static XOld g_xOld;
+static float dialShown();
+static void drawOldPano(App &app, const XrView &view) {
+    static GLuint prog = 0;
+    if (!prog) {
+        const char *vs = R"(#version 300 es
+out vec2 uv;
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0; uv = (p + 1.0) * 0.5; gl_Position = vec4(p, 0.0, 1.0); })";
+        const char *fs = R"(#version 300 es
+precision highp float;
+uniform sampler2D pano;
+uniform vec4 tanLRDU;
+uniform mat3 rot;
+uniform vec3 fwd, rgt, rev, dialF;
+uniform float yaw0, ang, dialA;
+in vec2 uv;
+out vec4 o;
+void main() {
+    vec3 dw = rot * normalize(vec3(mix(tanLRDU.x, tanLRDU.y, uv.x), mix(tanLRDU.z, tanLRDU.w, uv.y), -1.0));
+    if (acos(clamp(dot(dw, dialF), -1.0, 1.0)) > dialA) discard;
+    float az = atan(dot(dw, rgt), dot(dw, fwd)) + yaw0;
+    vec3 c = texture(pano, vec2(fract(az / 6.2831853 + 0.5), acos(clamp(dw.y, -1.0, 1.0)) / 3.1415927)).rgb;
+    // (la nueva aparece donde a < ang, desde atrás tuyo: ahí la vieja ya no está)
+    float a = acos(clamp(dot(dw, rev), -1.0, 1.0));
+    float keep = smoothstep(ang - 0.75, ang, a);
+    o = vec4(c * keep, keep);
+})";
+        prog = glCreateProgram();
+        glAttachShader(prog, compileShader(GL_VERTEX_SHADER, vs));
+        glAttachShader(prog, compileShader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(prog);
+    }
+    const double now = nowMs();
+    const bool ready = app.panoTex && app.panoEnv == g_env;
+    if (ready && g_xOld.at <= 0) g_xOld.at = now;
+    float r = 0;
+    if (g_xOld.at > 0) { float x = (float)std::min(1.0, (now - g_xOld.at) / 900.0); r = x * x * (3.f - 2.f * x); }
+    if (r >= 1.f || now - g_xOld.since > 20000) { glDeleteTextures(1, &g_xOld.tex); g_xOld = XOld(); return; }
+    glUseProgram(prog);
+    glUniform4f(glGetUniformLocation(prog, "tanLRDU"), tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
+    float m[9]; quatToMat(view.pose.orientation, m);
+    glUniformMatrix3fv(glGetUniformLocation(prog, "rot"), 1, GL_FALSE, m);
+    glUniform3f(glGetUniformLocation(prog, "fwd"), app.fwd[0], 0, app.fwd[2]);
+    glUniform3f(glGetUniformLocation(prog, "rgt"), -app.fwd[2], 0, app.fwd[0]);
+    glUniform3fv(glGetUniformLocation(prog, "rev"), 1, app.revealFwd);
+    glUniform1f(glGetUniformLocation(prog, "yaw0"), g_xOld.yaw);
+    glUniform1f(glGetUniformLocation(prog, "ang"), r * ((float)M_PI + 0.8f));
+    const float bl = dialShown();
+    glUniform3fv(glGetUniformLocation(prog, "dialF"), 1, app.dialFwd);
+    glUniform1f(glGetUniformLocation(prog, "dialA"), bl < 0.999f && app.hasPassthrough ? bl * ((float)M_PI + 0.8f) + 0.02f : 100.f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_xOld.tex);
+    glUniform1i(glGetUniformLocation(prog, "pano"), 0);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glBindVertexArray(app.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 static void applyDial(App &app, const XrView &view, float r) {
     glUseProgram(app.maskProg);
     glUniform4f(app.mTan, tanf(view.fov.angleLeft), tanf(view.fov.angleRight), tanf(view.fov.angleDown), tanf(view.fov.angleUp));
@@ -13198,8 +13302,16 @@ static void renderFrame(App &app) {
             else {
                 app.envSwitchStart = tNow; app.envSwitchTo = want; app.envSwitched = false;
                 // del passthrough (o hacia él) se pasa por tu cuarto; entre dos salas, la nueva aparece directo sobre la vieja
-                app.envSwitchPT = g_env == 3 || want == 3 || (g_env >= 5 && want >= 5);   // (de una foto a otra: se cierra a tu cuarto y se abre la nueva)
+                // (VRmin OS: de una foto a otra, directo —ver g_xOld—: la vieja queda hasta que la nueva está lista y la nueva
+                //  entra desde atrás tuyo; antes se cerraba a tu cuarto y se abría la nueva, el doble de largo)
+                const bool photoX = g_env >= 5 && want >= 5 && app.panoTex && app.panoEnv == g_env;
+                app.envSwitchPT = g_env == 3 || want == 3 || (g_env >= 5 && want >= 5 && !photoX);
                 app.envFrom = g_env;
+                if (photoX) {
+                    if (g_xOld.tex) glDeleteTextures(1, &g_xOld.tex);
+                    g_xOld.tex = app.panoTex; g_xOld.yaw = app.panoYaw; g_xOld.at = 0; g_xOld.since = tNow;
+                    app.panoTex = 0; app.panoEnv = -1;   // (la nueva, en otra textura)
+                }
                 if (!app.envSwitchPT) { app.envSwitched = true; g_env = want; g_envChanged = true; }
                 // el borde avanza como al entrar: la sala nueva aparece desde atrás tuyo y termina adelante
                 float hm[9]; quatToMat(views[0].pose.orientation, hm);
@@ -13363,7 +13475,31 @@ static void renderFrame(App &app) {
             else if (g_env < 5) { rw = (int)(s.w * 0.85f) & ~1; rh = (int)(s.h * 0.85f) & ~1; }
             // VRmin OS: los lugares con foto, al 90 % (a 85 % se veían borrosos; la foto tiene menos detalle que el visor):
             // un 19 % menos de puntos para dibujar, menos batería. Las ventanas van aparte, a resolución completa.
-            else if (!showVideo) { rw = (int)(s.w * 0.90f) & ~1; rh = (int)(s.h * 0.90f) & ~1; }
+            // VRmin OS: y mirando una ventana o la pantalla de la Mac (el centro de tu vista sobre ella), el lugar queda atrás y
+            // fuera de foco: al 75 %, un 30 % menos de puntos que a 90 %. Al mirar el lugar vuelve a 90 % (medio segundo
+            // después, así no cambia a cada rato).
+            else if (!showVideo) {
+                static bool winAhead = false;
+                static double lastSeen = 0;
+                if (e == 0) {
+                    const float fw0[3] = {0, 0, -1};
+                    float o[3] = {views[0].pose.position.x, views[0].pose.position.y, views[0].pose.position.z}, d[3];
+                    rotate(views[0].pose.orientation, fw0, d);
+                    std::unique_lock<std::mutex> ul(g_uiLock, std::try_to_lock);
+                    if (ul.owns_lock()) {
+                        bool hit = false;
+                        for (UiPanel *p : g_ui) {
+                            if (p->dead || !p->placed || p->hud || p->parent || !(p->tv || windowLike(p)) || hiddenByLoading(p)) continue;
+                            float t, u, v;
+                            if (hitUi(p, o, d, t, u, v) == 1) { hit = true; break; }
+                        }
+                        if (hit) lastSeen = nowMs();
+                        winAhead = nowMs() - lastSeen < 500;
+                    }
+                }
+                const float sc = winAhead ? 0.75f : 0.90f;
+                rw = (int)(s.w * sc) & ~1; rh = (int)(s.h * sc) & ~1;
+            }
             glViewport(0, 0, rw, rh);
             if (e == 0) roomT0 = nowMs();
             // (con la perilla en 0% se ve solo tu cuarto: el lugar no se dibuja, gasta mucha batería)
@@ -13371,7 +13507,8 @@ static void renderFrame(App &app) {
             if (dialOut) { glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); }
             else { g_gtPlace.begin(); renderRoom(app, views[e], haveTv ? &tvInfo : nullptr); g_gtPlace.end(); }
             if (reveal < 1.f) applyReveal(app, views[e], reveal);
-            else if (cross < 1.f && app.envFrom != 3) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
+            else if (cross < 1.f && app.envFrom != 3 && !g_xOld.tex) crossFrom(app, e, views[e], haveTv ? &tvInfo : nullptr, s.fbos[idx], rw, rh, cross);
+            if (g_xOld.tex) drawOldPano(app, views[e]);   // VRmin OS: la foto de antes, mientras entra la nueva
             float bl = dialShown();
             if (bl < 0.999f && app.hasPassthrough && !dialOut) applyDial(app, views[e], bl);   // la perilla: el ambiente se abre desde adelante
             if (g_rh.kbShown && app.hasPassthrough && app.ptRunning && !(g_camEver && g_camMode)) applyKeyboard(app, views[e]);   // tu teclado real, con el borde difuminado (si las cámaras de VRmin no andan)
@@ -13619,19 +13756,24 @@ static void renderFrame(App &app) {
             const bool fromWrist = ap->id == WRIST_MENU_ID, drop = ap->id == LOCK_NOTE_ID || ap->id == PORTAL_HINT_ID;
             float up = 0;   // hacia arriba (+) o abajo (-)
             const float wristDrop = 0.06f + ap->hm * 0.5f;   // (del centro del menú al reloj)
-            if (ap->openAt > 0 && tn - ap->openAt < 600) {
-                float x = (float)(tn - ap->openAt) / 600.f;
-                float spr = 1.f - expf(-5.5f * x) * cosf(10.f * x);          // resorte: se pasa un poco y se asienta
+            // (VRmin OS, como en visionOS: sin rebote; entra corto y suave —350 ms— y se va con un fundido —250 ms—)
+            if (ap->openAt > 0 && tn - ap->openAt < 350) {
+                float x = (float)(tn - ap->openAt) / 350.f;
                 float eo = 1.f - (1.f - x) * (1.f - x) * (1.f - x);
-                animA *= std::min(1.f, x * 3.5f);
-                animS *= fromWrist ? 0.15f + 0.85f * spr : 0.8f + 0.2f * spr;
-                // el menú del reloj sale del reloj y sube a su lugar; los avisos caen desde arriba; lo demás sube un poco
-                up += drop ? 0.08f * (1.f - spr) : fromWrist ? -wristDrop * (1.f - eo) : -0.05f * (1.f - eo);
+                float xa = std::min(1.f, x * 1.4f);
+                animA *= xa * xa * (3.f - 2.f * xa);
+                animS *= fromWrist ? 0.15f + 0.85f * eo : 0.95f + 0.05f * eo;
+                // el menú del reloj sale del reloj y sube a su lugar; los avisos bajan un poco desde arriba; lo demás sube 1 cm
+                up += drop ? 0.03f * (1.f - eo) : fromWrist ? -wristDrop * (1.f - eo) : -0.01f * (1.f - eo);
             }
             if (ap->closeAt > 0) {
-                float x = std::min(1.f, (float)(tn - ap->closeAt) / 180.f), e = x * x;
-                animA *= 1.f - e * e; animS *= fromWrist ? 1.f - 0.85f * e : 1.f - 0.15f * e;
-                up += drop ? 0.05f * e : fromWrist ? -wristDrop * e : -0.03f * e;
+                float x = std::min(1.f, (float)(tn - ap->closeAt) / 250.f), e = x * x * (3.f - 2.f * x);
+                animA *= 1.f - e; animS *= fromWrist ? 1.f - 0.85f * e : 1.f - 0.05f * e;
+                up += fromWrist ? -wristDrop * e : 0.f;
+            }
+            if (!g_inGameNow && !ap->hud && windowLike(ap) && g_homeK > 0.001f) {   // (con el Inicio: se desvanecen y se alejan un poco)
+                const float hk = g_homeK * g_homeK * (3.f - 2.f * g_homeK);
+                animA *= 1.f - hk; animS *= 1.f - 0.06f * hk;
             }
             animS *= 1.f - 0.03f * ap->grabK; animA *= 1.f - 0.45f * ap->grabK;   // (agarrada: se vuelve bastante más transparente, para ver por dónde la llevás)
             if (!app.hasColorScale) animA = 1.f;
@@ -14057,6 +14199,7 @@ void android_main(android_app *a) {
     g_jMacs = env->GetMethodID(ac, "onMacs", "(Ljava/lang/String;)V");
     g_jWatch = env->GetMethodID(ac, "onWatch", "()V");
     g_jMacBtn = env->GetMethodID(ac, "onMacButton", "(Z)V");
+    g_jClick = env->GetMethodID(ac, "onClickSound", "(FF)V");
     g_jLookUp = env->GetMethodID(ac, "onLookUp", "(Z)V");
     g_jLookDown = env->GetMethodID(ac, "onLookDown", "(Z)V");   // VRmin OS: miraste hacia abajo (la píldora que mueve todo)
     g_jClose = env->GetMethodID(ac, "onCloseDot", "(I)V");

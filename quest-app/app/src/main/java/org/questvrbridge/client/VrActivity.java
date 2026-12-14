@@ -225,7 +225,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         WidgetKit.light = prefs().getBoolean("lightTheme", false);   // VRmin OS: modo claro u oscuro (Ajustes › Apariencia)
         prefs().edit().putInt("laserCol", prefs().getInt("accent", 0)).putBoolean("palmMenu", false).apply();   // (VRmin OS no usa el menú mirando la mano)
         new MenuUi(this, this, true).applyRoomSettings();   // (passthrough, manos, láser… sin esperar a la pantalla de la Mac)
-        nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
+        nativeSetEnvBlend(prefs().getInt("envBlend", 100) / 100f);
+        loadClick();   // (VRmin OS: el clic de los botones)   // (la perilla: cuánto del ambiente se ve sobre tu cuarto)
         nativeSetEnvDim(prefs().getInt("envDim", 100) / 100f);   // (el brillo del lugar y del cuarto)
         Panos.load(this, prefs().getInt("env", 3), null);             // (la foto del lugar elegido)
         // Como en visionOS: con el mouse de la Mac en el visor, su teclado escribe en la ventana del visor que tocaste
@@ -956,6 +957,39 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         box.setOnClickListener(v -> closePortalHint());   // (tocarlo también lo cierra)
         show(p, box);
     }
+    // VRmin OS, como en visionOS: un clic suave al tocar un botón, que suena desde donde está (izquierda o derecha, más
+    // bajo si está lejos). El sonido se arma acá mismo (un «tic» de 30 ms: dos tonos que se apagan rápido) y se guarda una vez.
+    private android.media.SoundPool clicks;
+    private int clickId = 0;
+    private void loadClick() {
+        try {
+            final int rate = 48000, n = rate * 30 / 1000;
+            java.io.ByteArrayOutputStream pcm = new java.io.ByteArrayOutputStream();
+            for (int i = 0; i < n; i++) {
+                double t = (double) i / rate, env = Math.exp(-t / 0.0045) * Math.min(1, i / 24.0);
+                double v = 0.55 * Math.sin(2 * Math.PI * 1850 * t) + 0.25 * Math.sin(2 * Math.PI * 3300 * t);
+                int x = (int) Math.round(v * env * 0.5 * 32767);
+                pcm.write(x & 0xFF); pcm.write((x >> 8) & 0xFF);
+            }
+            byte[] d = pcm.toByteArray();
+            java.nio.ByteBuffer h = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            h.put("RIFF".getBytes()).putInt(36 + d.length).put("WAVEfmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
+             .putInt(rate).putInt(rate * 2).putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(d.length);
+            java.io.File f = new java.io.File(getCacheDir(), "click.wav");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(h.array()); o.write(d); }
+            clicks = new android.media.SoundPool.Builder().setMaxStreams(3).setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+            clickId = clicks.load(f.getPath(), 1);
+        } catch (Exception e) { clicks = null; }
+    }
+    @SuppressWarnings("unused")   // (desde la parte nativa)
+    public void onClickSound(float pan, float vol) {
+        if (clicks == null || clickId == 0 || !prefs().getBoolean("clickSound", true)) return;
+        double a = (pan + 1) * Math.PI / 4;   // (paneo de igual potencia)
+        clicks.play(clickId, (float) (Math.cos(a) * vol), (float) (Math.sin(a) * vol), 0, 0, 1f);
+    }
+
     // VRmin OS, como en visionOS: mirás tu Mac (la notebook que encuentra el detector) y arriba de su pantalla aparece un
     // botón para conectarte: si ya estás conectado, abre la pantalla de la Mac; si no, se conecta a la última y la abre
     private static final int MAC_BTN_ID = 0x2FFFFFB1;
