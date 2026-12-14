@@ -4392,6 +4392,22 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
             g_rh.kbYaw += remainderf(g_kbt.yaw - g_rh.kbYaw, 6.2831853f) * k;
             g_rh.kbW += (g_kbt.w - g_rh.kbW) * k;
             g_rh.kbInit = true; g_rh.kbGuess = false; g_rh.kbWaitAt = 0;
+            // (como en visionOS: con al menos una mano encima del teclado —la palma o la punta del índice, hasta 20 cm
+            //  arriba— también se ve, aunque no estés escribiendo; al sacarla, se va al rato)
+            const float yw = g_kbt.yaw, kr[2] = {cosf(yw), -sinf(yw)}, kf[2] = {-sinf(yw), -cosf(yw)};
+            auto over = [&](const float p[3]) {
+                const float dx = p[0] - g_kbt.pos[0], dz = p[2] - g_kbt.pos[2], dy = p[1] - g_kbt.pos[1];
+                return fabsf(dx * kr[0] + dz * kr[1]) < g_kbt.w / 2 + 0.04f && fabsf(dx * kf[0] + dz * kf[1]) < 0.20f && dy > -0.05f && dy < 0.20f;
+            };
+            bool hand = false;
+            for (const RealHands::Hand *H : {&L, &R}) {
+                if (!H->active) continue;
+                const float pp[3] = {H->palmPose.position.x, H->palmPose.position.y, H->palmPose.position.z};
+                if ((H->palmOk && over(pp)) || (H->tipOk && over(H->tip))) hand = true;
+            }
+            static bool handWas = false;
+            if (hand != handWas) { handWas = hand; sendLog("[teclado] %s", hand ? "Una mano encima: se ve" : "Sin manos encima"); }
+            if (hand) g_rh.kbUntil = std::max(g_rh.kbUntil, nowMs() + 1200);
         }
         if (macTyping && !typing) {
             float dx = g_rh.kbPos[0] - app.headPos[0], dz = g_rh.kbPos[2] - app.headPos[2];
