@@ -749,8 +749,52 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Cierra el servidor, Steam y los juegos antes de tocar los datos.
+    private func detenerTodo(anchor: URL) {
+        DispatchQueue.main.sync { self.stopServer(wait: true) }
+        let qvb = anchor.path.replacingOccurrences(of: "'", with: "'\\''")
+        let sh = res.appendingPathComponent("cerrar.sh").path.replacingOccurrences(of: "'", with: "'\\''")
+        shell("QVB_DATA='\(qvb)' bash '\(sh)'", timeout: 20)
+        let adb = adbPath.path.replacingOccurrences(of: "'", with: "'\\''")
+        shell("pkill -f '\(adb)'; true", timeout: 2)
+    }
+
+    /// «Predeterminada» es un caso aparte: no pasa por applyStorageDir. El anchor es un symlink
+    /// al almacenamiento actual, así que tratarlo como destino ofrecería «usar datos encontrados»
+    /// y acabaría borrando el enlace sin traer los datos de vuelta.
     func resetStorageDir() {
-        applyStorageDir(Self.defaultAnchor())
+        guard busyTask == nil else { append(L("Esperá a que termine la tarea actual")); return }
+        let anchor = Self.defaultAnchor().standardizedFileURL
+        let almacen = URL(fileURLWithPath: storageDir).standardizedFileURL
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: anchor.path)) != nil else {
+            append(L("Esa carpeta ya está en uso")); return
+        }
+        let staging = anchor.deletingLastPathComponent()
+            .appendingPathComponent("QuestVRBridge.staging-\(Int(Date().timeIntervalSince1970))")
+        movingStorage = true
+        busyTask = L("Cambiando carpeta de datos")
+        append("▶︎ \(busyTask ?? "")")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            self.detenerTodo(anchor: anchor)
+            do {
+                try CarpetaDatos.restaurarPredeterminada(anchor: anchor, almacen: almacen, staging: staging)
+                let viejo = CarpetaDatos.fisica(almacen)
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(anchor.path, forKey: "storageDir")
+                    self.storageDir = anchor.path
+                    UserDefaults.standard.set(viejo, forKey: "storageDirOldPendingDelete")
+                    self.append(L("✓ Carpeta de datos cambiada. Reiniciando…"))
+                    self.busyTask = nil
+                    self.relaunchApp()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.movingStorage = false; self.busyTask = nil
+                    self.append("✗ \(error.localizedDescription)"); self.taskFailures += 1
+                }
+            }
+        }
     }
 
     private func applyStorageDir(_ chosen: URL) {
@@ -760,7 +804,10 @@ final class AppModel: ObservableObject {
         let current = URL(fileURLWithPath: storageDir).standardizedFileURL
         if target.path == current.path { append(L("Esa carpeta ya está en uso")); return }
         if target.path.hasPrefix(Bundle.main.bundlePath + "/") { append(L("No podés usar una carpeta dentro de la app")); return }
-        if target.path.hasPrefix(anchor.path + "/") || anchor.path.hasPrefix(target.path + "/") {
+        // Comparar las rutas físicas resueltas ANTES de crear o copiar nada: con el anchor
+        // apuntando a un disco externo, una subcarpeta vacía de ese disco pasaría la comparación
+        // léxica y «Copiar datos» terminaría copiando el origen dentro de sí mismo.
+        if CarpetaDatos.seSolapan(current, target) {
             append(L("La carpeta elegida no puede estar dentro de la carpeta actual")); return
         }
 
@@ -837,9 +884,7 @@ final class AppModel: ObservableObject {
                     self.append("✗ \(msg)"); self.taskFailures += 1
                 }
             }
-            DispatchQueue.main.sync { self.stopServer(wait: true) }
-            self.shell("QVB_DATA='\(anchor.path.replacingOccurrences(of: "'", with: "'\\''"))' bash '\(self.res.appendingPathComponent("cerrar.sh").path.replacingOccurrences(of: "'", with: "'\\''"))'", timeout: 20)
-            self.shell("pkill -f '\(self.adbPath.path.replacingOccurrences(of: "'", with: "'\\''"))'; true", timeout: 2)
+            self.detenerTodo(anchor: anchor)
 
             do {
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -853,15 +898,14 @@ final class AppModel: ObservableObject {
                     currentReal = anchor
                 }
                 let currentHasData = Self.isVRminDataDir(currentReal)
+                // defensa: nunca copiar el origen dentro de sí mismo ni dentro de un alias suyo
+                guard !CarpetaDatos.seSolapan(currentReal, target) else {
+                    fail(L("La carpeta elegida no puede estar dentro de la carpeta actual")); return
+                }
 
                 var oldToCleanup: String? = nil
-                if mode == "move" && currentHasData && currentReal.path != target.path {
-                    let items = (try? fm.contentsOfDirectory(at: currentReal, includingPropertiesForKeys: nil)) ?? []
-                    for it in items where it.lastPathComponent != ".DS_Store" {
-                        let dst = target.appendingPathComponent(it.lastPathComponent)
-                        if fm.fileExists(atPath: dst.path) { continue }
-                        try fm.copyItem(at: it, to: dst)
-                    }
+                if mode == "move" && currentHasData {
+                    try CarpetaDatos.copiarYVerificar(origen: currentReal, destino: target)
                     oldToCleanup = currentReal.path
                 }
 
@@ -889,7 +933,7 @@ final class AppModel: ObservableObject {
                 }
 
                 let oldPaths = [currentReal.path, target.path].filter { $0 != anchor.path }
-                for old in oldPaths { Self.normalizePaths(in: target, old: old, new: anchor.path) }
+                for old in oldPaths { CarpetaDatos.normalizarRutas(en: target, antiguo: old, nuevo: anchor.path) }
                 // ofrecer borrar los datos viejos DESPUÉS de reiniciar (nunca durante la copia)
                 let cleanupPath = oldToCleanup
 
@@ -906,27 +950,6 @@ final class AppModel: ObservableObject {
             } catch {
                 fail(error.localizedDescription)
             }
-        }
-    }
-
-    private static func normalizePaths(in storage: URL, old: String, new: String) {
-        guard old != new, !old.isEmpty else { return }
-        let fm = FileManager.default
-        let oldZ = "Z:" + old.replacingOccurrences(of: "/", with: "\\")
-        let newZ = "Z:" + new.replacingOccurrences(of: "/", with: "\\")
-        var files: [URL] = []
-        let pref = storage.appendingPathComponent("prefijo")
-        for n in ["system.reg", "user.reg", "userdef.reg"] { let u = pref.appendingPathComponent(n); if fm.fileExists(atPath: u.path) { files.append(u) } }
-        let perfiles = storage.appendingPathComponent("perfiles")
-        if let items = try? fm.contentsOfDirectory(at: perfiles, includingPropertiesForKeys: nil) {
-            files.append(contentsOf: items.filter { $0.pathExtension == "json" })
-        }
-        for f in files {
-            let s = (try? String(contentsOf: f, encoding: .utf8)) ?? (try? String(contentsOf: f, encoding: .isoLatin1))
-            guard let s else { continue }
-            var out = s.replacingOccurrences(of: oldZ, with: newZ)
-            out = out.replacingOccurrences(of: old, with: new)
-            if out != s { try? out.write(to: f, atomically: true, encoding: .utf8) }
         }
     }
 
