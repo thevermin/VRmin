@@ -642,10 +642,10 @@ final class AppModel: ObservableObject {
         checkUpdates()
         _ = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
         startRemoteStart()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.checkPendingOldDataCleanup() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.showPreviousStorage() }
     }
 
-    func checkPendingOldDataCleanup() {
+    func showPreviousStorage() {
         guard let old = UserDefaults.standard.string(forKey: "storageDirOldPendingDelete"), !old.isEmpty else { return }
         let oldURL = URL(fileURLWithPath: old).standardizedFileURL
         let cur = URL(fileURLWithPath: storageDir).standardizedFileURL
@@ -660,22 +660,13 @@ final class AppModel: ObservableObject {
             return
         }
         let alert = NSAlert()
-        alert.messageText = L("¿Borrar los datos antiguos?")
-        alert.informativeText = L("Los datos se copiaron a la nueva carpeta. La carpeta antigua todavía existe: %@. Podés borrarla ahora para liberar espacio o dejarla por si querés revisar algo.", oldURL.path)
-        alert.addButton(withTitle: L("Borrar carpeta antigua"))
-        alert.addButton(withTitle: L("Dejar por ahora"))
-        let r = alert.runModal()
-        if r == .alertFirstButtonReturn {
-            do {
-                try FileManager.default.removeItem(at: oldURL)
-                UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
-                append(L("Carpeta antigua borrada"))
-            } catch {
-                append(L("No se pudo borrar la carpeta antigua: %@", error.localizedDescription))
-            }
-        } else {
-            UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
-            append(L("Carpeta antigua conservada en: %@", oldURL.path))
+        UserDefaults.standard.removeObject(forKey: "storageDirOldPendingDelete")
+        alert.messageText = L("Se conservó la carpeta anterior")
+        alert.informativeText = L("Carpeta antigua conservada en: %@", oldURL.path)
+        alert.addButton(withTitle: L("Listo"))
+        alert.addButton(withTitle: L("Mostrar en el Finder"))
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([oldURL])
         }
     }
 
@@ -720,12 +711,6 @@ final class AppModel: ObservableObject {
             }
         }
         try? fm.createSymbolicLink(atPath: a, withDestinationPath: s)
-    }
-
-    static func isVRminDataDir(_ url: URL) -> Bool {
-        let fm = FileManager.default
-        let has = { (n: String) in fm.fileExists(atPath: url.appendingPathComponent(n).path) }
-        return has("motor") || has("prefijo") || has("logs") || has("juegos_propios.json") || has("vr_config.json")
     }
 
     static func dirIsEmpty(_ url: URL) -> Bool {
@@ -811,11 +796,18 @@ final class AppModel: ObservableObject {
             append(L("La carpeta elegida no puede estar dentro de la carpeta actual")); return
         }
 
-        let hasData = Self.isVRminDataDir(anchor)
+        let hasData = !Self.dirIsEmpty(anchor)
         var isDir: ObjCBool = false
         let exists = fm.fileExists(atPath: target.path, isDirectory: &isDir)
         if exists && !isDir.boolValue { append(L("Eso no es una carpeta")); return }
         if !exists { try? fm.createDirectory(at: target, withIntermediateDirectories: true) }
+        let empty = Self.dirIsEmpty(target)
+        let targetHasData = CarpetaDatos.esAlmacen(target)
+
+        if !empty && !targetHasData {
+            append(L("La carpeta no está vacía y no parece tener datos de VRmin"))
+            return
+        }
         // comprobar que el destino admite symlinks y escritura
         let probe = target.appendingPathComponent(".vrmin_probe_\(UUID().uuidString)")
         do {
@@ -828,13 +820,6 @@ final class AppModel: ObservableObject {
         } catch {
             try? fm.removeItem(at: probe)
             append(L("Esa carpeta no sirve para los datos de VRmin (tiene que permitir symlinks y escritura)"))
-            return
-        }
-        let empty = Self.dirIsEmpty(target)
-        let targetHasData = Self.isVRminDataDir(target)
-
-        if !empty && !targetHasData {
-            append(L("La carpeta no está vacía y no parece tener datos de VRmin"))
             return
         }
         if targetHasData && !hasData {
@@ -859,7 +844,7 @@ final class AppModel: ObservableObject {
         }
         let alert = NSAlert()
         alert.messageText = L("¿Qué hacer con los datos actuales?")
-        alert.informativeText = L("Al cambiar la carpeta, todas las aplicaciones de VRmin se cerrarán. Podés copiar los datos actuales a la nueva carpeta o empezar de nuevo. Después de copiar, se va a poder borrar la carpeta antigua.")
+        alert.informativeText = L("Al cambiar la carpeta, todas las aplicaciones de VRmin se cerrarán. Podés copiar los datos actuales a la nueva carpeta o empezar de nuevo. Se conservará la carpeta anterior.")
         alert.addButton(withTitle: L("Copiar datos"))
         alert.addButton(withTitle: L("Empezar de nuevo"))
         alert.addButton(withTitle: L("Cancelar"))
@@ -897,16 +882,26 @@ final class AppModel: ObservableObject {
                 } else {
                     currentReal = anchor
                 }
-                let currentHasData = Self.isVRminDataDir(currentReal)
+                let currentHasData = !Self.dirIsEmpty(currentReal)
                 // defensa: nunca copiar el origen dentro de sí mismo ni dentro de un alias suyo
                 guard !CarpetaDatos.seSolapan(currentReal, target) else {
                     fail(L("La carpeta elegida no puede estar dentro de la carpeta actual")); return
                 }
 
+                guard mode == "use" ? CarpetaDatos.esAlmacen(target) : Self.dirIsEmpty(target) else {
+                    fail(L("La carpeta no está vacía y no parece tener datos de VRmin")); return
+                }
                 var oldToCleanup: String? = nil
                 if mode == "move" && currentHasData {
                     try CarpetaDatos.copiarYVerificar(origen: currentReal, destino: target)
                     oldToCleanup = currentReal.path
+                }
+
+                if mode != "use" {
+                    let marker = target.appendingPathComponent(".vrmin-data")
+                    if !fm.fileExists(atPath: marker.path) {
+                        try Data().write(to: marker, options: .withoutOverwriting)
+                    }
                 }
 
                 // si anchor es carpeta real con datos y no los movimos al target, apartarla
@@ -934,7 +929,7 @@ final class AppModel: ObservableObject {
 
                 let oldPaths = [currentReal.path, target.path].filter { $0 != anchor.path }
                 for old in oldPaths { CarpetaDatos.normalizarRutas(en: target, antiguo: old, nuevo: anchor.path) }
-                // ofrecer borrar los datos viejos DESPUÉS de reiniciar (nunca durante la copia)
+                // Mostrar la ubicación anterior después de reiniciar.
                 let cleanupPath = oldToCleanup
 
                 DispatchQueue.main.async {

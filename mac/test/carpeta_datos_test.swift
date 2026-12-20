@@ -15,10 +15,29 @@ struct PruebasCarpetaDatos {
         try fm.createDirectory(at: raiz, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: raiz) }
 
+        try pruebaAlmacen(raiz: raiz)
         try pruebaSolapamiento(raiz: raiz)
         try pruebaReset(raiz: raiz)
         try pruebaResetFalla(raiz: raiz)
-        print("OK: solapamiento, reset y conservación del enlace")
+        print("OK: identificación, solapamiento, reset y conservación del enlace")
+    }
+
+    static func pruebaAlmacen(raiz: URL) throws {
+        let fm = FileManager.default
+        let dir = raiz.appendingPathComponent("proyecto")
+        try fm.createDirectory(at: dir.appendingPathComponent("logs"), withIntermediateDirectories: true)
+        try Data("personal".utf8).write(to: dir.appendingPathComponent("nota.txt"))
+        guard !CarpetaDatos.esAlmacen(dir) else { throw Falla(motivo: "se aceptó una carpeta ajena") }
+        let marca = dir.appendingPathComponent(".vrmin-data")
+        try fm.createSymbolicLink(at: marca, withDestinationURL: dir.appendingPathComponent("nota.txt"))
+        guard !CarpetaDatos.esAlmacen(dir) else { throw Falla(motivo: "se aceptó una marca enlazada") }
+        try fm.removeItem(at: marca)
+        try Data().write(to: marca)
+        guard CarpetaDatos.esAlmacen(dir) else { throw Falla(motivo: "marca no reconocida") }
+        try fm.removeItem(at: marca)
+        try fm.createDirectory(at: dir.appendingPathComponent("prefijo"), withIntermediateDirectories: false)
+        try Data().write(to: dir.appendingPathComponent("prefijo/system.reg"))
+        guard CarpetaDatos.esAlmacen(dir) else { throw Falla(motivo: "instalación anterior no reconocida") }
     }
 
     /// Un hijo vacío del almacenamiento actual (y un alias por symlink) se rechazan antes de copiar nada.

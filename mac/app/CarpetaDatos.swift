@@ -6,6 +6,17 @@ import Foundation
 enum CarpetaDatos {
     struct Fallo: Error { let motivo: String }
 
+    // Una carpeta genérica como logs no identifica una instalación.
+    static func esAlmacen(_ carpeta: URL) -> Bool {
+        let raiz = carpeta.resolvingSymlinksInPath().standardizedFileURL
+        return [".vrmin-data", "prefijo/system.reg", "motor/wswine.bundle/bin/wine",
+                "juegos_propios.json", "vr_config.json"].contains { nombre in
+            let archivo = raiz.appendingPathComponent(nombre)
+            guard fisica(archivo) == archivo.path else { return false }
+            return (try? archivo.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        }
+    }
+
     /// La ruta física real: sigue los symlinks (un alias y su destino dan el mismo valor).
     static func fisica(_ u: URL) -> String {
         u.resolvingSymlinksInPath().standardizedFileURL.path
