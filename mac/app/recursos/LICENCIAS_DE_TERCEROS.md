@@ -4,7 +4,8 @@ VRmin (VRmin Host and the VRmin Quest app) © 2026 thevermin, licensed under the
 (see LICENSE and NOTICE.md at https://github.com/thevermin/vrmin).
 
 VRmin uses or downloads these projects. The ones marked "downloaded separately" are not included inside VRmin: VRmin
-Host downloads them from their official releases when you install the engine.
+Host downloads them when you install the engine, from their official releases or from the unchanged copies that VRmin
+keeps in its own releases.
 
 | Project | License | How VRmin uses it |
 |---|---|---|

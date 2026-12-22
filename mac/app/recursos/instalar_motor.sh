@@ -21,8 +21,8 @@ trap 'c=$?; [ $c -ne 0 ] && echo "ERROR: terminó con código $c en la línea $L
 BASE="https://github.com/Sikarugir-App"
 # wine-devel 11.8: exporta las funciones de la ventana de Mac que necesita DXMT (la 11.0 estable y la 11.18 no)
 ENGINE="gcenx wine-devel 11.8"
-# (Gcenx le cambió el nombre al archivo el 30/11/2026 —el mismo archivo: igual SHA—; se prueban los dos nombres, por si vuelve a cambiar)
-ENGINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz"
+# (primero la copia sin cambios que guarda VRmin en su release, después la de Gcenx, que le cambió el nombre el 30/11/2026)
+ENGINE_URL="https://github.com/thevermin/VRmin/releases/download/v0.62/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz"
 ENGINE_SHA="5c9f0984961ee6289f4f2c4fe751c27f02b6c28855154e3f99b7e2bd8108b620"
 ENGINE_APP="Wine Devel.app"
 # (Sikarugir borra las versiones viejas de la plantilla —el 10/12/2026 dejó solo la 1.0.30 y la 1.0.21 daba 404, #49—:

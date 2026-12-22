@@ -1,0 +1,24 @@
+name: Revisar los enlaces del motor
+# Todos los días: que se puedan bajar las piezas del motor (Wine, la plantilla, DXMT…) que usan la versión actual, la
+# última estable y la última beta. Si falla, GitHub le avisa por correo a thevermin.
+on:
+  schedule: [{ cron: '23 12 * * *' }]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['mac/app/recursos/instalar_motor.sh', 'mac/test/revisar_enlaces.py', '.github/workflows/enlaces.yml']
+permissions: { contents: read }
+jobs:
+  enlaces:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/v" && cp mac/app/recursos/instalar_motor.sh "$RUNNER_TEMP/v/actual"
+          for t in $(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name) \
+                   $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" -q '[.[] | select(.draft | not)][0].tag_name'); do
+            gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/mac/app/recursos/instalar_motor.sh?ref=$t" > "$RUNNER_TEMP/v/$t"
+          done
+          cd "$RUNNER_TEMP/v" && python3 "$GITHUB_WORKSPACE/mac/test/revisar_enlaces.py" actual $(ls | grep -v actual)
