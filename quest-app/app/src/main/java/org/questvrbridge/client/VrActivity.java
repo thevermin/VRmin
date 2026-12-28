@@ -757,6 +757,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
         }
         inGameNow = on;
+        if (hud != null) nativeSetPanelInGame(HUD_ID, on);   // (the HUD keeps redrawing during a game, as the keyboard does)
         if(on) { lastTyping=false; lastMacClick=0; if(kbAutoOpened) closeKeyboard(); }
         syncPerformance();
         if(!on && !VRtice.writing()) VRtice.control(3);
@@ -3248,10 +3249,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (on == (hud != null)) return;
 
         if (on) {
-            hud = createPanel(HUD_ID, 640, 190, 0.64f, false);   // (más alto: con los tiempos de la Mac)
+            hud = createPanel(HUD_ID, 640, 270, 0.64f, false);   // (más alto: con los tiempos de la Mac)
             if (hud == null) return;
             prefs().edit().putBoolean("performanceHud",true).apply();
             nativeSetHud(HUD_ID);
+            if (inGameNow) nativeSetPanelInGame(HUD_ID, true);
             Context c = hud.pres.getContext();
             android.widget.FrameLayout root = new android.widget.FrameLayout(c);
             root.setBackgroundColor(Color.TRANSPARENT);
