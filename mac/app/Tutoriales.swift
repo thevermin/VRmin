@@ -82,7 +82,7 @@ struct TutorialSheet: View {
             else { helpList }
         }
         .padding(24).frame(width: 560)
-        .background(Theme.bg)
+        .background(Theme.canvas)
         .foregroundStyle(Theme.text)
         .tint(Theme.amber)
     }
@@ -154,7 +154,7 @@ struct TutorialSheet: View {
                                 Image(systemName: "chevron.right").foregroundStyle(Theme.text2)
                             }
                             .padding(.horizontal, 12).padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
+                            .hostPanel(16)
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }

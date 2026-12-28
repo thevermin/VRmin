@@ -46,6 +46,9 @@ final class Icons {
             fill.setColor(color);
         }
 
+        int color() { return fill.getColor(); }
+        void color(int c) { stroke.setColor(c); fill.setColor(c); invalidateSelf(); }   // (el modo claro u oscuro lo cambia en vivo)
+
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }
         @Override public void setAlpha(int a) { stroke.setAlpha(a); fill.setAlpha(a); }
@@ -109,6 +112,33 @@ final class Icons {
                     break;
                 case "pause":
                     line(c, 9, 6, 9, 18); line(c, 15, 6, 15, 18);
+                    break;
+                case "heart":   // favorita: un corazón
+                case "heartFull":
+                    p.moveTo(12, 19.5f);
+                    p.cubicTo(5, 14.5f, 3.5f, 11.5f, 3.5f, 8.8f);
+                    p.cubicTo(3.5f, 6.2f, 5.5f, 4.5f, 7.8f, 4.5f);
+                    p.cubicTo(9.6f, 4.5f, 11.1f, 5.6f, 12, 7.2f);
+                    p.cubicTo(12.9f, 5.6f, 14.4f, 4.5f, 16.2f, 4.5f);
+                    p.cubicTo(18.5f, 4.5f, 20.5f, 6.2f, 20.5f, 8.8f);
+                    p.cubicTo(20.5f, 11.5f, 19, 14.5f, 12, 19.5f);
+                    p.close();
+                    c.drawPath(p, name.equals("heartFull") ? fill : stroke);
+                    break;
+                case "play":   // reproducir: un triángulo lleno
+                    p.moveTo(8, 5.5f); p.lineTo(18.5f, 12); p.lineTo(8, 18.5f); p.close(); c.drawPath(p, fill);
+                    break;
+                case "playing":   // pausar (lleno, como el de reproducir)
+                    r.set(7, 5.5f, 10.5f, 18.5f); c.drawRoundRect(r, 1, 1, fill);
+                    r.set(13.5f, 5.5f, 17, 18.5f); c.drawRoundRect(r, 1, 1, fill);
+                    break;
+                case "next":   // siguiente: dos triángulos hacia la derecha
+                    p.moveTo(4, 7); p.lineTo(12, 12); p.lineTo(4, 17); p.close();
+                    p.moveTo(12, 7); p.lineTo(20, 12); p.lineTo(12, 17); p.close(); c.drawPath(p, fill);
+                    break;
+                case "prev":   // anterior: dos triángulos hacia la izquierda
+                    p.moveTo(20, 7); p.lineTo(12, 12); p.lineTo(20, 17); p.close();
+                    p.moveTo(12, 7); p.lineTo(4, 12); p.lineTo(12, 17); p.close(); c.drawPath(p, fill);
                     break;
                 case "minus":
                     line(c, 6, 12, 18, 12);
@@ -194,6 +224,34 @@ final class Icons {
                     c.drawPath(p, stroke);
                     dot(c, 12, 16.8f, 1.1f);
                     break;
+                case "photo":   // fotos: una flor de pétalos redondos
+                    for (int k = 0; k < 6; k++) {
+                        double an = k * Math.PI / 3;
+                        c.drawCircle(12 + 4.2f * (float) Math.cos(an), 12 + 4.2f * (float) Math.sin(an), 3.4f, stroke);
+                    }
+                    break;
+                case "folder":   // VRmin OS: una carpeta (la pestaña arriba a la izquierda)
+                    rrect(c, 2.5f, 7, 21.5f, 19.5f, 2.5f); line(c, 2.5f, 9, 2.5f, 6.5f);
+                    line(c, 2.5f, 6.5f, 4.5f, 4.5f); line(c, 4.5f, 4.5f, 9, 4.5f); line(c, 9, 4.5f, 11, 7);
+                    break;
+                case "file":   // VRmin OS: un archivo (la esquina doblada)
+                    line(c, 6, 3, 14, 3); line(c, 14, 3, 19, 8); line(c, 19, 8, 19, 21); line(c, 19, 21, 6, 21); line(c, 6, 21, 6, 3);
+                    line(c, 14, 3, 14, 8); line(c, 14, 8, 19, 8);
+                    break;
+                case "music":   // música: una corchea doble
+                    line(c, 9, 17, 9, 6); line(c, 18, 15, 18, 4.5f); line(c, 9, 6, 18, 4.5f);
+                    dot(c, 7, 17.5f, 2.4f); dot(c, 16, 15.5f, 2.4f);
+                    break;
+                case "speaker":   // volumen: un parlante con una onda
+                    p.moveTo(4, 9.5f); p.lineTo(8, 9.5f); p.lineTo(12.5f, 5.5f); p.lineTo(12.5f, 18.5f); p.lineTo(8, 14.5f); p.lineTo(4, 14.5f); p.close();
+                    c.drawPath(p, stroke);
+                    p.reset(); p.moveTo(16, 9); p.quadTo(18.2f, 12, 16, 15); c.drawPath(p, stroke);
+                    break;
+                case "mountain":   // ambiente: una montaña con nieve
+                    p.moveTo(2.5f, 19); p.lineTo(9.5f, 7); p.lineTo(13.5f, 13.5f); p.lineTo(15.5f, 10.5f); p.lineTo(21.5f, 19); p.close();
+                    c.drawPath(p, stroke);
+                    p.reset(); p.moveTo(7.3f, 10.8f); p.lineTo(9.5f, 12.2f); p.lineTo(11.6f, 10.4f); c.drawPath(p, stroke);
+                    break;
                 case "eye":   // Modo Centinela: un ojo que te mira
                     p.moveTo(2.5f, 12); p.quadTo(12, 3, 21.5f, 12); p.quadTo(12, 21, 2.5f, 12); p.close();
                     c.drawPath(p, stroke);
@@ -232,6 +290,33 @@ final class Icons {
                     rrect(c, 3, 7, 21, 19, 2.5f);
                     p.moveTo(8, 7); p.lineTo(9.5f, 4.5f); p.lineTo(14.5f, 4.5f); p.lineTo(16, 7); c.drawPath(p, stroke);
                     c.drawCircle(12, 13, 3.5f, stroke);
+                    break;
+                case "cinema":
+                    rrect(c,2,4,22,18,3);
+                    line(c,8,21,16,21);
+                    p.moveTo(10,7); p.lineTo(16,11); p.lineTo(10,15); p.close();
+                    c.drawPath(p,stroke);
+                    break;
+                case "battery":
+                    rrect(c,2,6,19,18,3); line(c,22,10,22,14);
+                    for(int i=6;i<=12;i+=3) line(c,i,10,i,14);
+                    break;
+                case "palette":
+                    c.drawCircle(12,12,9,stroke);
+                    for(int i=0;i<3;i++) c.drawCircle(7+i*5,i==1?7:11,1,stroke);
+                    c.drawCircle(13,16,2,stroke);
+                    break;
+                case "comfort":
+                    c.drawCircle(8,5,2,stroke);
+                    line(c,8,10,10,15); line(c,10,15,17,15); line(c,17,15,20,21);
+                    line(c,3,10,6,19); line(c,6,19,14,19);
+                    break;
+                case "sun":   // el brillo: un círculo con rayos
+                    c.drawCircle(12, 12, 4.2f, stroke);
+                    for (int k = 0; k < 8; k++) {
+                        double a = k * Math.PI / 4;
+                        line(c, 12 + 7f * (float) Math.cos(a), 12 + 7f * (float) Math.sin(a), 12 + 9.5f * (float) Math.cos(a), 12 + 9.5f * (float) Math.sin(a));
+                    }
                     break;
                 case "bulb":   // un consejo
                     p.moveTo(9, 16); p.cubicTo(9, 13.5f, 6, 12.5f, 6, 9); p.cubicTo(6, 2, 18, 2, 18, 9); p.cubicTo(18, 12.5f, 15, 13.5f, 15, 16); p.close();

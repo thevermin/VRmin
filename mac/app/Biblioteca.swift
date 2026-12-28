@@ -91,6 +91,14 @@ func bytesText(_ b: Int64) -> String {
     return idioma() == "es" ? n.replacingOccurrences(of: ".", with: ",") : n
 }
 
+/// Los argumentos de un juego en una línea, con comillas si tienen espacios (los vuelve a separar vrjuegos.py)
+func shellJoined(_ args: [String]) -> String {
+    args.map { a in
+        if !a.isEmpty && a.allSatisfy({ $0.isLetter || $0.isNumber || "-_./:=+@%,".contains($0) }) { return a }
+        return "'" + a.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }.joined(separator: " ")
+}
+
 let STEAM_BLUE = Color(red: 102 / 255, green: 192 / 255, blue: 244 / 255)
 
 // MARK: - Portada (vertical, como la biblioteca de Steam; si el juego no tiene, su imagen horizontal con el nombre)
@@ -101,6 +109,90 @@ func nameGradient(_ name: String) -> LinearGradient {
     let hue = Double(h % 360) / 360
     return LinearGradient(colors: [Color(hue: hue, saturation: 0.55, brightness: 0.75), Color(hue: hue, saturation: 0.7, brightness: 0.18)],
                           startPoint: .topLeading, endPoint: .bottom)
+}
+
+// MARK: - Icono del .exe (juegos agregados a mano)
+/// Lee el recurso RT_ICON del PE y lo decodifica con ImageIO a resolución completa. renderer/main.swift tiene su
+/// propia copia: allí el icono se reduce a JPEG para mandarlo al visor, acá se muestra en la ventana de la Mac.
+private var cacheIconos: [String: NSImage?] = [:]
+private let cerrojoIconos = NSLock()
+func iconoExe(_ ruta: String) -> NSImage? {
+    let f = (try? FileManager.default.attributesOfItem(atPath: ruta))?[.modificationDate] as? Date
+    let clave = ruta + "#" + String(f?.timeIntervalSince1970 ?? 0)
+    cerrojoIconos.lock(); defer { cerrojoIconos.unlock() }
+    if let c = cacheIconos[clave] { return c }
+    let img = imagenPE(ruta)
+    cacheIconos[clave] = img
+    return img
+}
+
+private func imagenPE(_ ruta: String) -> NSImage? {
+    guard let d = try? Data(contentsOf: URL(fileURLWithPath: ruta)), d.count > 64 else { return nil }
+    func u16(_ o: Int) -> Int { o >= 0 && o + 2 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 : 0 }
+    func u32(_ o: Int) -> Int { o >= 0 && o + 4 <= d.count ? Int(d[o]) | Int(d[o + 1]) << 8 | Int(d[o + 2]) << 16 | Int(d[o + 3]) << 24 : 0 }
+    let pe = u32(0x3c)
+    guard pe > 0, pe + 26 <= d.count, d[pe] == 0x50, d[pe + 1] == 0x45, d[pe + 2] == 0, d[pe + 3] == 0 else { return nil }
+    let nsec = u16(pe + 6), optsz = u16(pe + 20), opt = pe + 24
+    let dd = opt + (u16(opt) == 0x20b ? 112 : 96)
+    let resRVA = u32(dd + 16)
+    var secs: [(Int, Int, Int, Int)] = []
+    for i in 0..<min(nsec, 96) {
+        let o = opt + optsz + 40 * i
+        guard o + 40 <= d.count else { break }
+        secs.append((u32(o + 8), u32(o + 12), u32(o + 16), u32(o + 20)))
+    }
+    func off(_ rva: Int) -> Int? {
+        for s in secs where rva >= s.1 && rva < s.1 + max(s.0, s.2) { return s.3 + rva - s.1 }
+        return nil
+    }
+    guard let base = off(resRVA), base + 16 <= d.count else { return nil }
+    var blobs: [Data] = []
+    func datos(_ at: Int, _ nivel: Int) {
+        guard at + 16 <= d.count else { return }
+        let n = u16(at + 12) + u16(at + 14)
+        for i in 0..<min(n, 256) {
+            let e = at + 16 + 8 * i
+            guard e + 8 <= d.count else { break }
+            let od = u32(e + 4), sub = od & 0x80000000 != 0
+            let t = base + (od & 0x7fffffff)
+            if nivel == 0 {
+                if u32(e) == 3 && sub { datos(t, 1) }   // RT_ICON
+            } else if sub && nivel < 2 {
+                datos(t, 2)
+            } else if !sub, t + 16 <= d.count {
+                if let fo = off(u32(t)), fo + u32(t + 4) <= d.count {
+                    blobs.append(Data(d[fo..<(fo + u32(t + 4))]))
+                }
+            }
+        }
+    }
+    datos(base, 0)
+    guard let mayor = blobs.max(by: { $0.count < $1.count }) else { return nil }
+    if mayor.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return NSImage(data: mayor) }
+    guard mayor.count >= 40 else { return nil }
+    func b32(_ o: Int) -> Int { Int(mayor[o]) | Int(mayor[o + 1]) << 8 | Int(mayor[o + 2]) << 16 | Int(mayor[o + 3]) << 24 }
+    let w = b32(4), h = b32(8) / 2
+    guard w > 0, h > 0 else { return nil }
+    var ico = Data([0, 0, 1, 0, 1, 0])
+    ico.append(contentsOf: [UInt8(w >= 256 ? 0 : w), UInt8(h >= 256 ? 0 : h), 0, 0, 1, 0, 32, 0])
+    let tam = UInt32(mayor.count), ini = UInt32(22)
+    ico.append(contentsOf: withUnsafeBytes(of: tam.littleEndian) { Array($0) })
+    ico.append(contentsOf: withUnsafeBytes(of: ini.littleEndian) { Array($0) })
+    ico.append(mayor)
+    return NSImage(data: ico)
+}
+
+/// Portada de un juego agregado a mano: su icono entero (sin recortar) sobre el color de siempre
+@ViewBuilder
+func portadaPropia(_ game: SteamGame, pad: CGFloat = 10) -> some View {
+    if let exe = game.exe, let img = iconoExe(exe) {
+        ZStack {
+            Rectangle().fill(nameGradient(game.name))
+            Image(nsImage: img).resizable().aspectRatio(contentMode: .fit).padding(pad)
+        }
+    } else {
+        Rectangle().fill(nameGradient(game.name))
+    }
 }
 
 struct GameCapsule: View {
@@ -118,8 +210,8 @@ struct GameCapsule: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if game.exe != nil {   // de fuera de Steam: sin imagen de la tienda
-                    ZStack(alignment: .bottomLeading) { Rectangle().fill(nameGradient(game.name)); named }
+                if game.exe != nil {   // de fuera de Steam: el icono de su .exe
+                    ZStack(alignment: .bottomLeading) { portadaPropia(game); named }
                 } else {
                     AsyncImage(url: steamArt(game.id, "library_600x900.jpg")) { phase in
                         if let img = phase.image {
@@ -168,8 +260,8 @@ struct GameCapsule: View {
             }
         }
         .aspectRatio(2 / 3, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(open || hover ? Theme.amber : .clear, lineWidth: 2))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(open || hover ? Theme.amber : .clear, lineWidth: 2))
         .shadow(color: .black.opacity(hover ? 0.6 : 0.35), radius: hover ? 16 : 8, y: hover ? 10 : 4)
         .scaleEffect(hover ? 1.04 : 1).offset(y: hover ? -6 : 0)
         .animation(.spring(response: 0.28, dampingFraction: 0.75), value: hover)
@@ -196,10 +288,10 @@ func pickLocalGame(_ m: AppModel) {
 struct LibraryView: View {
     @EnvironmentObject var m: AppModel
     @Binding var gameAdv: SteamGame?
+    var onBack: (() -> Void)? = nil   // (VRmin OS: la Biblioteca ocupa toda la ventana; «Volver» lleva al Inicio)
     @State private var query = ""
     @State private var selectedID: String? = nil
     @AppStorage("libraryOrder") private var order = "nombre"   // nombre o recientes
-    @AppStorage("librarySideFolded") private var folded = false   // la lista de la izquierda, solo con los íconos
     @AppStorage("libraryShowAll") private var showAll = false   // también los juegos de tu cuenta sin instalar
     @AppStorage("libraryKind") private var kind = "vr"   // vr o plano: qué juegos muestra la lista
     @ObservedObject private var account = AccountGames.shared
@@ -232,90 +324,79 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            // (con la ventana angosta, la lista queda plegada: solo los íconos)
-            let small = folded || geo.size.width < 760
-            HStack(spacing: 0) {
-                sidebar(small, canUnfold: geo.size.width >= 760)
-                Rectangle().fill(Theme.line).frame(width: 1)
-                // (la página de un juego en lugar de la grilla, no encima: la grilla detrás se acomodaba a su ancho
-                // y corría todo hacia la izquierda, una y otra vez. Y el ancho, fijo: el que queda al lado de la lista)
-                ZStack {
-                    if let g = selected {
-                        GameDetail(game: g, gameAdv: $gameAdv) { select(nil) }
-                            .id(g.id)   // (cada juego, su propia página: si no, quedaban datos del anterior)
-                            .transition(.opacity.combined(with: .offset(y: 24)))
-                    } else {
-                        grid.transition(.opacity)
-                    }
+        // Como Ajustes: a la izquierda la lista de tus juegos (con «Volver» arriba), a la derecha la grilla o la página
+        // del juego elegido
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(Theme.line).frame(width: 1)
+            ZStack {
+                if let g = selected {
+                    GameDetail(game: g, gameAdv: $gameAdv) { select(nil) }
+                        .id(g.id)   // (cada juego, su propia página: si no, quedaban datos del anterior)
+                        .transition(.opacity.combined(with: .offset(y: 24)))
+                } else {
+                    grid.transition(.opacity)
                 }
-                .frame(width: max(0, geo.size.width - (small ? 58 : 210) - 1)).frame(maxHeight: .infinity).clipped()
-                .safeAreaInset(edge: .bottom, spacing: 0) { DownloadsBar() }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+            .safeAreaInset(edge: .bottom, spacing: 0) { DownloadsBar() }
         }
         .onAppear {
             AccountGames.shared.start(steamDir: m.steamapps.deletingLastPathComponent(), cache: m.data.appendingPathComponent("tienda_cache.json"))
         }
     }
 
-    private func sidebar(_ small: Bool, canUnfold: Bool) -> some View {
-        VStack(alignment: small ? .center : .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                if !small {
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let onBack {   // (como en Ajustes: «Volver» lleva al Inicio)
+                Button(action: onBack) {
                     HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
-                        TextField(L("Buscar en tu biblioteca"), text: $query).textFieldStyle(.plain)
+                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                        Text(L("Volver")).font(.system(size: 14))
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule(style: .continuous).fill(Color.white.opacity(0.08)))
+                    .contentShape(Capsule())
                 }
-                if canUnfold {
-                    Button { withAnimation(.easeInOut(duration: 0.2)) { folded.toggle(); if folded { query = "" } } } label: {
-                        Image(systemName: "sidebar.left").frame(width: 26, height: 26)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
-                    }
-                    .buttonStyle(.plain).help(folded ? L("Mostrar la lista") : L("Plegar la lista"))
+                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                .padding(.top, 34).padding(.bottom, 8)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
+                TextField(L("Buscar en tu biblioteca"), text: $query).textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text2) }
+                        .buttonStyle(.plain).accessibilityLabel(L("Borrar búsqueda"))
                 }
             }
-            if !small {
-                Picker("", selection: $kind) {
-                    Text("VR").tag("vr")
-                    Text(L("Planos")).tag("plano")
-                }
-                .pickerStyle(.segmented).labelsHidden().padding(.top, 6)
-                Text(L("JUEGOS · %d", games.count)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text2)
-                    .padding(.top, 4).padding(.leading, 4)
-            } else {
-                Button { kind = kind == "vr" ? "plano" : "vr" } label: {
-                    Text(kind == "vr" ? "VR" : L("Plano")).font(.system(size: 10, weight: .bold)).frame(width: 34, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.amber.opacity(0.18)))
-                }
-                .buttonStyle(.plain).help(kind == "vr" ? L("Mostrando los juegos de VR: tocá para ver los planos") : L("Mostrando los juegos planos: tocá para ver los de VR"))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
+            Picker("", selection: $kind) {
+                Text("VR").tag("vr")
+                Text(L("Planos")).tag("plano")
             }
+            .pickerStyle(.segmented).labelsHidden().padding(.top, 6)
+            Text(L("JUEGOS · %d", games.count)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text2)
+                .padding(.top, 4).padding(.leading, 4)
             ScrollView {
-                VStack(alignment: small ? .center : .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(games) { g in
                         Button { select(g) } label: {
                             HStack(spacing: 8) {
                                 Group {
-                                    if g.exe != nil { Rectangle().fill(nameGradient(g.name)) }
+                                    if g.exe != nil { portadaPropia(g, pad: 2) }
                                     else { AsyncImage(url: steamArt(g.id, "capsule_sm_120.jpg")) { i in i.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.white.opacity(0.08) } }
                                 }
-                                .frame(width: small ? 30 : 18, height: small ? 30 : 18).clipShape(RoundedRectangle(cornerRadius: small ? 6 : 3))
-                                .overlay(alignment: .topTrailing) {
-                                    if small && isOpen(g) { Circle().fill(Theme.amber).frame(width: 8, height: 8).offset(x: 3, y: -3) }
-                                }
-                                if !small {
-                                    Text(g.name).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    if isOpen(g) { Circle().fill(Theme.amber).frame(width: 6, height: 6) }
-                                }
+                                .frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 4))
+                                Text(g.name).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if isOpen(g) { Circle().fill(Theme.amber).frame(width: 6, height: 6) }
                             }
                             .font(.system(size: 12.5))
-                            .foregroundStyle(selectedID == g.id ? Theme.text : Theme.text2)
+
                             .opacity(g.inLibrary ? 1 : 0.6)
-                            .padding(.horizontal, small ? 4 : 6).padding(.vertical, small ? 3 : 5)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(selectedID == g.id ? Theme.amber.opacity(0.16) : .clear))
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .hostSelection(selectedID == g.id)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -323,15 +404,13 @@ struct LibraryView: View {
                     }
                 }
             }
-            Button { pickLocalGame(m) } label: {
-                if small { Image(systemName: "plus") } else { Label(L("Agregar un juego"), systemImage: "plus") }
-            }
-            .buttonStyle(Pill()).help(L("Un juego de fuera de Steam: elegís su .exe (o su .bat)"))
+            Button { pickLocalGame(m) } label: { Label(L("Agregar un juego"), systemImage: "plus") }
+                .buttonStyle(Pill()).help(L("Un juego de fuera de Steam: elegís su .exe (o su .bat)"))
         }
-        .padding(10)
-        .frame(width: small ? 58 : 210)
+        .padding(.horizontal, 10).padding(.bottom, 12)
+        .frame(width: 240)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(LinearGradient(colors: [Theme.amber.opacity(0.025), Color.white.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+        .background(Color.black.opacity(0.15))
     }
 
     private var grid: some View {
@@ -339,7 +418,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(L("Biblioteca")).font(.system(size: 18, weight: .bold))
+                    Text(L("Biblioteca")).font(.system(size: 22, weight: .semibold, design: .rounded))
                     Spacer()
                     Picker("", selection: $showAll) {
                         Text(L("Instalados")).tag(false)
@@ -378,7 +457,7 @@ struct LibraryView: View {
                 }
                 .padding(.vertical, 8)
             }
-            .padding(18)
+            .padding(24).padding(.top, 20)
         }
         .onAppear { if let id = lastOpenedID { proxy.scrollTo(id, anchor: .center) } }
         }
@@ -406,7 +485,7 @@ struct LibraryView: View {
                 }
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
             .padding(.bottom, 6)
         }
     }
@@ -419,6 +498,8 @@ struct GameDetail: View {
     @Binding var gameAdv: SteamGame?
     let back: () -> Void
     @State private var size: Int64 = 0
+    @State private var editArgs = false
+    @State private var argsText = ""
 
     private var open: Bool { game.inLibrary && m.openGames.contains(game.installdir.lowercased()) }
     private static let runtimes: [(id: String, name: String)] = [
@@ -448,9 +529,9 @@ struct GameDetail: View {
                     if game.inLibrary {
                         Group {
                             if mid {
-                                HStack(alignment: .top, spacing: 14) { vrCard(v, segmented: true); qualityCard.frame(width: 220) }
+                                HStack(alignment: .top, spacing: 14) { vrCard(v); qualityCard.frame(width: 220) }
                             } else {
-                                VStack(alignment: .leading, spacing: 14) { vrCard(v, segmented: geo.size.width >= 600); qualityCard }
+                                VStack(alignment: .leading, spacing: 14) { vrCard(v); qualityCard }
                             }
                         }
                         .padding(.horizontal, 26).padding(.vertical, 18)
@@ -462,17 +543,22 @@ struct GameDetail: View {
             // aparecía y desaparecía, cada vez el contenido cambiaba de ancho y la página se corría a un lado y volvía)
             .scrollIndicators(.never)
         }
-        .background(Theme.bg)
+        .background(Theme.canvas)
         .onAppear {
             let acf = (game.library ?? m.steamapps).appendingPathComponent("appmanifest_\(game.id).acf")
             size = Int64(parseACF(acf)["SizeOnDisk"] ?? "") ?? 0
+        }
+        .sheet(isPresented: $editArgs) {
+            LaunchArgsSheet(game: game, text: $argsText, included: m.vr[game.id]?.perfil.argsIncluidos ?? []) { text in
+                m.setVR(game.id, "args", text)
+            }
         }
     }
 
     private var hero: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if game.exe != nil { Rectangle().fill(nameGradient(game.name)) }
+                if game.exe != nil { portadaPropia(game) }
                 else {
                     AsyncImage(url: steamArt(game.id, "library_hero.jpg")) { phase in
                         if let i = phase.image { i.resizable().aspectRatio(contentMode: .fill) }
@@ -555,7 +641,7 @@ struct GameDetail: View {
         return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(game.lastPlayed)), relativeTo: Date())
     }
 
-    private func vrCard(_ v: VRJuego?, segmented: Bool) -> some View {
+    private func vrCard(_ v: VRJuego?) -> some View {
         let pick = Picker(L("Sistema de VR"), selection: Binding(get: { v?.perfil.pedido ?? "auto" }, set: { m.setVR(game.id, "runtime", $0) })) {
             ForEach(Self.runtimes, id: \.id) { o in Text(L(o.name)).tag(o.id) }
         }
@@ -563,15 +649,17 @@ struct GameDetail: View {
             Text(L("Sistema de VR")).font(.system(size: 13, weight: .semibold))
             // (las cinco opciones juntas no se achican: con la ventana angosta, en un menú)
             Group {
-                if segmented { pick.pickerStyle(.segmented) } else { pick.pickerStyle(.menu).fixedSize() }
+                ViewThatFits(in: .horizontal) {
+                    pick.pickerStyle(.segmented).fixedSize()
+                    pick.pickerStyle(.menu).fixedSize()
+                }
             }
             .labelsHidden().disabled(v == nil || !game.inLibrary)
             Text(L("Si un juego anda mal con OpenComposite, probá SteamVR real, que suele ser lo más estable; si SteamVR real va lento o no abre, probá OpenComposite."))
                 .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
     private var qualityCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -581,8 +669,7 @@ struct GameDetail: View {
             Button(L("Calidad y rendimiento…")) { m.loadAdv(); gameAdv = game }.buttonStyle(Pill()).disabled(!game.inLibrary)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
 
     /// Lo demás de un juego: cómo abrirlo, diagnóstico, estado, registros, desinstalar
@@ -599,6 +686,11 @@ struct GameDetail: View {
                                                                               set: { m.setVR(game.id, "diagnostico", $0 ? "1" : "0") }))
                 Picker(L("Estado"), selection: Binding(get: { v.perfil.estado }, set: { m.setVR(game.id, "estado", $0) })) {
                     ForEach(ESTADOS_JUEGO, id: \.self) { e in Text({ let t = L(e); return t.prefix(1).uppercased() + String(t.dropFirst()) }()).tag(e) }
+                }
+                Divider()
+                Button(L("Parámetros de inicio…")) {
+                    argsText = shellJoined(v.perfil.argsUsuario ?? [])
+                    editArgs = true
                 }
                 Divider()
                 Section(L("Detectado")) {
@@ -644,6 +736,38 @@ struct GameDetail: View {
     }
 }
 
+/// Parámetros de inicio de un juego (lo que se le pasa al ejecutable, como las opciones de inicio de Steam)
+struct LaunchArgsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let game: SteamGame
+    @Binding var text: String
+    let included: [String]
+    let save: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Parámetros de inicio")).font(.system(size: 20, weight: .bold))
+            Text(game.name).font(.callout).foregroundStyle(Theme.text2).lineLimit(1)
+            Text(L("Se le pasan al juego al abrirlo, como en las opciones de inicio de Steam. Separá cada uno con un espacio; si alguno lleva espacios, ponelo entre comillas. Por ejemplo: -vrmode openvr -novid"))
+                .font(.callout).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            TextField(L("Por ejemplo: -novid -windowed"), text: $text)
+                .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+            if !included.isEmpty {
+                Text(L("El juego ya usa estos (no se editan acá): %@", included.joined(separator: " ")))
+                    .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(L("Se aplican la próxima vez que abras el juego.")).font(.caption).foregroundStyle(Theme.text2)
+            HStack {
+                Button(L("Cancelar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L("Listo")) { save(text); dismiss() }.buttonStyle(Pill(primary: true)).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22).frame(width: 480)
+        .background(Theme.canvas).foregroundStyle(Theme.text).tint(Theme.amber).preferredColorScheme(.dark)
+    }
+}
+
 /// El botón grande de jugar (como el de Steam, en ámbar)
 struct BigButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
@@ -652,7 +776,7 @@ struct BigButton: ButtonStyle {
             .font(.system(size: 15, weight: .heavy))
             .padding(.horizontal, 30).padding(.vertical, 11)
             .foregroundStyle(Theme.amberDark)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.amber.opacity(c.isPressed ? 0.8 : 1)))
+            .background(Capsule().fill(Theme.amber.opacity(c.isPressed ? 0.8 : 1)))
             .scaleEffect(c.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.12), value: c.isPressed)
             .opacity(enabled ? 1 : 0.4)
@@ -696,7 +820,7 @@ struct DownloadsBar: View {
             }
             .padding(.horizontal, 16).frame(height: 46)
             .background(Theme.amber.opacity(0.10))
-            .background(Theme.bg)
+            .background(Theme.canvas)
             .overlay(Rectangle().fill(Theme.amber.opacity(0.5)).frame(height: 1), alignment: .top)
             .transition(.move(edge: .bottom))
         }
@@ -808,14 +932,19 @@ struct StoreView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Tienda")).font(.system(size: 18, weight: .bold))
+            Label(L("Tienda"), systemImage: "bag").font(.system(size: 22, weight: .semibold, design: .rounded))
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
                 TextField(L("Buscar en la tienda de Steam"), text: $query).textFieldStyle(.plain).onSubmit { search() }
                 if searching { ProgressView().controlSize(.small) }
+                if !query.isEmpty {
+                    Button { query = ""; results = []; failed = false; searching = false } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text2)
+                    }.buttonStyle(.plain).accessibilityLabel(L("Borrar búsqueda"))
+                }
             }
-            .padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: 420)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.07)))
+            .padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: 420)
+            .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
             .onChange(of: query) { _ in
                 task?.cancel()
                 let w = DispatchWorkItem { search() }
@@ -833,7 +962,7 @@ struct StoreView: View {
                 }
             }
         }
-        .padding(18)
+        .padding(24)
         .onAppear {
             let steam = m.steamapps.deletingLastPathComponent()
             AccountGames.shared.start(steamDir: steam, cache: m.data.appendingPathComponent("tienda_cache.json"))
@@ -902,8 +1031,7 @@ struct StoreView: View {
                 .buttonStyle(Pill()).help(L("Ver en la tienda de Steam"))
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
 
     private func priceText(_ cents: Int, _ currency: String) -> String {
@@ -914,7 +1042,7 @@ struct StoreView: View {
 
     private func search() {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 2, var c = URLComponents(string: "https://store.steampowered.com/api/storesearch/") else { results = []; return }
+        guard q.count >= 2, var c = URLComponents(string: "https://store.steampowered.com/api/storesearch/") else { results = []; searching = false; failed = false; return }
         c.queryItems = [URLQueryItem(name: "term", value: q), URLQueryItem(name: "l", value: idioma() == "es" ? "spanish" : "english"),
                         URLQueryItem(name: "cc", value: Locale.current.region?.identifier ?? "US")]
         guard let url = c.url else { return }
@@ -986,8 +1114,8 @@ struct LibraryModePicker: View {
                 Spacer(minLength: 0)
             }
             .padding(14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.amber.opacity(0.08) : Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Theme.amber : Theme.line, lineWidth: 1.5))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(on ? Theme.amber.opacity(0.08) : Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(on ? Theme.amber : Theme.line, lineWidth: 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

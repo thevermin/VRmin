@@ -37,6 +37,24 @@ final class Link {
     }
 
     static final Link I = new Link();
+    /** VRmin OS: una tecla de la Mac mientras el mouse está en el visor (la escribe la ventana del visor). */
+    static volatile java.util.function.Consumer<JSONObject> vkey;
+    /** VRmin OS: arrastraste una ventana de la Mac al visor (su número, app, título y tamaño) */
+    static volatile java.util.function.Consumer<JSONObject> tear;
+    /** VRmin OS: archivos que arrastraste desde la Mac (sus claves para bajarlos) */
+    static volatile java.util.function.Consumer<JSONObject> files;
+    /** VRmin OS: las fotos de la Mac (tipo 1 miniatura · 2 foto · 3 profundidad, su id y la imagen) y sus respuestas de texto */
+    interface PhotoSink { void image(int kind, String id, byte[] img); void text(JSONObject o); }
+    static volatile PhotoSink photos;
+    /** VRmin OS: una notificación de la Mac (title, body) */
+    static volatile java.util.function.Consumer<JSONObject> notif;
+    /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
+    static volatile java.util.function.Consumer<JSONObject> clip;
+    /** VRmin OS: las notas de la Mac (la lista, o una nota que se guardó) */
+    static volatile java.util.function.Consumer<JSONObject> notes;
+    static volatile java.util.function.Consumer<JSONObject> music;   // VRmin OS: la app Música (lo que suena en la Mac)
+    static volatile JSONObject macMusic;                              // (lo último que contó la Mac: también el centro de control)
+    static volatile Runnable macMusicChanged;
     private static final String TAG = "QVB2D";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -118,12 +136,21 @@ final class Link {
     }
 
     void openWindow(int id, StreamDecoder d) {
-        windows.put(id, d);
+        d.resumeStream();
+        StreamDecoder old=windows.put(id,d);
+        if(old!=null && old!=d) old.pauseStream();
         send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true}");
     }
 
+    void pauseDisplay(int id) {
+        StreamDecoder old=windows.remove(id);
+        if(old!=null) old.pauseStream();
+        send("{\"type\":\"winpause\",\"id\":" + id + "}");
+    }
+
     void closeWindow(int id) {
-        windows.remove(id);
+        StreamDecoder old=windows.remove(id);
+        if(old!=null) old.pauseStream();
         send("{\"type\":\"win\",\"id\":" + id + ",\"on\":false}");
     }
 
@@ -138,6 +165,7 @@ final class Link {
     static final class Mac {
         final String name, ip; final int port; long seen;
         boolean idle;   // la app de la Mac está abierta pero el servidor apagado: se enciende al conectar
+        boolean tls;    // habla cifrado
         boolean usb;    // encontrada por el cable USB-C (se conecta por ahí)
         Mac(String n, String i, int p) { name = n; ip = i; port = p; }
     }
@@ -176,6 +204,7 @@ final class Link {
                 Mac m = new Mac(o.optString("name", "Mac"), p.getAddress().getHostAddress(), o.optInt("port", 9100));
                 m.seen = System.currentTimeMillis();
                 m.idle = o.optBoolean("idle");
+                m.tls = o.optInt("tls") == 1;
                 Mac old = macs.get(m.name);
                 // Si hace poco se vio el servidor encendido, no pisarlo con el aviso de "apagado" de la app
                 if (m.idle && old != null && !old.idle && m.seen - old.seen < 2500) old.seen = m.seen;
@@ -189,10 +218,11 @@ final class Link {
                 Mac m = new Mac(o.optString("name", "Mac"), r[1], o.optInt("port", 9100));
                 m.seen = System.currentTimeMillis();
                 m.idle = o.optBoolean("idle");
+                m.tls = o.optInt("tls") == 1;
                 m.usb = true;
                 macs.put(m.name, m);
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
         long now = System.currentTimeMillis();
         macs.values().removeIf(m -> now - m.seen > 6000);
         final java.util.List<Mac> list = macs();
@@ -204,7 +234,7 @@ final class Link {
             if (m.usb && UsbLink.I.net != null) UsbLink.I.net.bindSocket(u);
             byte[] b = "{\"qvb\":\"start\"}".getBytes(StandardCharsets.UTF_8);
             u.send(new DatagramPacket(b, b.length, java.net.InetAddress.getByName(m.ip), 9102));
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
     }
 
     private void loop(int g) {
@@ -233,11 +263,19 @@ final class Link {
                 try { Thread.sleep(400); } catch (InterruptedException ignored) { }
                 continue;
             }
-            try (Socket s = new Socket()) {
-                if (t.usb && UsbLink.I.net != null) UsbLink.I.net.bindSocket(s);
-                s.connect(new InetSocketAddress(t.ip, t.port), 3000);
-                s.setTcpNoDelay(true);
-                s.setReceiveBufferSize(4 << 20);
+            Socket raw = new Socket(), s = raw;
+            try {
+                if (t.usb && UsbLink.I.net != null) UsbLink.I.net.bindSocket(raw);
+                raw.connect(new InetSocketAddress(t.ip, t.port), 3000);
+                raw.setTcpNoDelay(true);
+                raw.setReceiveBufferSize(4 << 20);
+                String[] mac = {identity(t.name)};
+                if (t.tls || mac[0] != null) {
+                    raw.setSoTimeout(5000);
+                    s = secure(raw, t.ip, t.port, mac);
+                    raw.setSoTimeout(0);
+                }
+                trust(t.name, mac[0] == null ? "" : mac[0]);
                 {   // lo primero: la clave (o el código)
                     byte[] b = auth.getBytes(StandardCharsets.UTF_8);
                     ByteBuffer bb = ByteBuffer.allocate(4 + b.length);
@@ -260,6 +298,7 @@ final class Link {
                 Log.i(TAG, "Conexión cortada: " + e);
                 macs.remove(t.name);   // volver a buscarla antes de reintentar
             }
+            try { s.close(); } catch (Exception ignored) { }
             if (g != gen) return;
             stopAudio();
             sock = null;
@@ -277,6 +316,15 @@ final class Link {
         else if (type == 7 && n > 6) {
             // [7][key][w u16][h u16] + H.264
             desk.feed(buf, 6, n - 6, buf[1] == 1, (buf[2] & 0xff) << 8 | (buf[3] & 0xff), (buf[4] & 0xff) << 8 | (buf[5] & 0xff));
+        } else if (type == 10 && n > 4) {
+            // [10][tipo][largo del id u16][id] + la imagen
+            int il = (buf[2] & 0xff) << 8 | (buf[3] & 0xff);
+            if (4 + il > n) return;
+            String id = new String(buf, 4, il, StandardCharsets.UTF_8);
+            byte[] img = java.util.Arrays.copyOfRange(buf, 4 + il, n);
+            int kind = buf[1] & 0xff;
+            PhotoSink ps = photos;
+            if (ps != null) ui.post(() -> ps.image(kind, id, img));
         } else if (type == 8 && n > 10) {
             // [8][id u32][key][w u16][h u16] + H.264
             int id = (buf[1] & 0xff) << 24 | (buf[2] & 0xff) << 16 | (buf[3] & 0xff) << 8 | (buf[4] & 0xff);
@@ -352,7 +400,55 @@ final class Link {
             java.io.File f = new java.io.File(app.getFilesDir(), "emparejado.json"), tmp = new java.io.File(app.getFilesDir(), "emparejado.tmp");
             java.nio.file.Files.write(tmp.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
             if (!tmp.renameTo(f)) java.nio.file.Files.write(f.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
+    }
+
+    /** VRmin OS: ya se emparejó con esa Mac (tiene su clave guardada). */
+    boolean isPaired(String mac) {
+        if (app == null || mac == null) return false;
+        JSONObject toks = pairFile().optJSONObject("macs");
+        return toks != null && toks.has(mac);
+    }
+
+    // ---- La conexión va cifrada (TLS): el visor guarda la huella del certificado de cada Mac y después solo le habla a esa
+    private volatile String seenMac, seenId;   // la de esta conexión: se guarda cuando la Mac nos acepta
+
+    /** La huella guardada de esa Mac, o null si nunca se conectó cifrado. */
+    String identity(String mac) {
+        if (app == null || mac == null) return null;
+        JSONObject ids = pairFile().optJSONObject("ids");
+        String s = ids == null ? "" : ids.optString(mac, "");
+        return s.isEmpty() ? null : s;
+    }
+
+    /** ¿Se le puede hablar? id: la huella que mostró, "" si no está cifrada (una versión anterior de VRmin Host). */
+    boolean trust(String mac, String id) {
+        String saved = identity(mac);
+        if (saved != null && !saved.equals(id)) return false;
+        seenMac = mac; seenId = id;
+        return true;
+    }
+
+    /** Cifra una conexión abierta a esa Mac. Corta con un error si no es la de siempre. */
+    static Socket secure(Socket s, String host, int port, String[] id) throws Exception {
+        javax.net.ssl.SSLContext c = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
+        // (el certificado lo hizo la Mac, no una autoridad: se reconoce por su huella)
+        c.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
+            @Override public void checkClientTrusted(java.security.cert.X509Certificate[] ch, String t) { }
+            @Override public void checkServerTrusted(java.security.cert.X509Certificate[] ch, String t) throws java.security.cert.CertificateException {
+                try {
+                    StringBuilder h = new StringBuilder();
+                    for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(ch[0].getEncoded())) h.append(String.format("%02x", b));
+                    if (id[0] != null && !id[0].contentEquals(h)) throw new java.security.cert.CertificateException("otra identidad");
+                    id[0] = h.toString();
+                } catch (java.security.NoSuchAlgorithmException e) { throw new java.security.cert.CertificateException(e); }
+            }
+            @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+        }}, null);
+        javax.net.ssl.SSLSocket t = (javax.net.ssl.SSLSocket) c.getSocketFactory().createSocket(s, host, port, true);
+        t.setEnabledProtocols(new String[]{"TLSv1.3"});
+        t.startHandshake();
+        return t;
     }
 
     /** Primer mensaje al conectarse a esa Mac, o null si hay que esperar a que el usuario escriba el código. */
@@ -381,6 +477,18 @@ final class Link {
     /** El usuario escribió el código: el próximo intento de conexión lo manda. */
     void submitCode(String code) { pairWrong = false; typedCode = code; }
 
+    /** Olvidar una Mac: la próxima vez pide el código de nuevo. */
+    void forget(String mac) {
+        try {
+            JSONObject f = pairFile();
+            JSONObject toks = f.optJSONObject("macs");
+            if (toks != null) toks.remove(mac);
+            JSONObject ids = f.optJSONObject("ids");
+            if (ids != null) ids.remove(mac);
+            savePairFile(f);
+        } catch (Exception e) { Log.w(TAG, "No se pudo olvidar la Mac: " + e); }
+    }
+
     /** Cancelar el emparejado (y la conexión a esa Mac). */
     void cancelPairing() { awaitMac = null; typedCode = null; pairWrong = false; disconnect(); }
 
@@ -388,15 +496,17 @@ final class Link {
         Mac t = target;
         String mac = t != null ? t.name : "";
         if (o.optBoolean("ok")) {
-            String tok = o.optString("token", "");
-            if (!tok.isEmpty()) {
+            String tok = o.optString("token", ""), id = mac.equals(seenMac) ? seenId : "";
+            if (!tok.isEmpty() || !id.isEmpty() && identity(mac) == null) {
                 try {
                     JSONObject f = pairFile();
-                    JSONObject toks = f.optJSONObject("macs");
+                    JSONObject toks = f.optJSONObject("macs"), ids = f.optJSONObject("ids");
                     if (toks == null) { toks = new JSONObject(); f.put("macs", toks); }
-                    toks.put(mac, tok);
+                    if (ids == null) { ids = new JSONObject(); f.put("ids", ids); }
+                    if (!tok.isEmpty()) toks.put(mac, tok);
+                    if (!id.isEmpty()) ids.put(mac, id);
                     savePairFile(f);
-                } catch (Exception ignored) { }
+                } catch (Exception e) { Log.w(TAG, "No se guardó el emparejado: " + e); }
             }
             awaitMac = null; pairWrong = false;
             if (bridge == null) setConnected(true, mac);
@@ -406,7 +516,7 @@ final class Link {
                 JSONObject f = pairFile();
                 JSONObject toks = f.optJSONObject("macs");
                 if (toks != null && toks.has(mac)) { toks.remove(mac); savePairFile(f); }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
             awaitMac = mac;
             pairWrong = o.optBoolean("wrong");
         }
@@ -441,6 +551,19 @@ final class Link {
         try {
             JSONObject o = new JSONObject(t);
             if ("auth".equals(o.optString("type"))) { onAuth(o); return; }
+            if ("photos".equals(o.optString("type"))) { PhotoSink ps = photos; if (ps != null) ui.post(() -> ps.text(o)); return; }
+            if ("notif".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notif; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("notes".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = notes; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("music".equals(o.optString("type"))) {
+                macMusic = o;
+                java.util.function.Consumer<JSONObject> k = music; if (k != null) ui.post(() -> k.accept(o));
+                Runnable r = macMusicChanged; if (r != null) ui.post(r);
+                return;
+            }
+            if ("files".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = files; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("tear".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = tear; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;
             lastState = o;
             ui.post(() -> { for (Listener l : listeners) l.onState(o); });

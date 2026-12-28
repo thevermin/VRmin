@@ -26,11 +26,13 @@ Uso:
 
 Funciona con el python3 que trae macOS (3.9): sin sintaxis nueva.
 """
+import functools
 import json
 import os
 import platform
 import re
 import shlex
+import struct
 import sys
 import time
 import urllib.request
@@ -187,6 +189,162 @@ def bibliotecas():
         if os.path.isdir(sa) and all(os.path.realpath(sa).lower() != os.path.realpath(x).lower() for x in out):
             out.append(sa)
     return out
+
+
+def leer_vdf(b, i, claves):
+    """Un bloque de VDF binario desde la posición i (claves: sus nombres, si están aparte): (diccionario, dónde termina)"""
+    def texto(i):
+        j = b.index(b"\0", i)
+        return b[i:j].decode("utf-8", "replace"), j + 1
+    d = {}
+    while b[i] != 8:
+        tipo, i = b[i], i + 1
+        if claves is not None:
+            k, i = claves[struct.unpack_from("<I", b, i)[0]].decode("utf-8", "replace"), i + 4
+        else:
+            k, i = texto(i)
+        if tipo == 0:
+            v, i = leer_vdf(b, i, claves)
+        elif tipo == 1:
+            v, i = texto(i)
+        elif tipo == 2:
+            v, i = str(struct.unpack_from("<i", b, i)[0]), i + 4
+        elif tipo in (7, 10):
+            v, i = str(struct.unpack_from("<q", b, i)[0]), i + 8
+        else:
+            raise ValueError("VDF: tipo %d" % tipo)
+        d[k.lower()] = v
+    return d, i + 1
+
+
+@functools.lru_cache(maxsize=None)
+def catalogo_steam(carpeta):
+    """Las partes del catálogo de Steam (se leen una sola vez: la biblioteca pregunta por todos los juegos)"""
+    partes = []
+    for n in sorted(os.listdir(carpeta)) if os.path.isdir(carpeta) else []:
+        try:
+            with open(os.path.join(carpeta, n), "rb") as f:
+                b = f.read()
+        except OSError:
+            continue
+        if b[:4] == b"\x2aDV\x07":
+            partes.append(b)
+    return partes
+
+
+def ficha_steam(appid):
+    """Lo que Steam sabe de un juego (el catálogo que guarda en appcache), o {}. Desde fines de 2026 está repartido en
+    appinfo/appinfo_00…ff.vdf; antes era un solo appinfo.vdf."""
+    cache = os.path.join(os.path.dirname(STEAMAPPS), "appcache")
+    for b in catalogo_steam(os.path.join(cache, "appinfo")):
+        try:
+            # Encabezado: marca, universo, parte, partes, juegos, largo de la tabla, cuántas claves, su largo, largo de las
+            # fichas y 8 bytes de control. La tabla: 80 bytes por juego (número, posición y largo de su ficha…). Cada
+            # ficha empieza con 20 bytes de control
+            juegos, tabla, _, nombres = struct.unpack_from("<4I", b, 16)
+            for k in range(juegos):
+                app, donde = struct.unpack_from("<2I", b, 44 + k * (tabla // juegos))
+                if str(app) == appid:
+                    base = 44 + tabla
+                    d = leer_vdf(b, base + nombres + donde + 20, b[base:base + nombres].split(b"\0"))[0]
+                    return d.get("appinfo", d)
+        except Exception:
+            continue
+    try:
+        with open(os.path.join(cache, "appinfo.vdf"), "rb") as f:
+            b = f.read()
+        version = b[0]
+        if b[1:4] != b"DV\x07" or version not in (0x27, 0x28, 0x29):
+            return {}
+        claves, i = None, 8
+        if version == 0x29:   # (desde 2024 los nombres de las claves están aparte, al final)
+            i = 16
+            p = struct.unpack_from("<q", b, 8)[0]
+            claves = b[p + 4:].split(b"\0", struct.unpack_from("<I", b, p)[0])
+        while True:
+            app, largo = struct.unpack_from("<II", b, i)
+            if app == 0:
+                return {}
+            if str(app) == appid:
+                return leer_vdf(b, i + (48 if version == 0x27 else 68), claves)[0].get("appinfo", {})
+            i += 8 + largo
+    except Exception:
+        return {}
+
+
+def lanzamiento_steam(juego, plano=False):
+    """Qué ejecutable abre Steam para este juego y con qué argumentos: (exe, [argumentos]), o None si no se sabe.
+    Al abrir un juego directo hay que pasarle lo mismo que le pasa Steam: Half-Life: Alyx sin «-vr +map startup» arranca
+    sin mapa y queda en la consola de Valve."""
+    if juego.get("propio"):
+        return None
+    mejor = None
+    for n, l in sorted(((n, l) for n, l in ficha_steam(juego["id"]).get("config", {}).get("launch", {}).items() if isinstance(l, dict)),
+                       key=lambda x: int(x[0]) if x[0].isdigit() else 999):
+        c = l.get("config") if isinstance(l.get("config"), dict) else {}
+        exe, tipo = l.get("executable", "").replace("\\", "/").lstrip("/"), l.get("type", "").lower()
+        if "windows" not in (c.get("oslist") or "windows") or c.get("betakey") or c.get("ownsdlc") \
+                or not re.search(r"\.(exe|bat)$", exe, re.I) or tipo in ("editor", "server", "config", "manual", "none"):
+            continue
+        exe = archivo_en(juego["carpeta"], exe)
+        if not exe:
+            continue
+        # (la de VR, o la común; la de Oculus, solo si no hay otra. Con las mismas, la primera, como Steam)
+        orden = 2 if tipo == "othervr" else int((tipo in ("vr", "openxr")) == plano)
+        if mejor is None or orden < mejor[0]:
+            mejor = (orden, exe, partir_argumentos(l.get("arguments", "")))
+    return mejor and mejor[1:]
+
+
+def archivo_en(raiz, relativa):
+    """La ruta tal como está en el disco (Windows no distingue mayúsculas), o None si no existe"""
+    partes = []
+    for p in relativa.split("/"):
+        if p in ("", "."):
+            continue
+        try:
+            esta = [x for x in os.listdir(os.path.join(raiz, *partes)) if x.lower() == p.lower()]
+        except OSError:
+            return None
+        if p == ".." or not esta:
+            return None
+        partes.append(p if p in esta else esta[0])
+    return "/".join(partes) if os.path.isfile(os.path.join(raiz, *partes)) else None
+
+
+def partir_argumentos(texto):
+    """Como los parte Windows: por espacios, y lo que está entre comillas queda junto (la barra invertida es una más)"""
+    return [a.replace('"', "") for a in re.findall(r'(?:[^\s"]|"[^"]*"?)+', texto)]
+
+
+def opciones_de_inicio(appid):
+    """Las opciones de inicio que se escribieron en Steam (Propiedades del juego): Steam se las pasa solo si lo abre él"""
+    rutas = []
+    ud = os.path.join(os.path.dirname(STEAMAPPS), "userdata")
+    for u in os.listdir(ud) if os.path.isdir(ud) else []:
+        ruta = os.path.join(ud, u, "config", "localconfig.vdf")
+        if os.path.isfile(ruta):
+            rutas.append((os.path.getmtime(ruta), ruta))
+    if not rutas:
+        return []
+    camino, clave = [], ""
+    try:
+        with open(max(rutas)[1], encoding="utf-8", errors="replace") as f:   # (la última cuenta que se usó)
+            for linea in f:
+                t = re.findall(r'"((?:[^"\\]|\\.)*)"', linea)
+                if linea.strip() == "{":
+                    camino.append(clave)
+                elif linea.strip() == "}":
+                    camino = camino[:-1]
+                elif len(t) == 1:
+                    clave = t[0].lower()
+                elif len(t) == 2 and t[0].lower() == "launchoptions" and camino[-2:] == ["apps", appid]:
+                    v = re.sub(r"\\(.)", r"\1", t[1])
+                    # (con «%command%», lo que va antes es para Linux: acá no hay nada que lo entienda)
+                    return partir_argumentos(re.split(r"%command%", v, flags=re.I)[-1])
+    except OSError:
+        pass
+    return []
 
 
 def juegos_instalados():
@@ -460,27 +618,24 @@ def resolver_juego(juego, det=None):
             runtime = "steamvr"
         else:
             avisos.append(T("Este juego se hizo para otros controles: anda mejor con SteamVR real (instalalo desde Steam, en Herramientas)"))
-    # Automático: los juegos OpenVR van primero con SteamVR real (si está instalado), como en una PC con Windows (su
-    # menú, sus perfiles de controles); OpenComposite queda de respaldo. Los que tienen un runtime probado en
-    # perfiles.json siguen con ese.
+    # Automático: los juegos OpenVR van siempre con SteamVR real (si está instalado), como en una PC con Windows (su
+    # menú, sus perfiles de controles). OpenComposite, solo si se elige o si falta SteamVR.
     svr = driver_steamvr_listo() and steamvr_instalado()
-    if pedido == "auto" and not inc.get("runtime") and runtime == "openvr" and svr:
+    if pedido == "auto" and runtime == "openvr" and svr:
         runtime = "steamvr"
     # Automático: si la vez anterior no llegó ninguna imagen con este runtime, probar otro; si uno ya anduvo, ese
-    # (menos OpenComposite, que ya no le gana a SteamVR real). Si SteamVR real no arrancó: OpenComposite; si tampoco
-    # anduvo OpenComposite: la otra API (o SteamVR real de nuevo)
+    # (menos OpenComposite, que ya no le gana a SteamVR real). Si SteamVR real no arrancó, no se cambia por
+    # OpenComposite: eso tapaba el error en vez de arreglarlo
     if pedido == "auto" and not inc.get("runtime"):
         prev = leer_json(INTENTOS, {}).get(appid)
         if prev and prev.get("runtime") in ("openxr", "openvr", "steamvr"):
             antes = prev["runtime"]
             if prev.get("ok"):
-                if not (antes == "openvr" and runtime == "steamvr"):
+                if not (antes == "openvr" and svr):
                     runtime = antes
             else:
                 nuevo = None
-                if antes == "steamvr" and runtime == "steamvr":
-                    nuevo = "openvr"
-                elif antes == "openvr" and runtime in ("openvr", "steamvr"):
+                if antes == "openvr" and runtime in ("openvr", "steamvr"):
                     nuevo = alternativa(det, "openvr") or ("steamvr" if runtime == "steamvr" else None)
                 elif antes == runtime:
                     nuevo = alternativa(det, runtime)
@@ -533,6 +688,20 @@ def resolver_juego(juego, det=None):
     # esperando la respuesta dentro de Wine y se cuelga (y el juego, sin Steam, se cierra)
     if runtime == "steamvr" and exe:
         lanzar = "directo"
+        # (juegos de OpenGL: con el cliente de SteamVR de VRmin, mac/steamvr/cliente_gl.c)
+        if inc.get("cliente_gl"):
+            env["VR_OVERRIDE"] = "C:\\questvrbridge\\cliente_gl"
+            env["VRMIN_STEAMVR"] = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR"
+    # Directo: el mismo ejecutable y los mismos argumentos con que lo abre Steam, y las opciones de inicio que se
+    # escribieron ahí. (El «-Shipping» de Unreal se abre sin pasar por el que lo lanza, con sus argumentos)
+    if lanzar == "directo" and not juego.get("propio"):
+        if not usr.get("exe") and not inc.get("exe"):
+            de_steam = lanzamiento_steam(juego, runtime == "plano")
+            if de_steam:
+                if not exe.lower().endswith("-shipping.exe"):
+                    exe = de_steam[0]
+                args = de_steam[1] + args
+        args = args + opciones_de_inicio(appid)
     # Vulkan con KosmicKrisp (el driver de Vulkan de Mesa para Metal) en vez de MoltenVK, para este juego: el Wine de
     # VRmin lo carga con VRMIN_VULKAN_LIB (mac/kosmickrisp/vulkan_kk.c). Necesita macOS 26, y la variable solo le llega
     # al juego abierto directo
@@ -549,7 +718,8 @@ def resolver_juego(juego, det=None):
     return {
         "id": appid, "nombre": juego["nombre"], "carpeta": juego["carpeta"],
         "pedido": pedido, "runtime": runtime, "avisos": avisos,
-        "args": args, "env": env, "lanzar": lanzar if lanzar in ("steam", "directo") else "steam",
+        "args": args, "argsIncluidos": list(inc.get("args", [])), "argsUsuario": list(usr.get("args", [])),
+        "env": env, "lanzar": lanzar if lanzar in ("steam", "directo") else "steam",
         "exe": exe, "diagnostico": bool(usr.get("diagnostico", False)),
         "estado": usr.get("estado", inc.get("estado", "sin probar")), "nota": usr.get("nota", T(inc.get("nota", ""))),
     }

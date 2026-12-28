@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" android:installLocation="auto">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- VRmin OS: Presentation.show() al abrir una app desde el inicio (sin esto, SecurityException en Pico) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- VRmin OS: la app Archivos (ver todo el visor e instalar un APK que traés de la Mac) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- VRmin OS: la app Fotos muestra las fotos y capturas del Quest -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -19,6 +27,13 @@
     <!-- Forma de los controles (modelo que da Meta) -->
     <uses-feature android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
     <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
+    <!-- VRmin OS: tu teclado real, encontrado y seguido por el visor (rastreo de objetos de Meta) -->
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+    <!-- Quest Pro: el foveated rendering sigue tus ojos -->
+    <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
+    <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
 
     <queries>
         <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
@@ -26,7 +41,7 @@
         <intent><action android:name="org.khronos.openxr.OpenXRApiLayerService" /></intent>
     </queries>
 
-    <application android:label="VRmin" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:hasCode="true" android:allowBackup="false"
+    <application android:label="${vrminName}" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:hasCode="true" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s" />
         <!-- Al abrir la sala VR, la pantalla de carga del Quest muestra tu cuarto (no negro) si venías con passthrough -->
@@ -43,10 +58,6 @@
             android:resizeableActivity="true"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
             <layout android:defaultWidth="1540dp" android:defaultHeight="1000dp" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
 
         <!-- Una ventana de una app de la Mac (se pueden abrir varias a la vez) -->
@@ -59,7 +70,7 @@
             <layout android:defaultWidth="1200dp" android:defaultHeight="800dp" />
         </activity>
 
-        <!-- Parte inmersiva (VR) para jugar: en su propio proceso, se abre desde la ventana -->
+        <!-- VRmin OS: la sala inmersiva es la app (se abre directo desde la biblioteca del Quest) -->
         <activity
             android:name=".VrActivity"
             android:process=":vr"
@@ -68,12 +79,12 @@
             android:taskAffinity="org.questvrbridge.client.vr"
             android:screenOrientation="landscape"
             android:resizeableActivity="false"
-            android:excludeFromRecents="true"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="qvbclient" />
             <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />   <!-- VRmin OS: se abre directo en VR, sin ventana -->
                 <category android:name="com.oculus.intent.category.VR" />
                 <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
             </intent-filter>

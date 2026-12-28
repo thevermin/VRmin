@@ -81,7 +81,15 @@ if [ "$LANZAR" = "directo" ] && [ -n "$EXE" ] && [ -f "$CARPETA/$EXE" ]; then
   # (un .bat lo abre el cmd de Wine, desde su carpeta: así encuentra lo que llama con rutas relativas)
   case "$EXE" in
     *.[bB][aA][tT]) "$WINE" cmd /c "$(basename "$EXE")" "${ARGS[@]}" "$@" >> "$LOG" 2>&1 < /dev/null & ;;
-    *) "$WINE" "$CARPETA/$EXE" "${ARGS[@]}" "$@" >> "$LOG" 2>&1 < /dev/null & ;;
+    *) (
+      start=$SECONDS
+      result=0
+      "$WINE" "$CARPETA/$EXE" "${ARGS[@]}" "$@" || result=$?
+      if [ "$DIAGNOSTICO" = "1" ]; then
+        printf '\n[VRmin] app=%s runtime=%s exit=%s elapsed=%ss\n' "$APPID" "$RUNTIME" "$result" "$((SECONDS-start))"
+      fi
+      exit "$result"
+    ) >> "$LOG" 2>&1 < /dev/null & ;;
   esac
   disown
 else

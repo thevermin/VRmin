@@ -48,6 +48,8 @@ jobs:
       #  necesitan para poder abrirse unos a otros)
       - run: tar -cf burrow-tests.tar -C out .
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
+        continue-on-error: true   # (sin espacio para artefactos en GitHub: igual vale como prueba de que compila)
         with: { name: burrow-tests, path: burrow-tests.tar, retention-days: 30 }
   mac:
     needs: linux
@@ -69,9 +71,13 @@ jobs:
           grep -q 'VIRGL: TODO BIEN' virgl.txt && echo "::notice::GPU: virglrenderer + Venus + MoltenVK start on this Mac ($(grep capset virgl.txt))" \
             || echo "::warning::GPU: virglrenderer + Venus didn't start on this GitHub Mac (no real GPU?)"
       - uses: actions/download-artifact@v4
+        id: bajar
+        continue-on-error: true
         with: { name: burrow-tests, path: . }
-      - run: mkdir -p tests && tar -xf burrow-tests.tar -C tests
+      - if: steps.bajar.outcome == 'success'
+        run: mkdir -p tests && tar -xf burrow-tests.tar -C tests
       - name: Run (if this Mac allows the Hypervisor framework)
+        if: steps.bajar.outcome == 'success'
         run: |
           chmod +x tests/prueba-* tests/root/prueba tests/root/hilos tests/root/exec-hilos tests/busybox
           if [ "$(sysctl -n kern.hv_support 2>/dev/null)" != 1 ]; then
@@ -84,6 +90,7 @@ jobs:
           diff tests/prueba-static.esperado s.txt && diff tests/prueba-dynamic.esperado d.txt || r=1
           [ $r = 0 ] && echo "::notice::Burrow: the test programs run the same as on Linux" || { echo "::error::Burrow: the tests don't match Linux"; exit 1; }
       - name: Package for a real Mac
+        if: steps.bajar.outcome == 'success'
         run: |
           mkdir -p pkg/lib && cp burrow/build/elfuse pkg/
           # GPU: virglrenderer and what it needs from Homebrew (MoltenVK, libepoxy), next to the test program
@@ -98,7 +105,9 @@ jobs:
             install_name_tool -add_rpath @loader_path "$f" 2>/dev/null || true
             codesign -f -s - "$f"
           done
-          otool -L pkg/virgl-prueba pkg/lib/*.dylib | grep -v ':$' | sort -u && cp burrow/tests/probar.sh burrow/tests/alyx.sh burrow/tests/steam-arm64.sh burrow/tests/abrir-steam.sh pkg/ && cp -R tests/. pkg/ && chmod +x pkg/elfuse pkg/*.sh pkg/prueba-* pkg/busybox pkg/root/prueba pkg/root/hilos pkg/root/exec-hilos pkg/gpu-root/usr/bin/*
+          otool -L pkg/virgl-prueba pkg/lib/*.dylib | grep -v ':$' | sort -u && cp burrow/tests/probar.sh burrow/tests/alyx.sh burrow/tests/steamvr.sh burrow/tests/steam-arm64.sh burrow/tests/abrir-steam.sh pkg/ && cp -R tests/. pkg/ && chmod +x pkg/elfuse pkg/*.sh pkg/prueba-* pkg/busybox pkg/root/prueba pkg/root/hilos pkg/root/exec-hilos pkg/gpu-root/usr/bin/*
           tar -czf burrow-prueba.tar.gz -C pkg .
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && steps.bajar.outcome == 'success'
+        continue-on-error: true   # (sin espacio para artefactos en GitHub)
         with: { name: burrow-prueba, path: burrow-prueba.tar.gz, retention-days: 30 }

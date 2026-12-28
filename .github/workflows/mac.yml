@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Renderizador
         run: |
-          xcrun swiftc -O mac/renderer/main.swift -o "$RUNNER_TEMP/QuestRenderer" 2> "$RUNNER_TEMP/err.txt" || { grep -m15 "error:" "$RUNNER_TEMP/err.txt" | while read -r l; do echo "::error::$l"; done; exit 1; }
+          xcrun swiftc -typecheck -target arm64-apple-macos14.2 -import-objc-header comun/red.h mac/renderer/main.swift 2> "$RUNNER_TEMP/err.txt" || { grep -m15 "error:" "$RUNNER_TEMP/err.txt" | while read -r l; do echo "::error::$l"; done; exit 1; }
       - name: Shaders de Metal (se revisan antes de abrir)
         run: |
           awk '/let code = """/{f=1;next} /^        """/{if(f){f=0; n++; print "// ---" > "/dev/null"}} f' mac/renderer/main.swift > "$RUNNER_TEMP/fov.metal"

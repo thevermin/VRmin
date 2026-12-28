@@ -2,6 +2,7 @@
 #include "host.h"
 #include <cstdio>
 #include <thread>
+#include <set>
 #include <unistd.h>
 
 static std::atomic<bool> mode2D{false}, uiInHeadset{false}, hiddenSent{false};
@@ -49,7 +50,13 @@ bool gamesBusy();
 Json gamesLaunchingInfo(bool active);
 
 bool lobbyShowsDesk() { return mode2D || uiInHeadset; }
-void questOnConnect() { mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
+static std::string g_wideErr;
+static std::mutex unseenLock;
+static std::set<uint32_t> g_unseen;
+/// Esa pantalla (0: la principal) no se ve ahora en el visor: alcanza con 4 cuadros por segundo
+bool streamUnseen(uint32_t id) { std::lock_guard<std::mutex> g(unseenLock); return g_unseen.count(id) > 0; }
+
+void questOnConnect() { { std::lock_guard<std::mutex> g(unseenLock); g_unseen.clear(); } mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
 void questOnDisconnect() {}
 
 void settingsApply(const Json &m) {
@@ -132,6 +139,21 @@ void handleQuestMessage(const std::string &line) {
         winResize((uint32_t)m["id"].num(0), (int)m["w"].num(0), (int)m["h"].num(0));
     } else if (t == "dispswap") {
         winSwap((uint32_t)m["id"].num(0), (uint32_t)m["to"].num(0));
+    } else if (t == "unseen") {   // (las pantallas que no se ven en el visor: se mandan a 4 por segundo)
+        std::set<uint32_t> l;
+        for (auto &x : m["unseen"].a) l.insert((uint32_t)x.num(0));
+        std::lock_guard<std::mutex> g(unseenLock);
+        g_unseen = l;
+    } else if (t == "clip") {
+        clipSet(m["text"].str());
+    } else if (t == "vmouse") {
+        vmouseMessage(m);
+    } else if (t == "ultrawide") {
+        // (en la Mac la pantalla principal pasa a ultrawide con una pantalla virtual; en Linux todavía no)
+        g_wideErr = m["aspect"].num(0) > 0 ? tr("La pantalla principal ultrawide todavía no está en Linux", "The ultrawide main screen isn't available on Linux yet") : "";
+    } else if (t == "bye") {   // (se cerró la app del visor: la pantalla se apaga)
+        logmsg("[room] The headset app closed");
+        deskSetOn(false);
     }
 }
 
@@ -178,7 +200,7 @@ static void lobbyThread() {
         }
         Json o = Json::object();
         o.set("type", "lobby2d").set("launching", gamesLaunchingInfo(active)).set("game", active).set("gameName", active ? gamesRunningName() : std::string())
-         .set("macModel", pcModel).set("busy", gamesBusy()).set("status", gamesStatus()).set("desk", deskOn()).set("deskErr", deskError()).set("cfg", cfg).set("games", games)
+         .set("macModel", pcModel).set("busy", gamesBusy()).set("status", gamesStatus()).set("desk", deskOn()).set("deskErr", deskError()).set("ultrawideErr", g_wideErr).set("mouseErr", vmouseProblem()).set("cfg", cfg).set("games", games)
          .set("ll", Json::array()).set("perf", active ? perfSnapshot() : Json::object()).set("adv", profilesState())
          .set("os", "linux").set("pcGpu", g_gpu).set("pcVram", pcVramMb)
          .set("displays", others).set("deskDisplay", (double)deskDisplayId()).set("windows", windowsListJson()).set("typing", typingActive());

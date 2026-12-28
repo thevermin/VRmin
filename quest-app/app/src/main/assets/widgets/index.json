@@ -1,0 +1,31 @@
+[
+  {
+    "file": "clock.js",
+    "name": "Clock",
+    "size": "small",
+    "permissions": []
+  },
+  {
+    "file": "battery.js",
+    "name": "Battery",
+    "size": "small",
+    "permissions": [
+      "battery"
+    ]
+  },
+  {
+    "file": "performance.js",
+    "name": "Performance",
+    "size": "small",
+    "permissions": [
+      "perf",
+      "battery"
+    ]
+  },
+  {
+    "file": "calculator.js",
+    "name": "Calculator",
+    "size": "tall",
+    "permissions": []
+  }
+]

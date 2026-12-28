@@ -46,6 +46,8 @@ int main() {
     gameStart();
     lobbyStart();
     deskStart();
+    vmouseStart();
+    clipStart();
     audioStart();
     micStart();
     updatesStart();

@@ -151,7 +151,7 @@ static void windowLoop(uint32_t sid, std::shared_ptr<WinStream> st) {
     while (st->run && questConnected()) {
         Settings s;
         { std::lock_guard<std::mutex> g(g_setLock); s = g_set; }
-        int fps = std::min(s.deskFps, 30);
+        int fps = streamUnseen(sid) ? 4 : std::min(s.deskFps, 30);
         uint64_t now = nowNs();
         if (now - last < 1000000000ull / (uint64_t)fps) { Sleep(2); continue; }
         last = now;
@@ -288,6 +288,7 @@ void winMouse(uint32_t sid, float u, float v, const Json &down, float scroll) {
 
 /// El Quest cambió el tamaño de la pantalla de esa ventana: la ventana de la PC toma la misma forma (sin pasarse del monitor)
 void winResize(uint32_t sid, int qw, int qh) {
+    if (sid == VMON_SID && qw >= 100 && qh >= 100) { vmonFit((double)qw / qh); return; }
     if (isDisplay(sid) || qw < 100 || qh < 100) return;
     HWND h = hwndOf(sid);
     if (!h || IsZoomed(h)) return;

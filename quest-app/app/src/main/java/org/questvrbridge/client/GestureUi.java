@@ -127,6 +127,10 @@ final class GestureUi {
     GestureUi(Context c, SharedPreferences p, Changed onChange, Runnable redraw) { ctx = c; prefs = p; changed = onChange; this.redraw = redraw; }
 
     private void pills(LinearLayout into, String[] names, boolean[] on, int per, java.util.function.IntConsumer pick) {
+        if(names.length==2) {
+            into.addView(OsScreens.segments(ctx,names,on[0]?0:on[1]?1:-1,true,pick),OsScreens.fullRow(ctx,6));
+            return;
+        }
         LinearLayout row = null;
         for (int i = 0; i < names.length; i++) {
             if (i % per == 0) {
@@ -137,10 +141,12 @@ final class GestureUi {
             }
             final int k = i;
             TextView b = on[i] ? Ui.primary(ctx, names[i]) : Ui.pill(ctx, names[i]);
-            b.setTextSize(13);
-            b.setPadding(dp(ctx, 12), dp(ctx, 5), dp(ctx, 12), dp(ctx, 5));
+            b.setSelected(on[i]);
+            b.setMinHeight(dp(ctx,44));
+            b.setTextSize(14);
+            b.setPadding(dp(ctx,6),dp(ctx,5),dp(ctx,6),dp(ctx,5));
             b.setOnClickListener(v -> pick.accept(k));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,-2,1f);
             lp.rightMargin = dp(ctx, 6);
             row.addView(b, lp);
         }
@@ -162,7 +168,7 @@ final class GestureUi {
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6));
-        r.setBackground(Ui.hoverable(ctx, open ? Color.argb(34, 255, 255, 255) : Ui.FILL, 14, false));
+        r.setBackground(Ui.hoverable(ctx, open ? Ui.ACCENT_SEL : Ui.FILL, 20, false));
         r.setClickable(true);
         r.setOnClickListener(v -> tap.run());
         View iv = new View(ctx);
@@ -174,7 +180,10 @@ final class GestureUi {
         col.addView(Ui.label(ctx, title, 15, Ui.TEXT, true));
         if (sub != null) col.addView(Ui.label(ctx, sub, 13, Ui.TEXT2, false));
         r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        r.addView(Ui.label(ctx, open ? "⌃" : "›", 22, Ui.TEXT2, false));
+        r.setSelected(open);
+        View disclosure=new View(ctx);
+        disclosure.setBackground(Icons.of(ctx,open?"down":"chevron",18,WidgetKit.sub()));
+        r.addView(disclosure,dp(ctx,20),dp(ctx,20));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(ctx, 5);
         into.addView(r, lp);
@@ -196,15 +205,17 @@ final class GestureUi {
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
             cell.setPadding(dp(ctx, 4), dp(ctx, 6), dp(ctx, 4), dp(ctx, 6));
-            cell.setBackground(Ui.hoverable(ctx, i == sel ? Color.argb(70, 230, 168, 74) : Color.argb(14, 255, 255, 255), 12, false));
+            cell.setBackground(Ui.hoverable(ctx, i == sel ? Ui.ACCENT_SEG : Color.argb(14, 255, 255, 255), 18, false));
+            cell.setSelected(i==sel);
             cell.setClickable(true);
             cell.setOnClickListener(v -> pick.accept(k));
             View iv = new View(ctx);
             iv.setBackground(icons[i]);
             cell.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 52), dp(ctx, 52)));
-            TextView t = Ui.label(ctx, names[i], 11, i == sel ? Ui.ACCENT_TEXT : Ui.TEXT2, i == sel);
+            TextView t = Ui.label(ctx, names[i], 13, i == sel ? WidgetKit.accentInk() : Ui.TEXT2, i == sel);
             t.setGravity(Gravity.CENTER);
             t.setMaxLines(2);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             cell.addView(t);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.rightMargin = dp(ctx, 5);
@@ -237,12 +248,11 @@ final class GestureUi {
         hs.setPadding(dp(ctx, 4), dp(ctx, 12), 0, dp(ctx, 2));
         into.addView(hs);
         int[] v = base(prefs, profile, hand);
-        // Joystick (moverte o girar)
-        {
+        // El joystick solo existe en el perfil de juegos.
+        if (profile != 0) {
             String k = profile + ":" + hand + ":joy";
             boolean open = k.equals(openKey);
-            String title = profile == 0 ? I18n.t(left ? "Caminar" : "Girar y teletransportarte")
-                                        : I18n.t(left ? "Moverte (joystick izquierdo)" : "Girar (joystick derecho)");
+            String title = I18n.t(left ? "Moverte (joystick izquierdo)" : "Girar (joystick derecho)");
             row(into, new GestureIcon(G_N, left, v[G_N]), title, I18n.t(JOY_NAMES[v[G_N]]) + " · " + I18n.t(JOY_HINTS[v[G_N]]), open,
                     () -> { openKey = open ? null : k; redraw.run(); });
             if (open) {
@@ -385,7 +395,7 @@ final class GestureUi {
         String[] bn = new String[BUTTONS.length];
         boolean[] bon = new boolean[BUTTONS.length];
         for (int i = 0; i < BUTTONS.length; i++) { bn[i] = buttonName(i); bon[i] = e[2] == i || e[3] == i || e[4] == i; }
-        pills(box, bn, bon, 6, i -> {
+        pills(box, bn, bon, 3, i -> {
             for (int k = 2; k < 5; k++) if (e[k] == i) { e[k] = -1; redraw.run(); return; }   // (tocar uno elegido lo saca)
             for (int k = 2; k < 5; k++) if (e[k] < 0) { e[k] = i; redraw.run(); return; }
         });

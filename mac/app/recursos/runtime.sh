@@ -141,6 +141,8 @@ poner_driver_steamvr() {
   local d sha
   for d in "$RES/steamvr/driver_vrmin" "$RES/../../steamvr/driver_vrmin"; do [ -f "$d/bin/win64/driver_vrmin.dll" ] && break; done
   [ -f "$d/bin/win64/driver_vrmin.dll" ] || { say "Falta el driver de VRmin para SteamVR" "VRmin's SteamVR driver is missing"; return 1; }
+  # (el cliente de SteamVR para juegos de OpenGL: solo lo usan los que lo piden en perfiles.json)
+  mkdir -p "$Q/cliente_gl/bin" && cp "$d/../cliente_gl/bin/vrclient_x64.dll" "$Q/cliente_gl/bin/"
   sha="$(shasum -a 256 "$d/bin/win64/driver_vrmin.dll" | cut -d' ' -f1)"
   [ "$(cat "$Q/driver_vrmin/.version" 2>/dev/null)" = "$sha" ] && return 0
   rm -rf "$Q/driver_vrmin" && cp -R "$d" "$Q/driver_vrmin" && echo "$sha" > "$Q/driver_vrmin/.version"
@@ -172,11 +174,12 @@ fijo = {
     "collisionBounds": {"CollisionBoundsColorGammaA": 0, "CollisionBoundsFadeDistance": 0},
     "steamvr": {"requireHmd": True, "forcedDriver": "vrmin", "activateMultipleDrivers": False, "enableHomeApp": False,
                 "showMirrorView": False, "startMonitorFromAppLaunch": False, "startOverlayAppsFromDashboard": False,
-                "allowDisplayLockedMode": True},
+                "allowDisplayLockedMode": True, "enableSafeMode": False},
 }
 # Si SteamVR se cerró de golpe, la vez siguiente bloquea los drivers («modo seguro»: «Debido a un cierre inesperado,
 # algunos complementos se bloquearon») y su botón para volver a activarlos abre una ventana que en VRmin no se usa:
-# sin el de VRmin no hay visor. Se vuelve a activar siempre.
+# sin el de VRmin no hay visor. Se vuelve a activar siempre, y el modo seguro queda apagado (enableSafeMode): si no, lo
+# bloqueaba de nuevo al arrancar, después de esto, y el juego siguiente (AirCar después de Google Earth) no encontraba visor.
 s.setdefault("driver_vrmin", {}).update({"enable": True, "blocked_by_safe_mode": False})
 # (de versiones anteriores de VRmin)
 s.get("dashboard", {}).pop("enableDashboard", None)

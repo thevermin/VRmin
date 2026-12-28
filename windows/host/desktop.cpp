@@ -69,6 +69,7 @@ void deskSetDisplay(uint32_t id) {
 void deskSetOn(bool on) {
     if (on != g_deskOn) logmsg("[desktop] %s", on ? "on" : "off");
     g_deskOn = on;
+    vmouseSetActive(on);   // (solo con la pantalla de la PC en el visor el mouse puede pasar al visor)
 }
 bool deskOn() { return g_deskOn; }
 void deskRequestKey() { if (g_deskEnc) g_deskEnc->requestKey(); }
@@ -231,7 +232,8 @@ void displayCaptureLoop(const DisplayCapture &c) {
         int ow = std::max(64, (int)(sw * k) & ~1), oh = std::max(64, (int)(sh * k) & ~1);
         // FPS elegidos
         uint64_t now = nowNs();
-        if (now - lastSent < 1000000000ull / (uint64_t)s.deskFps) continue;
+        const int fps = streamUnseen(c.main ? 0 : c.sid) ? 4 : s.deskFps;
+        if (now - lastSent < 1000000000ull / (uint64_t)fps) continue;
         lastSent = now;
         const uint8_t *src = frame.data();
         std::vector<uint8_t> withCursor;
@@ -284,6 +286,7 @@ void deskStart() {
 }
 
 // ---------------- Mouse ----------------
+RECT deskBoundsNow() { std::lock_guard<std::mutex> g(boundsLock); return g_deskBounds; }
 static bool mouseDownNow = false;
 void deskMouse(float u, float v, const Json &down, float scroll) {
     RECT b;

@@ -17,6 +17,8 @@ keeps in its own releases.
 | steamwebhelper wrapper, from [play-windows-steam-on-mac](https://github.com/ramiabih/play-windows-steam-on-mac) | MIT | Included (steam/steamwebhelper.exe) |
 | [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK) (headers and loader) | Apache 2.0 | Included in the Quest app and the runtime |
 | [Snapdragon Game Super Resolution 1](https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v1) | BSD 3-Clause | Adapted GLSL filter in the Quest app (`assets/licenses/snapdragon-gsr.txt` in the APK) |
+| [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.6 | Apache 2.0 (or GPL 2.0 or later) | Included, unchanged: the encrypted connection between the Mac and the headset (`comun/mbedtls`) |
+| [stb_vorbis](https://github.com/nothings/stb) 1.25 (Sean Barrett) | Public domain or MIT | Included, unchanged: it opens the sounds of the spaces in the Quest app (`quest-app/app/src/main/cpp/stb`) |
 | [ALVR](https://github.com/alvr-org/ALVR) | MIT | The conversion of the Quest's hand joints to SteamVR's hand skeleton, adapted in the SteamVR driver (`mac/steamvr/driver_vrmin.cpp`) |
 
 ## MIT (play-windows-steam-on-mac)

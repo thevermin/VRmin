@@ -1,4 +1,5 @@
 #!/bin/bash
+# VRmin: arma «VRmin Host.app» (VRmin OS: su apodo; reemplaza al VRmin Host de antes, con los mismos datos y el mismo motor de juegos).
 # Arma «VRmin Host.app» con todo adentro (scripts, servidor, renderizador, runtime) y la abre.
 #   bash crear_app.sh            en tu Mac: firma con el certificado local fijo (macOS recuerda los permisos) y la abre
 #   bash crear_app.sh --paquete  para distribuir: firma «ad hoc» (sin llavero), no la abre, y deja «VRmin Host <versión>.zip»
@@ -30,9 +31,14 @@ rm -rf "$NUEVA"
 mkdir -p "$NUEVA/Contents/MacOS" "$R/web" "$R/openxr"
 cp app/Info.plist "$NUEVA/Contents/Info.plist"
 echo "1/3 Compilando la app..."
-swc app/compilacion.log -O -parse-as-library app/VRminHostApp.swift app/Biblioteca.swift app/Idioma.swift app/Tutoriales.swift app/LogEn.swift -o "$NUEVA/Contents/MacOS/VRminHost" || falla app/compilacion.log
+swc app/compilacion.log -O -parse-as-library app/VRminHostApp.swift app/Biblioteca.swift app/Idioma.swift app/Tutoriales.swift app/LogEn.swift app/CarpetaDatos.swift -o "$NUEVA/Contents/MacOS/VRminHost" || falla app/compilacion.log
 echo "2/3 Compilando el renderizador..."
-swc renderer/compilacion.log -O renderer/main.swift -o "$R/QuestRenderer" || falla renderer/compilacion.log
+# (la conexión cifrada con el Quest: ../comun, el mismo código que usa la app del visor)
+RED=$(mktemp -d); C="$(cd ../comun && pwd)"
+( cd "$RED" && xcrun clang -c -O2 -w -target arm64-apple-macos$MIN_MACOS -I"$C" -I"$C/mbedtls/include" -I"$C/mbedtls/library" \
+    '-DMBEDTLS_CONFIG_FILE="red_mbedtls.h"' "$C/red.c" "$C"/mbedtls/library/*.c && xcrun ar rcs libred.a *.o ) 2> renderer/compilacion.log || falla renderer/compilacion.log
+swc renderer/compilacion.log -O -import-objc-header ../comun/red.h renderer/main.swift "$RED/libred.a" -o "$R/QuestRenderer" || falla renderer/compilacion.log
+rm -rf "$RED"
 echo "3/3 Copiando archivos..."
 xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_errores.c -o "$R/arreglo_errores.dylib" 2> app/compilacion_arreglo.log || falla app/compilacion_arreglo.log
 # Micrófono virtual «VRmin Mic» (BlackHole, ver mic/README.md): entrada visible de 1 canal y una salida oculta
@@ -52,7 +58,7 @@ cp server.py "$R/"
 cp web/index.html "$R/web/"
 cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 [ -f openxr/questvrbridge_openxr32.dll ] && cp openxr/questvrbridge_openxr32.dll openxr/questvrbridge_openxr32.json "$R/openxr/"
-mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin "$R/steamvr/"
+mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin steamvr/cliente_gl "$R/steamvr/"
 # Python propio (python-build-standalone, licencia PSF): VRmin lo usa para su servidor y sus scripts. El de /usr/bin
 # pide instalar las herramientas de desarrollo de Apple, y nadie tendría que necesitarlas para jugar. Se baja una vez
 # (queda en ~/Library/Caches/VRmin) y se le sacan las partes que VRmin no usa (Tk, IDLE, pip, pruebas): unos 30 MB.
@@ -108,8 +114,8 @@ fi
 # Firma local fija (sin cuenta de desarrollador) para que macOS recuerde los permisos entre compilaciones
 bash app/firmar.sh "$NUEVA" "$R/QuestRenderer"
 # Cerrar la app anterior (con cualquiera de los dos nombres) antes de reemplazarla
-osascript -e 'quit app id "local.questvrbridge.app"' >/dev/null 2>&1; sleep 1
-rm -rf "$APP" "$VIEJA"
+osascript -e 'quit app id "local.questvrbridge.app"' >/dev/null 2>&1; sleep 1   # (si estaba abierta, se cierra antes de reemplazarla)
+rm -rf "$APP"
 mv "$NUEVA" "$APP"
 echo "Listo: $(pwd)/$APP  (pesa $(du -sh "$APP" | cut -f1); los datos van aparte)"
 open "$APP"

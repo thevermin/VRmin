@@ -13,5 +13,7 @@ export DISPLAY=127.0.0.1:0
 x11vnc -display "$DISPLAY" -rfbport 5901 -localhost -forever -shared -passwd vrmin -noshm -quiet > /tmp/x11vnc.log 2>&1 &
 export LD_LIBRARY_PATH="$STEAM/steamrtarm64:$STEAM/steamrtarm64/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export STEAM_RUNTIME=0
+# (-no-cef-sandbox: el «sandbox» de las páginas de Steam necesita espacios de nombres de Linux —clone con CLONE_NEWUSER,
+#  CLONE_NEWPID— que Burrow no tiene: puede ser lo que deja la ventana negra)
 cd "$STEAM" && exec "$STEAM/steamrtarm64/steam" -noverifyfiles -nobootstrapupdate -skipinitialbootstrap -norepairfiles \
-  -cef-disable-gpu -cef-disable-gpu-compositing "$@"
+  -cef-disable-gpu -cef-disable-gpu-compositing -no-cef-sandbox "$@"

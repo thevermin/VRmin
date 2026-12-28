@@ -84,6 +84,36 @@ header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; fle
 .num { width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.1); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; flex: none; }
 .num.done { background: var(--amber); color: var(--bg); }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+/* VRmin OS: como VRmin Host de la Mac (y visionOS): una barra lateral con las secciones y el contenido en tarjetas de vidrio */
+body { padding: 0; }
+.shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 100vh; }
+.side { background: rgba(255,255,255,.025); border-right: 1px solid var(--line); padding: 30px 10px 14px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
+.side .logo { padding: 0 12px; font-size: 26px; }
+.side .ver { padding: 0 12px 14px; }
+.nav { display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 12px; border: 0; border-radius: 999px; background: none; color: var(--text2); font-size: 14px; cursor: pointer; text-align: left; }
+.nav:hover { background: rgba(255,255,255,.06); }
+.nav.sel { background: rgba(255,255,255,.12); color: var(--text); font-weight: 600; }
+.nav.low { font-size: 13px; padding: 7px 12px; }
+.nav svg { width: 18px; height: 18px; flex: none; }
+.side .busy { padding: 0 12px 8px; }
+.side .grow { flex: 1; }
+.main { padding: 28px 24px 24px; min-width: 0; }
+.main h1 { margin: 0 0 16px 4px; font-size: 24px; font-weight: 600; }
+.card { border-radius: 28px; padding: 22px; background: rgba(255,255,255,.06); }
+.pill, .status, .seg, .seg button { border-radius: 999px; }
+.pill { padding: 7px 16px; }
+.preset { border-radius: 18px; }
+.cover { border-radius: 14px; }
+.sheet { border-radius: 28px; }
+.ask { border-radius: 16px; }
+.menu .list { border-radius: 16px; }
+.hero { display: flex; align-items: center; gap: 16px; }
+.hero .av { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,.08); color: var(--text2); flex: none; }
+.hero .av.on { background: rgba(230,168,74,.22); color: var(--amberText); }
+.hero .av svg { width: 26px; height: 26px; }
+.hero .t1 { font-size: 22px; font-weight: 600; }
+.seg { align-self: flex-start; }
+.fixrow { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 16px; background: rgba(230,168,74,.1); }
 </style>
 </head>
 <body>
@@ -116,6 +146,11 @@ const I = {
   pc: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
   bubble: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M12 8v4M12 14h0"/></svg>',
   dots: '<svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
+  home: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6h-6v6H4z"/></svg>',
+  pad: '<svg viewBox="0 0 24 24"><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L14 13h-4l-1.8 2A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M8 10.5v3M6.5 12h3M16 11h0M17.5 13h0"/></svg>',
+  wifi: '<svg viewBox="0 0 24 24"><path d="M3 9a13 13 0 0 1 18 0M6 12.5a8.5 8.5 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 19h0"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v9M8 12l4 4 4-4"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5h0"/></svg>',
 };
 
 // ---------- Calidad: los mismos ajustes que en la Mac y el Quest ----------
@@ -152,7 +187,7 @@ const sw = (key, label, on, hint) => `<label class="switch"><span>${h(label)}${h
 const dot = (on, warn) => `<span class="dot ${on ? "on" : warn ? "warn" : ""}"></span>`;
 
 // ---------- Pantalla principal ----------
-let showLog = false, openMenu = null, sheet = null, logLines = [];
+let showLog = false, openMenu = null, sheet = null, logLines = [], tab = "inicio";
 function render() {
   if (!S) return;
   es = S.lang === "es";
@@ -160,27 +195,29 @@ function render() {
   document.documentElement.lang = S.lang;
   const ready = S.setup.runtimeOk && S.setup.ocOk;
   const falta = lin ? null : !S.steam.installed ? t("Falta instalar Steam", "Steam isn't installed") : !ready ? t("Falta preparar Windows", "Windows isn't set up yet") : null;
-  const pill = falta || (S.quest.connected ? t("Quest conectado", "Quest connected") : t("Esperando al Quest", "Waiting for the Quest"));
-  const header = `<header>
+  // La barra lateral: el logo, las secciones y, abajo, lo que se usa poco (actualizar, ayuda, Ko-fi)
+  const nav = (id, icon, name) => `<button class="nav ${tab === id ? "sel" : ""}" data-tab="${id}">${icon}<span>${name}</span></button>`;
+  const side = `<nav class="side">
     <div class="logo"><span>VR<span class="thin">min</span></span><span class="host">Host</span></div>
-    <span class="small">v${h(S.version)} · ${lin ? "Linux" : "Windows"}</span>
+    <div class="tiny ver">v${h(S.version)} · ${lin ? "Linux" : "Windows"}</div>
+    ${nav("inicio", I.home, t("Inicio", "Home"))}
+    ${nav("juegos", I.pad, t("Juegos", "Games"))}
+    ${nav("ajustes", I.gear, t("Ajustes", "Settings"))}
     <span class="grow"></span>
-    ${S.busy ? `<span class="small ell">${h(S.busy)}</span>` : ""}
-    ${S.upd.host && !S.upd.busy ? `<button class="pill primary" data-act="updateHost" title="${t("Se baja, VRmin Host se cierra y se abre la versión nueva", "It downloads, VRmin Host closes and the new version opens")}">${S.upd.hostBack ? t("Volver a la estable ", "Back to stable ") : t("Actualizar a ", "Update to ")}${h(S.upd.host)}</button>` : ""}
-    ${S.upd.busy ? `<span class="small ell amber">${h(S.upd.busy)}</span>` : ""}
-    <button class="status ${falta ? "fix" : ""}" data-act="fix" ${falta ? "" : "disabled"} title="${falta ? t("Tocá para hacerlo ahora", "Click to do it now") : ""}">
-      ${dot(S.quest.connected && !falta, !!falta || !S.quest.connected)} ${h(pill)} ${falta ? `<span class="amber">${I.arrow}</span>` : ""}</button>
-    <button class="pill primary" data-url="https://ko-fi.com/thevermin" title="${t("VRmin es gratis. Si te sirve, podés invitarme un café en Ko-fi", "VRmin is free. If it helps you, you can buy me a coffee on Ko-fi")}">${I.cup} ${t("Apoyar en Ko-fi", "Support on Ko-fi")}</button>
-    <button class="pill icon" data-act="help" title="${t("Ayuda", "Help")}">${I.help}</button>
-    <button class="pill icon" data-act="settings" title="${t("Ajustes", "Settings")}">${I.gear}</button>
-  </header>`;
+    ${S.busy ? `<div class="small ell busy">${h(S.busy)}</div>` : ""}
+    ${S.upd.busy ? `<div class="small ell amber busy">${h(S.upd.busy)}</div>` : ""}
+    ${S.upd.host && !S.upd.busy ? `<button class="pill primary" style="margin-bottom:6px" data-act="updateHost" title="${t("Se baja, VRmin Host se cierra y se abre la versión nueva", "It downloads, VRmin Host closes and the new version opens")}">${I.down} ${S.upd.hostBack ? t("Volver a la estable ", "Back to stable ") : t("Actualizar a ", "Update to ")}${h(S.upd.host)}</button>` : ""}
+    <button class="nav low" data-act="help">${I.help}<span>${t("Ayuda", "Help")}</span></button>
+    <button class="nav low" data-url="https://ko-fi.com/thevermin" title="${t("VRmin es gratis. Si te sirve, podés invitarme un café en Ko-fi", "VRmin is free. If it helps you, you can buy me a coffee on Ko-fi")}">${I.cup}<span>${t("Apoyar en Ko-fi", "Support on Ko-fi")}</span></button>
+  </nav>`;
 
-  const conn = `<div class="card"><h2>${I.headset} ${t("Conexión", "Connection")}</h2>
-    <div class="row top"><div class="grow">
-      <div class="big">${S.quest.connected ? t("El Quest está usando esta PC", "The Quest is using this PC") : t("Abrí VRmin en el Quest y tocá Conectar", "Open VRmin on the Quest and tap Connect")}</div>
-      <div class="small">${S.quest.connected ? (S.quest.wifi ? t("Por Wi-Fi.", "Over Wi-Fi.") : t("Por cable USB-C.", "Over the USB-C cable.")) + " " + t("Se desconecta sola cuando cerrás esta app.", "It disconnects when you close this app.")
-        : t("No hace falta tocar nada acá: la PC se prepara sola cuando el Quest se conecta. El Quest y la PC tienen que estar en la misma red.", "Nothing to do here: the PC gets ready when the Quest connects. The Quest and the PC must be on the same network.")}</div>
-    </div></div>
+  // Arriba de todo, grande: cómo está todo (el Quest y, si falta algo, el botón para hacerlo)
+  const conn = `<div class="card">
+    <div class="hero"><span class="av ${S.quest.connected ? "on" : ""}">${S.quest.connected ? I.headset : I.wifi}</span>
+      <div class="grow"><div class="t1">${S.quest.connected ? t("Quest conectado", "Quest connected") : t("Esperando al Quest", "Waiting for the Quest")}</div>
+        <div class="small">${S.quest.connected ? t("El Quest está usando esta PC", "The Quest is using this PC") + " · " + (S.quest.wifi ? t("por Wi-Fi", "over Wi-Fi") : t("por cable USB-C", "over the USB-C cable"))
+          : t("Abrí VRmin en el Quest y tocá Conectar. El Quest y la PC tienen que estar en la misma red.", "Open VRmin on the Quest and tap Connect. The Quest and the PC must be on the same network.")}</div></div></div>
+    ${falta ? `<div class="fixrow"><span class="amber">${I.warn}</span><span class="b grow">${h(falta)}</span><button class="pill primary" data-act="fix">${t("Hacerlo ahora", "Do it now")}</button></div>` : ""}
     ${S.stats ? `<div class="tiny" style="font-family:Consolas,monospace">${h(S.stats)}</div>` : ""}
   </div>`;
 
@@ -282,7 +319,10 @@ function render() {
 
   const app = document.getElementById("app");
   const y = window.scrollY;
-  app.innerHTML = header + `<div class="col"><div class="two">${conn}${prep}</div>${games}${lin ? "" : cable + vmonRow + recRow}${log}</div>`;
+  const page = tab === "juegos" ? games
+    : tab === "ajustes" ? `<h1>${t("Ajustes", "Settings")}</h1>${settingsBody()}`
+    : `<div class="col">${conn}${prep}${lin ? "" : cable + vmonRow + recRow}${log}</div>`;
+  app.innerHTML = `<div class="shell">${side}<main class="main">${page}</main></div>`;
   window.scrollTo(0, y);
   const l = document.getElementById("log");
   if (l) l.scrollTop = l.scrollHeight;
@@ -319,8 +359,7 @@ function renderLayer() {
       <div class="small">${t("Escribí este código en el Quest para permitirle usar esta PC:", "Type this code on the Quest to let it use this PC:")}</div>
       <div class="code">${c.slice(0, 3)} ${c.slice(3)}</div>
       <div class="tiny">${t("Vence en 5 minutos. Si no lo pediste vos, no lo compartas.", "It expires in 5 minutes. If you didn't ask for it, don't share it.")}</div></div></div>`;
-  } else if (sheet === "settings") o = settingsSheet();
-  else if (sheet && sheet.game) o = gameSheet(sheet.game);
+  } else if (sheet && sheet.game) o = gameSheet(sheet.game);
   else if (sheet === "help") o = helpSheet();
   const old = L.querySelector(".sheet"), top = old ? old.scrollTop : 0;   // (al redibujar, la hoja queda donde estaba)
   L.innerHTML = o;
@@ -328,13 +367,12 @@ function renderLayer() {
   if (now) now.scrollTop = top;
 }
 
-function settingsSheet() {
+function settingsBody() {
   const c = S.cfg, rec = recommended(S.gpu.name, S.gpu.vram), cur = presetOf(c.eye, c.fps, c.mbps);
   const sel = customOpen || cur < 0 ? "custom" : PRESETS[cur].id;
   const fovLevel = +(String(c.fov).split(",")[0] || 0);
   const all = S.prof.all || {};
-  return `<div class="overlay" data-close="1"><div class="sheet">
-    <div class="row"><h1 class="grow">${t("Ajustes", "Settings")}</h1><button class="pill primary" data-act="close">${t("Listo", "Done")}</button></div>
+  return `<div class="col">
     <div class="card"><h2>${I.dial} ${t("Calidad de los juegos VR", "VR game quality")}</h2>
       <div class="tiny">${t("Elegí uno según tu PC. También se cambia desde el Quest, en Ajustes.", "Pick one for your PC. You can also change it from the Quest, in Settings.")}</div>
       <div class="presets" data-scope="all">${presetCards(sel, rec)}</div>
@@ -368,7 +406,7 @@ function settingsSheet() {
       <div class="row"><span class="grow">${t("Quest emparejados con esta PC", "Quests paired with this PC")}</span><button class="pill" data-act="forget">${t("Olvidar todos", "Forget all")}</button></div>
     </div>
     <div class="tiny">VRmin Host ${h(S.version)} (${lin ? "Linux" : "Windows"}, beta) · VRmin by thevermin · github.com/thevermin/vrmin · GPL-3.0</div>
-  </div></div>`;
+  </div>`;
 }
 
 function advanced(scope, own, all) {
@@ -448,6 +486,7 @@ document.addEventListener("click", async e => {
   const d = el.dataset;
   if (d.close && e.target === el) { sheet = null; customOpen = false; gameCustom = false; return renderLayer(); }
   if (d.url) return call("openUrl", d.url);
+  if (d.tab) { tab = d.tab; openMenu = null; window.scrollTo(0, 0); return render(); }
   if (d.menu) { openMenu = openMenu === d.menu ? null : d.menu; return render(); }
   if (d.play) return act(() => call("play", d.play));
   if (d.quit) return act(() => call("quit"));
@@ -487,7 +526,7 @@ document.addEventListener("click", async e => {
     }
   }
   switch (d.act) {
-    case "settings": sheet = "settings"; customOpen = false; return renderLayer();
+    case "settings": tab = "ajustes"; customOpen = false; return render();
     case "help": sheet = "help"; return renderLayer();
     case "sentinelHelp": sheet = "help"; renderLayer(); { const c = document.getElementById("tut-sentinel"); if (c) c.scrollIntoView(); } return;
     case "close": sheet = null; customOpen = false; gameCustom = false; return renderLayer();

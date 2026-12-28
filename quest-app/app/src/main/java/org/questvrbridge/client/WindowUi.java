@@ -36,7 +36,7 @@ final class WindowUi implements Link.Listener {
     private final Host host;
     private boolean locked;
     private boolean depth3d;   // 3D de esta ventana (lo calcula la IA de la Mac)
-    private final StreamDecoder decoder = new StreamDecoder();
+    private final StreamDecoder decoder = new StreamDecoder(true);
     private final FrameLayout root;
     private final Ui.AspectFrame frame;
     private final TextView hint;
@@ -57,7 +57,8 @@ final class WindowUi implements Link.Listener {
 
         root = new FrameLayout(ctx);
         root.setBackgroundColor(Ui.BG);
-        hint = Ui.label(ctx, I18n.t("Conectando con la Mac…"), 20, Ui.TEXT2, false);
+        boolean torn = (id & 0x78000000) == 0x48000000;
+        hint = Ui.label(ctx, torn ? app : I18n.t("Conectando con la Mac…"), 20, torn ? WidgetKit.ACCENT : Ui.TEXT2, true);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -69,8 +70,16 @@ final class WindowUi implements Link.Listener {
             @Override public void onSize(int ww, int hh) { root.post(() -> { frame.setAspect(ww / (float) hh); hint.setVisibility(View.GONE); }); }
         };
         View view = VideoSurface.create(ctx, host.inVR(), new VideoSurface.Callback() {
-            @Override public void created(Surface s) { decoder.attach(s, dh); }
-            @Override public void destroyed() { decoder.detach(); }
+            // (el monitor virtual lo decodifica el visor directo, como la pantalla principal: acá solo su tamaño)
+            @Override public void created(Surface s) {
+                final boolean mon = WindowUi.this.id == MONITOR_ID;
+                decoder.attach(s, dh, mon);
+                if (mon) VrActivity.nativeSetNativeMon(true);
+            }
+            @Override public void destroyed() {
+                decoder.detach();
+                if (WindowUi.this.id == MONITOR_ID) VrActivity.nativeSetNativeMon(false);
+            }
         });
         frame.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         Pointer.attach(view, Pointer.OPEN, (u, v, down, scroll) -> {
@@ -88,12 +97,17 @@ final class WindowUi implements Link.Listener {
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setMaxWidth(dp(ctx, 520));
+        name.setAccessibilityHeading(true);
+        Ui.leadingIcon(name, "window", 18, WidgetKit.accentInk());
+        name.setCompoundDrawablePadding(dp(ctx, 8));
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) ->
+            name.setMaxWidth(Math.max(1,Math.min(dp(ctx,520), r-l-dp(ctx,156)))));
         ornament.addView(name);
         FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         olp.topMargin = dp(ctx, 12);
         root.addView(ornament, olp);
         hideOrnament = () -> ornament.animate().alpha(0f).setDuration(400).withEndAction(() -> ornament.setVisibility(View.INVISIBLE)).start();
-        ornament.postDelayed(hideOrnament, 4000);
+        ornament.postDelayed(hideOrnament, 1900);
 
         // Candado de la forma en la esquina derecha: se activa apuntándole un segundo (antes, el clic va a la Mac)
         lockButton = new DwellButton(ctx, "");
@@ -115,6 +129,8 @@ final class WindowUi implements Link.Listener {
     }
 
     View view() { return root; }
+    /** La imagen de la ventana (sin las franjas de los costados, si sobra lugar): ahí van las esquinas redondas */
+    View videoView() { return frame; }
 
     private void paintLock() { Icons.on(lockButton, locked ? "lock" : "unlock", 22); }
 
@@ -163,6 +179,13 @@ final class WindowUi implements Link.Listener {
 
     void start() { Link.I.addListener(this); request(); }
 
+    void pauseForGame() {
+        if (isDisplay(id) || id == MONITOR_ID) {
+            Link.I.pauseDisplay(id);
+            Link.I.removeListener(this);
+        } else stop();
+    }
+
     void stop() { Link.I.closeWindow(id); Link.I.removeListener(this); }
 
     /// Al cerrar del todo: el monitor virtual se quita de la Mac (sus ventanas vuelven a la pantalla principal)
@@ -184,6 +207,9 @@ final class WindowUi implements Link.Listener {
         // (la pantalla principal de la Mac viene aparte, en «mainDisplay»)
         JSONObject md = o.optJSONObject("mainDisplay");
         if (!found && md != null && md.optInt("id") == id) found = true;
+        // (VRmin OS: la pantalla de una ventana sacada no está en la lista de pantallas, a propósito)
+        JSONArray tn = o.optJSONArray("torn");
+        for (int i = 0; !found && tn != null && i < tn.length(); i++) if (tn.optLong(i) == (id & 0xFFFFFFFFL)) found = true;
         missing = found ? 0 : missing + 1;
         if (missing >= 3) host.close();
     }

@@ -4,21 +4,15 @@
 
 # VRmin
 
-**Play your SteamVR games on a Mac. Streamed to your Meta Quest.**
+**Play your SteamVR games on a Mac. Bring your Mac into your Meta Quest.**
 
 Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Linux PC (beta)
 
-[**Download**](../../releases/tag/v0.64) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [☕ Support on Ko-fi](https://ko-fi.com/thevermin)
+[**Download**](../../releases/latest) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [☕ Support on Ko-fi](https://ko-fi.com/thevermin)
 
-<img src="docs/media/hero.gif" alt="SUPERHOT VR running on a Mac, played on a Quest 3" width="720">
+<a href="https://youtu.be/t4EddcQJsOc"><img src="docs/media/trailer.jpg" alt="Watch the VRmin trailer on YouTube" width="720"></a>
 
 </div>
-
-> [!IMPORTANT]
-> **Installing VRmin on a Mac for the first time? Use [VRmin 0.64 (beta)](../../releases/tag/v0.64), not 0.61.**
-> VRmin 0.61, the one GitHub marks as *Latest*, can't install the Windows games engine anymore: two of the files it
-> downloads were moved or removed from their pages. If your engine is already installed, 0.61 keeps working. A fixed
-> stable version is on the way.
 
 > [!NOTE]
 > **Yes, VRmin is vibe-coded.** It was built by describing what I wanted to an AI (Claude) and testing every
@@ -31,6 +25,9 @@ Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Li
 Macs can't run SteamVR games. VRmin makes it happen: it runs the **Windows version** of your Steam VR games on your
 Mac (using Wine and a Metal translation layer), and streams the picture to your **Meta Quest** over Wi‑Fi, with your
 head and hand movements going back the other way.
+
+Since 0.65 the Quest app is also a place to be in (**VRmin OS**): your Mac's windows floating around you, one mouse for
+everything, and spaces with their own light, weather and sound.
 
 There are also early **Windows** and **Linux** versions (beta) that stream the Steam VR games on your PC to the Quest
 in the same way: see [Windows and Linux (beta)](#windows-and-linux-beta).
@@ -45,6 +42,8 @@ It is two apps that work together:
 ## Features
 
 ### 🎮 SteamVR games on your Mac
+<img src="docs/media/hero.gif" alt="SUPERHOT VR running on a Mac, played on a Quest 3" width="720">
+
 Your SteamVR library, running on Apple Silicon. Tested with games like **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR: Mirage** ([full list](../../discussions/6)).
 VRmin picks the right way to run each game automatically: OpenXR straight to VRmin, OpenVR through OpenComposite
 (lighter), or the **real SteamVR** (beta), with its menu in the headset and its controller profiles, like on a Windows
@@ -52,34 +51,24 @@ PC. Games made for other controllers (like The Lab or DOOM VFR) open with SteamV
 
 <img src="docs/media/library.jpg" alt="Your SteamVR library inside VRmin" width="640">
 
-### 🪟 VRmin OS (beta)
-Since 0.62, VRmin on the Quest is a place to be in, not only a way to open games:
-- **Your Mac's windows, on their own.** Drag a window past the edge of your Mac's screen and it floats in the headset,
-  with one mouse for everything. Add a virtual monitor, wide or ultrawide.
-- **Spaces.** Aurora, a mountain lake with moving water and a sun you can move across the sky, plus a drive-in, an
-  alpine lodge, a cave, a sunrise pier, the Milky Way and more. A dial mixes them with your room.
-- **Workspaces.** Save a layout for work and another for movies, and switch without rearranging every window.
-- **Its own apps.** A browser with tabs, history and downloads, Notes shared with your Mac, Files, Photos (yours, in
-  3D), Music, and widgets.
-- **Snap windows together** and curve the whole group around you like one big screen.
-
-VRmin OS is in the [beta](../../releases/tag/v0.64). The stable version doesn't have it yet.
-
-### 🖥️ Your Mac in your room
-Your whole desktop, or any single window, floating wherever you want. Watch, browse and work on a giant screen.
+### 🖥️ Your Mac's windows, on their own
+Drag a window past the edge of your Mac's screen and it floats in the headset. Snap windows together, curve them, save
+your layouts, or add a virtual monitor. Your Mac's screen can be normal, wide or ultrawide, and one mouse and keyboard
+work everywhere: your Mac, its windows, and VRmin's own apps (Browser, Notes, Files, Photos, Music).
 
 <img src="docs/media/desktop.gif" alt="Mac windows floating in VR" width="640">
 
 ### ✋ Your real hands, over every window
-Hand tracking with your real (passthrough) hands, so you always see what you're doing. Controllers are always visible
-too. Touch windows directly, or point with the laser.
+Hand tracking with your real (passthrough) hands, so you always see what you're doing. Your real keyboard shows up when
+you type. Touch windows directly, or pinch from a distance.
 
 <img src="docs/media/hands.gif" alt="Real hands over the Mac's windows" width="640">
 
-### 🌌 Pick your room
-A living room, space, a cinema… or mixed reality with your real desk still there.
+### 🌌 Six spaces, at any time of day
+**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city** and **Rainy studio**, made for VRmin, with
+their own sound. Your windows reflect on the water and the glass. Mix any of them with your real room.
 
-<img src="docs/media/rooms.gif" alt="Choosing a virtual room" width="640">
+<img src="docs/media/spaces.jpg" alt="Southern Lights, Orbit, Valley cave, Siroco, Neon city and Rainy studio" width="800">
 
 ### ⚙️ Game settings without leaving the game
 Quality, sharpness, frame rate, codec and more, per game, from a menu inside VR.
@@ -101,7 +90,8 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 - **Direct GPU copy**: game frames go from the game to the video encoder without leaving the GPU
 - **Foveated encoding**: sharper in the center, where you look
 - **Controller vibration** in your games, and soft taps in VRmin's own menus
-- **Your Mac's sound** in the headset, and the **headset keyboard** types on your Mac
+- **Your Mac's sound** in the headset, **shared clipboard**, and the **headset keyboard** types on your Mac
+- **Encrypted connection** between your Mac and your Quest
 - **Your microphone in games**: the Quest's own, or any microphone on your Mac
 - **Simple quality settings**: Low, Medium, High or Ultra, with the right one for your Mac marked
 - English and Spanish
@@ -123,7 +113,8 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 
 - A Mac with **Apple Silicon** (M1 or newer), **macOS 14.2** or newer, and Rosetta 2
 - A **Meta Quest 3 or 3S** (recommended). **Quest 2** works too (confirmed by testers); **Quest 1** and **Quest Pro**
-  are experimental: see [Older headsets](#older-headsets)
+  are experimental: see [Older headsets](#older-headsets). **Pico 4** and **Pico Neo 3** work too, with their
+  controllers and passthrough (thanks to [EugeneVM](https://github.com/EugeneVM)): see [Pico headsets](#pico-headsets)
 - The Mac and the Quest on the **same Wi‑Fi** network (5/6 GHz, or the Mac on Ethernet, works best)
 - A Steam account with your VR games, and space for them (VRmin installs its own Steam for Windows: games are
   downloaded again there)
@@ -131,6 +122,12 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 - **Linux PC (beta):** Steam with your VR games (with Proton), X11, PulseAudio or PipeWire, WebKitGTK 4.1, and a
   graphics card that can encode video (VA-API on AMD and Intel, or NVENC on NVIDIA with driver 520 or newer)
 - **Real SteamVR on the Mac (optional, beta):** install SteamVR from VRmin's Steam (Library › Tools)
+
+### Pico headsets
+The same Quest app runs on **Pico 4** and **Pico Neo 3** (install the APK with `adb install`). Their controllers work,
+and so does passthrough (your room, the transitions). On Pico you can also play **SteamVR games in mixed reality**: in
+Settings › Games, turn on *Play in your room*, pick a background color and set the same color in the game; that color
+becomes see-through. Real hands with soft edges and the Quest's camera features aren't available there.
 
 ### Older headsets
 VRmin runs on Quest 1, Quest 2 and Quest Pro. Quest 2 has been confirmed working by testers; Quest 1 and Pro haven't been
@@ -152,7 +149,7 @@ Older headsets also have weaker video decoders: if the picture stutters, lower t
 ## Install
 
 ### 1. On your Mac
-1. Download **`VRmin Host <version>.zip`** from [Releases](../../releases/tag/v0.64) and double‑click it.
+1. Download **`VRmin Host <version>.zip`** from [Releases](../../releases/latest) and double‑click it.
 2. Drag **VRmin Host** to your **Applications** folder.
 3. The first time, **right‑click → Open** (macOS warns because the app isn't from the App Store). On newer macOS
    versions, if it still won't open, go to **System Settings → Privacy & Security** and click **Open Anyway**.
@@ -164,7 +161,7 @@ Older headsets also have weaker video decoders: if the picture stutters, lower t
 ### 2. On your Quest
 1. Turn on [developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/)
    on your Quest.
-2. Download **`VRmin-<version>.apk`** from [Releases](../../releases/tag/v0.64) and install it with
+2. Download **`VRmin-<version>.apk`** from [Releases](../../releases/latest) and install it with
    [SideQuest](https://sidequestvr.com) (or `adb install VRmin-<version>.apk`).
 3. Find it in **Library → Unknown sources → VRmin**.
 
@@ -204,10 +201,10 @@ of a game are slower while it prepares its graphics.
 VRmin doesn't modify or redistribute game files. It downloads Wine, DXMT, OpenComposite and the official Steam
 installer on your Mac, and it doesn't collect any data.
 
-The first time, the headset has to type a code that your Mac shows, so nobody else can connect. After that, **what
-travels between the Mac and the headset isn't encrypted yet**: your screen, what you type and the microphone. At home
-the risk is low. On a Wi‑Fi you share with people you don't know, use the USB-C cable instead (on the Quest:
-Settings › General › *USB-C cable only*).
+**Is the connection private?**
+Between a Mac and the Quest, yes: everything that travels between them (picture, sound, keyboard, clipboard) is encrypted
+with TLS 1.3 since 0.65, and the Quest remembers your Mac and warns you if another computer pretends to be it. The Windows
+and Linux versions aren't encrypted yet: use them only on a network you trust.
 
 **Something doesn't work.**
 Click **"Something's wrong"** in VRmin Host (it collects the logs into a .zip on your Desktop) and open an
