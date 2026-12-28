@@ -10,7 +10,7 @@ Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Li
 
 [**Download**](../../releases/latest) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [☕ Support on Ko-fi](https://ko-fi.com/thevermin)
 
-<img src="docs/media/hero.gif" alt="SUPERHOT VR running on a Mac, played on a Quest 3" width="720">
+<a href="https://youtu.be/t4EddcQJsOc"><img src="docs/media/trailer.jpg" alt="Watch the VRmin trailer on YouTube" width="720"></a>
 
 </div>
 
@@ -42,6 +42,8 @@ It is two apps that work together:
 ## Features
 
 ### 🎮 SteamVR games on your Mac
+<img src="docs/media/hero.gif" alt="SUPERHOT VR running on a Mac, played on a Quest 3" width="720">
+
 Your SteamVR library, running on Apple Silicon. Tested with games like **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR: Mirage** ([full list](../../discussions/6)).
 VRmin picks the right way to run each game automatically: OpenXR straight to VRmin, OpenVR through OpenComposite
 (lighter), or the **real SteamVR** (beta), with its menu in the headset and its controller profiles, like on a Windows
