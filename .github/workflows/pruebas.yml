@@ -18,7 +18,7 @@ jobs:
       - name: Herramientas
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libgl1-mesa-dri libglx-mesa0 xvfb gcc-mingw-w64-x86-64 wine64 > /dev/null
-          pip install -q --break-system-packages numpy moderngl pillow
+          pip install -q --break-system-packages numpy moderngl pillow astc-encoder-py
       - name: tools/
         run: xvfb-run -a bash tools/probar_todo.sh
       - name: Cliente de SteamVR para OpenGL (con Wine)
