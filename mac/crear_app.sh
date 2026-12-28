@@ -52,12 +52,24 @@ xcrun clang -bundle -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2
   mic/BlackHole.c -framework CoreAudio -framework CoreFoundation -framework Accelerate -o "$D/MacOS/VRminMic" 2> app/compilacion_mic.log || falla app/compilacion_mic.log
 cp mic/Info.plist "$D/Info.plist"
 cp app/recursos/*.sh app/recursos/*.py app/recursos/*.json "$R/"
+cp app/recursos/juegos_por_ojo.txt "$R/"
 cp app/recursos/LICENCIAS_DE_TERCEROS.md "$R/"
 mkdir -p "$R/steam" && cp app/recursos/steam/steamwebhelper.exe app/recursos/steam/ocultar_steam.exe "$R/steam/"
 cp server.py "$R/"
 cp web/index.html "$R/web/"
 cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 [ -f openxr/questvrbridge_openxr32.dll ] && cp openxr/questvrbridge_openxr32.dll openxr/questvrbridge_openxr32.json "$R/openxr/"
+# GPTK 3 engine (mac/gptk/build_engine.sh), optional: without it the app is built with DXMT only.
+# Its OpenXR runtime keeps the name the JSON points to.
+if [ -f gptk/lib/vrmin_openxr.dll ]; then
+  mkdir -p "$R/gptk" && cp gptk/lib/vrmin_openxr.dll "$R/gptk/questvrbridge_openxr.dll" && cp openxr/questvrbridge_openxr.json "$R/gptk/"
+else
+  echo ">>> Aviso: sin motor GPTK 3 (falta mac/gptk/lib; build_engine.sh lo compila). La app se arma solo con DXMT."
+fi
+# GPTK 3 Wine (mac/wine/build_wine_gptk3.sh): the app installs it on top of the engine when GPTK 3 is picked (checked by its SHA256)
+if [ -n "${VRMIN_GPTK3_OVERLAY:-}" ] && [ -f "$VRMIN_GPTK3_OVERLAY" ]; then
+  mkdir -p "$R/gptk" && cp "$VRMIN_GPTK3_OVERLAY" "$R/gptk/wine-gptk3-11.8.tar.gz" && cp "$VRMIN_GPTK3_OVERLAY.sha256" "$R/gptk/wine-gptk3-11.8.tar.gz.sha256"
+fi
 mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin steamvr/cliente_gl "$R/steamvr/"
 # Python propio (python-build-standalone, licencia PSF): VRmin lo usa para su servidor y sus scripts. El de /usr/bin
 # pide instalar las herramientas de desarrollo de Apple, y nadie tendría que necesitarlas para jugar. Se baja una vez
@@ -107,7 +119,9 @@ if [ $PAQUETE = 1 ]; then
   # (en una carpeta aparte: la app instalada en esta Mac, con firma local, queda igual y conserva sus permisos)
   T=$(mktemp -d); mv "$NUEVA" "$T/$APP"
   V=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$T/$APP/Contents/Info.plist")
-  ditto -c -k --keepParent "$T/$APP" "VRmin Host $V.zip"; rm -rf "$T"
+  # Keep the zip clean: AppleDouble (._*) entries become real files after unzip and break the code signature.
+  find "$T/$APP" \( -name '._*' -o -name '.__*' \) -delete
+  ditto --norsrc --noextattr --noqtn -c -k --keepParent "$T/$APP" "VRmin Host $V.zip"; rm -rf "$T"
   echo "Paquete listo: $(pwd)/VRmin Host $V.zip"
   exit 0
 fi

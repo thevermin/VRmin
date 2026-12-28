@@ -41,7 +41,16 @@ find "$WINEPREFIX/drive_c/users/"*/AppData/LocalLow -maxdepth 3 -type f \( -name
 
 # Siempre la última versión de nuestro runtime
 mkdir -p "$WINEPREFIX/drive_c/questvrbridge"
-cp "$RES/openxr/questvrbridge_openxr.dll" "$RES/openxr/questvrbridge_openxr.json" "$WINEPREFIX/drive_c/questvrbridge/"
+# (with GPTK 3, the runtime is its own: the one built from mac/gptk/src)
+RT="$RES/openxr"; [ "$(cat "$P/motor_activo" 2>/dev/null)" = gptk3 ] && RT="$RES/gptk"
+cp "$RT/questvrbridge_openxr.dll" "$RT/questvrbridge_openxr.json" "$WINEPREFIX/drive_c/questvrbridge/"
+# GPTK 3: games that need one swapchain per eye. The list lives in the data folder (juegos_por_ojo.txt, seeded from the
+# default bundled with the app); each launch copies it into the prefix, where the DLL reads it.
+if [ "$RT" = "$RES/gptk" ]; then
+  LISTA="$P/juegos_por_ojo.txt"
+  [ -f "$LISTA" ] || cp "$RES/juegos_por_ojo.txt" "$LISTA" 2>/dev/null || printf '%s\n' "# One game per line: the name the game reports, as in the log line xrCreateInstance de NAME" > "$LISTA"
+  cp "$LISTA" "$WINEPREFIX/drive_c/questvrbridge/array_off_apps.txt"
+fi
 [ -f "$RES/openxr/questvrbridge_openxr32.dll" ] && cp "$RES/openxr/questvrbridge_openxr32.dll" "$RES/openxr/questvrbridge_openxr32.json" "$WINEPREFIX/drive_c/questvrbridge/"
 preparar_runtime "$RUNTIME" 2>&1 | tee -a "$LOG"
 # (SteamVR real: abierto antes que el juego y cerrado cuando el juego se cierra; con otro runtime, si quedó abierto de
@@ -69,6 +78,8 @@ if [ "$LANZAR" = "directo" ] && [ -n "$EXE" ] && [ -f "$CARPETA/$EXE" ]; then
     export WINEDEBUG=-all,err+module,err+loaddll
   fi
   export DXMT_LOG_PATH="$P/logs"
+  # Where the eye images come from: OpenComposite (OpenVR) hands them over directly, OpenXR games through their layers
+  export VRMIN_SOURCE=$([ "$RUNTIME" = openvr ] && echo oc || echo xr)
   # (SteamVR real: lo que Steam les pasa a los juegos que abre; así el juego sabe que es de Steam y no pide volver a
   #  abrirse por Steam, y SteamVR lo reconoce y le da sus controles. Con los otros runtimes, como antes)
   [ "$RUNTIME" = "steamvr" ] && export SteamAppId="$APPID" SteamGameId="$APPID"

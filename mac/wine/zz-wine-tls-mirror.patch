@@ -1,0 +1,59 @@
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -1692,6 +1692,18 @@ __ASM_GLOBAL_FUNC( call_user_mode_callback,
+                    "movq %rdi,%gs:0x30\n\t"
+                    "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
+                    "movq %rdi,%gs:0x58\n\t"
++                   /* VRmin: mirror TEB.TlsSlots[64] into the native TSD.
++                    * Mono's JIT reads %gs:0x1480+slot*8 directly, while
++                    * TlsSetValue writes teb+0x1480; keep them in sync at
++                    * every Unix->PE return. rdi/rsi/rcx are all free here:
++                    * rcx is saved in r10/rdx/r14 and restored below, and
++                    * rdi/rsi are reloaded from the syscall frame. */
++                   "movq 0x320(%r13),%rdi\n\t"     /* gsbase = native TSD */
++                   "leaq 0x1480(%rdi),%rdi\n\t"
++                   "leaq 0x1480(%r13),%rsi\n\t"    /* teb->TlsSlots */
++                   "movl $0x40,%ecx\n\t"
++                   "cld\n\t"
++                   "rep; movsq\n\t"
+                    "movq %r10,%rcx\n\t"
+ #endif
+                    "movq 0x330(%r13),%r10\n\t" /* amd64_thread_data()->instrumentation_callback */
+@@ -3128,6 +3140,18 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "movq %rdi,%gs:0x30\n\t"
+                    "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
+                    "movq %rdi,%gs:0x58\n\t"
++                   /* VRmin: mirror TEB.TlsSlots[64] into the native TSD.
++                    * Mono's JIT reads %gs:0x1480+slot*8 directly, while
++                    * TlsSetValue writes teb+0x1480; keep them in sync at
++                    * every Unix->PE return. rdi/rsi/rcx are all free here:
++                    * rcx is saved in r10/rdx/r14 and restored below, and
++                    * rdi/rsi are reloaded from the syscall frame. */
++                   "movq 0x320(%r13),%rdi\n\t"     /* gsbase = native TSD */
++                   "leaq 0x1480(%rdi),%rdi\n\t"
++                   "leaq 0x1480(%r13),%rsi\n\t"    /* teb->TlsSlots */
++                   "movl $0x40,%ecx\n\t"
++                   "cld\n\t"
++                   "rep; movsq\n\t"
+                    "movq %rdx,%rcx\n\t"
+                    "movq %r8,%rax\n\t"
+ #endif
+@@ -3398,6 +3422,18 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "movq %rdi,%gs:0x30\n\t"
+                    "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
+                    "movq %rdi,%gs:0x58\n\t"
++                   /* VRmin: mirror TEB.TlsSlots[64] into the native TSD.
++                    * Mono's JIT reads %gs:0x1480+slot*8 directly, while
++                    * TlsSetValue writes teb+0x1480; keep them in sync at
++                    * every Unix->PE return. rdi/rsi/rcx are all free here:
++                    * rcx is saved in r10/rdx/r14 and restored below, and
++                    * rdi/rsi are reloaded from the syscall frame. */
++                   "movq 0x320(%r13),%rdi\n\t"     /* gsbase = native TSD */
++                   "leaq 0x1480(%rdi),%rdi\n\t"
++                   "leaq 0x1480(%r13),%rsi\n\t"    /* teb->TlsSlots */
++                   "movl $0x40,%ecx\n\t"
++                   "cld\n\t"
++                   "rep; movsq\n\t"
+                    "movq %r14,%rcx\n\t"
+                    "movq %rdx,%rax\n\t"
+                    "movq 0x60(%rcx),%r14\n\t"

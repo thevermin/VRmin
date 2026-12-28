@@ -2095,6 +2095,14 @@ var DESK_MAX_W = 2560, DESK_FPS = 60, DESK_MBPS = 20
 var DESK_AUDIO = 0   // sonido de la Mac fuera de los juegos: 0 solo en la Mac, 1 solo en el visor, 2 en los dos
 let SERVER_PORT = UInt16(env["RENDER_PORT"] ?? "") ?? 9000
 let GAME_PORT = UInt16(env["GAME_PORT"] ?? "") ?? 9002
+/// True when the app selected the GPTK 3 engine (motor_activo in the data folder holds "gptk3").
+func gptk3Active() -> Bool {
+    guard let dir = env["QVB_DATA"], !dir.isEmpty,
+          let text = try? String(contentsOfFile: dir + "/motor_activo", encoding: .utf8) else { return false }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines) == "gptk3"
+}
+/// The engine this renderer was started for (the app restarts the renderer when the engine changes).
+let engineGPTK3 = gptk3Active()
 
 // MARK: - Estado compartido
 struct EyeView { var proj: simd_float4x4; var view: simd_float4x4 }
@@ -2365,6 +2373,7 @@ final class Encoder {
                 return
             }
             Perf.shared.addEnc(Double(DispatchTime.now().uptimeNanoseconds - encT) / 1e6)
+            Perf.shared.noteEncoderFrame()
             let annexB = res.0, isKey = res.1
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 100_000.0 // décimas de ms
             var payload = Data([1])
@@ -7525,6 +7534,7 @@ final class Perf {
     private let lock = NSLock()
     private var runtime: [String: Any] = [:]
     private var sumMac = 0.0, nMac = 0, sumEnc = 0.0, nEnc = 0, dropped = 0, sumMacGpu = 0.0, nMacGpu = 0
+    private var encFrames = 0   // frames the encoder delivered since the last snapshot
     private var last: [String: Any] = [:], lastAt: UInt64 = 0
     func setRuntime(_ d: Data) {
         guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
@@ -7533,6 +7543,8 @@ final class Perf {
     func addMac(_ ms: Double) { lock.lock(); sumMac += ms; nMac += 1; lock.unlock() }
     func addEnc(_ ms: Double) { lock.lock(); sumEnc += ms; nEnc += 1; lock.unlock() }
     func addDrop() { lock.lock(); dropped += 1; lock.unlock() }
+    /// Counts one encoded frame delivered by the encoder (the HUD's encoder fps)
+    func noteEncoderFrame() { lock.lock(); encFrames += 1; lock.unlock() }
     func addMacGpu(_ ms: Double) { lock.lock(); sumMacGpu += ms; nMacGpu += 1; lock.unlock() }
     /// Las dos apps de la Mac que más memoria usan (sin VRmin ni lo que corre en su Windows): para saber qué cerrar
     private static func biggestApps() -> String {
@@ -7568,7 +7580,14 @@ final class Perf {
         var swap = xsw_usage(); size = MemoryLayout<xsw_usage>.size
         if sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0 { o["discoMB"] = Int(swap.xsu_used / 1_048_576) }
         o["termico"] = ProcessInfo.processInfo.thermalState.rawValue   // (0 normal · 1 tibia · 2 caliente: baja la velocidad · 3 crítica)
-        sumMac = 0; nMac = 0; sumEnc = 0; nEnc = 0; dropped = 0; sumMacGpu = 0; nMacGpu = 0
+        // HUD line: engine, picture size, codec, bitrate and the encoder's real output rate over the last interval
+        let secs = lastAt == 0 ? 1.0 : Double(now - lastAt) / 1e9
+        o["backend"] = engineGPTK3 ? "gptk3" : "dxmt"
+        o["resolution"] = "\(W)x\(H)"
+        o["codec"] = CODEC_HEVC ? "HEVC" : "H.264"
+        o["bitrate"] = BITRATE / 1_000_000
+        o["encoderFps"] = Int((Double(encFrames) / secs).rounded())
+        sumMac = 0; nMac = 0; sumEnc = 0; nEnc = 0; dropped = 0; sumMacGpu = 0; nMacGpu = 0; encFrames = 0
         last = o; lastAt = now
         return o
     }

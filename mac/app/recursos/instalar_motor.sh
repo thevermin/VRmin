@@ -12,6 +12,7 @@
 #  - Un Windows (prefijo) con nuestro runtime OpenXR registrado
 #  - OpenComposite para juegos OpenVR/SteamVR (sin tocar archivos de los juegos)
 set -e
+export QVB_MOTOR_INSTALL=1   # (always the DXMT engine, even if the app picked GPTK 3; see entorno.sh)
 source "$(dirname "$0")/entorno.sh"
 cd "$P"
 # Todo lo que pasa queda también en logs/instalar_motor.log (para revisar errores)

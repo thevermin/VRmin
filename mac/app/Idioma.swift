@@ -574,6 +574,18 @@ private let EN: [String: String] = [
     "▶︎ Cerrando Steam y los juegos": "▶︎ Closing Steam and games",
     "■ Steam y juegos cerrados": "■ Steam and games closed",
 
+    // Graphics engine
+    "Motor gráfico": "Graphics engine",
+    "Instalar GPTK 3": "Install GPTK 3",
+    "D3DMetal (GPTK 3) listo.": "D3DMetal (GPTK 3) ready.",
+    "DXMT es el motor original de VRmin.": "DXMT is VRmin's original engine.",
+    "El cambio se aplica al reiniciar la conexión.": "The change applies when the connection restarts.",
+    "Hay un juego abierto: tocá «Aplicar» para cambiar el motor.": "A game is open: click “Apply” to switch engines.",
+    "Elegí el DMG de GPTK 3": "Choose the GPTK 3 DMG",
+    "Elegir": "Choose",
+    "Falta GPTK 3 (motor/gptk/gptk3)": "GPTK 3 missing (motor/gptk/gptk3)",
+    "Falta GPTK 3: elegí el DMG cuando lo instales.": "GPTK 3 missing: choose the DMG when installing it.",
+    "Falta GPTK 3 en motor/gptk/gptk3": "GPTK 3 missing in motor/gptk/gptk3",
     // Parámetros de inicio de un juego
     "Parámetros de inicio…": "Launch parameters…",
     "Parámetros de inicio": "Launch parameters",

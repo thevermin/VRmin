@@ -449,6 +449,8 @@ final class AppModel: ObservableObject {
     private var steamLogSeen: UInt64 = 0
     private var steamSince = Date.distantFuture   // desde cuándo está abierto (al arrancar se traba un rato y no cuenta)
     @Published var engineReady = false
+    /// GPTK 3 (D3DMetal) installed in motor/gptk/gptk3
+    @Published var gptkReady = false
     /// Rosetta 2 de Apple (el motor es de Intel): si falta, «Primera vez» muestra un botón para instalarla
     @Published var rosetta = true
     @Published var openComposite = false
@@ -474,6 +476,9 @@ final class AppModel: ObservableObject {
     /// Códec de los juegos: HEVC (por defecto) o H.264 (opción temporal, mientras probamos HEVC)
     @Published var codec: String = UserDefaults.standard.string(forKey: "codec") ?? "hevc" {
         didSet { UserDefaults.standard.set(codec, forKey: "codec"); settingsChanged() } }
+    /// Graphics engine for the games: "dxmt" (default) or "d3dmetal" (GPTK 3). Also saved in motor_activo
+    @Published var backend: String = UserDefaults.standard.string(forKey: "backend") ?? "dxmt" {
+        didSet { UserDefaults.standard.set(backend, forKey: "backend"); writeEngineFile(); settingsChanged() } }
     /// Calidad propia del juego que se está por abrir (o abierto); nil = la general
     private var gameQ: (eye: Int, fps: Int, mbps: Int, fov: String)?
     private var runEye: Int { gameQ?.eye ?? eye }
@@ -512,7 +517,7 @@ final class AppModel: ObservableObject {
     @Published var pendingRestart = false
     private var restartAfterStop = false
     private var runningWith = ""
-    private var settingsKey: String { "\(runFps)/\(runEye)/\(runMbps)/\(audioMac)/\(audioOnlyMac)/\(cableOnly)/\(runFov)/\(codec)/\(micSource == "quest")" }
+    private var settingsKey: String { "\(runFps)/\(runEye)/\(runMbps)/\(audioMac)/\(audioOnlyMac)/\(cableOnly)/\(runFov)/\(codec)/\(backend)/\(micSource == "quest")" }
     /// Micrófono de los juegos: "quest" (el del visor, por «VRmin Mic»), "" (el que use macOS) o el UID de uno de la Mac
     @Published var micSource: String = UserDefaults.standard.string(forKey: "micSource") ?? "" {
         didSet { UserDefaults.standard.set(micSource, forKey: "micSource"); writeMicFile(); settingsChanged() } }
@@ -625,6 +630,16 @@ final class AppModel: ObservableObject {
             if serverRunning && cableOnly != oldValue { restartServer() } else { settingsChanged() }
         } }
     private func settingsChanged() { gameQ = nil; pendingRestart = serverRunning && settingsKey != runningWith }
+    /// Switches the games' engine: with the server running and no game open it restarts now; otherwise it stays pending
+    func setBackend(_ value: String) {
+        guard value != backend else { return }
+        backend = value
+        if serverRunning && openGames.isEmpty { restartServer() }
+    }
+    /// The renderer reads the engine from here at startup (gptk3 or dxmt)
+    func writeEngineFile() {
+        try? (backend == "d3dmetal" ? "gptk3" : "dxmt").write(to: data.appendingPathComponent("motor_activo"), atomically: true, encoding: .utf8)
+    }
     func resetQuality() { applyPreset(recommendedPreset); audioMac = false; audioOnlyMac = false }
 
     /// El chip de la Mac («Apple M2», «Apple M4 Max»…), para recomendar un ajuste de calidad
@@ -775,6 +790,9 @@ final class AppModel: ObservableObject {
         #endif
         put(\.engineReady, fm.isExecutableFile(atPath: data.appendingPathComponent("motor/wswine.bundle/bin/wine").path)
             && !marcaMotor.isEmpty && marca.trimmingCharacters(in: .whitespacesAndNewlines) == marcaMotor)   // (otra versión del motor: hay que actualizarla)
+        put(\.gptkReady, fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/libd3dshared.dylib").path)
+            && fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/D3DMetal.framework/D3DMetal").path)
+            && fm.isExecutableFile(atPath: data.appendingPathComponent("motor/gptk/gptk3/wswine.bundle/bin/wine").path))
         put(\.openComposite, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/questvrbridge/opencomposite/bin/vrclient_x64.dll").path))
         put(\.steamInstalled, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/Program Files (x86)/Steam/steam.exe").path))
         put(\.steamVRInstalled, fm.fileExists(atPath: steamapps.appendingPathComponent("common/SteamVR/bin/win64/vrstartup.exe").path))
@@ -995,6 +1013,7 @@ final class AppModel: ObservableObject {
         env["VRMIN_LANG"] = idioma()
         if env["USER"] == nil { env["USER"] = NSUserName() }
         env["QVB_DATA"] = data.path
+        env["VRMIN_BACKEND"] = backend
         for (k, v) in extraEnv { env[k] = v }
         p.environment = env
         let pipe = Pipe()
@@ -1193,6 +1212,7 @@ final class AppModel: ObservableObject {
         guard !changingStorage, server == nil else { return }
         killLeftovers()   // por si quedó algo abierto de una vez anterior (ocupando los puertos)
         writeMicFile()
+        writeEngineFile()
         append(L("▶︎ Encendiendo el servidor · %ld×%ld por ojo · %ld Hz · %ld Mbps", runEye, runEye, runFps, runMbps) + (audioMac ? L(" · sonido también en la Mac") : ""))
         let p = makeProcess(["/bin/bash", res.appendingPathComponent("servidor.sh").path], tag: "srv",
                             extraEnv: ["VR_FPS": "\(runFps)", "VR_EYE": "\(runEye)", "VR_MBPS": "\(runMbps)",
@@ -1808,6 +1828,7 @@ struct ContentView: View {
                         // (lo que está abierto ahora, primero: para cerrarlo si no responde)
                         if !openNow.isEmpty { playingCard }
                         prepCard
+                        engineCard
                         cableCard
                         recordCard
                         logSection
@@ -1917,12 +1938,74 @@ struct ContentView: View {
     }
 
     /// Arriba de todo, grande: cómo está todo (el Quest, y si falta algo, el botón para hacerlo)
+    private var engineCard: some View {
+        Card(title: L("Motor gráfico"), icon: "cube.transparent") {
+            HStack(spacing: 10) {
+                Picker(L("Motor"), selection: Binding(get: { m.backend }, set: { m.setBackend($0) })) {
+                    Text("DXMT").tag("dxmt")
+                    Text("D3DMetal (GPTK 3)").tag("d3dmetal")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 300)
+                Spacer()
+                if m.backend == "d3dmetal" && !m.gptkReady {
+                    Button(L("Instalar GPTK 3")) { installEngine() }
+                        .buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil)
+                }
+            }
+            Text(m.backend == "d3dmetal"
+                 ? (m.gptkReady ? L("D3DMetal (GPTK 3) listo.") : L("Falta GPTK 3: elegí el DMG cuando lo instales."))
+                 : L("DXMT es el motor original de VRmin."))
+                .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            if m.pendingRestart {
+                HStack {
+                    Text(m.openGames.isEmpty
+                         ? L("El cambio se aplica al reiniciar la conexión.")
+                         : L("Hay un juego abierto: tocá «Aplicar» para cambiar el motor."))
+                        .font(.caption).foregroundStyle(Theme.amberText).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(L("Aplicar")) { m.restartServer() }.buttonStyle(Pill(primary: true))
+                }
+            }
+        }
+    }
+
+    private func chooseGPTK3DMG(_ done: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = L("Elegí el DMG de GPTK 3")
+        panel.prompt = L("Elegir")
+        panel.allowedContentTypes = [.diskImage]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.begin { result in
+            let url = result == .OK ? panel.url : nil
+            DispatchQueue.main.async { done(url) }
+        }
+    }
+
+    private func installEngine(reinstall: Bool = false) {
+        guard m.busyTask == nil else { return }
+        let title = reinstall ? L("Reinstalando el motor") : L("Instalando el motor")
+        if m.backend == "d3dmetal" {
+            chooseGPTK3DMG { url in
+                guard let url else { return }
+                var args: [String] = []
+                if reinstall { args.append("--reinstalar") }
+                args.append(url.path)
+                m.run(title, "instalar_motor_d3dmetal.sh", args)
+            }
+        } else {
+            m.run(title, "instalar_motor.sh", reinstall ? ["--reinstalar"] : [])
+        }
+    }
+
     private var statusCard: some View {
         // «Listo» solo si de verdad está todo: motor, Steam instalado y abierto. Si falta algo, el botón lo hace.
-        let falta = !m.rosetta && !m.engineReady ? L("Falta instalar Rosetta 2") : !m.engineReady ? L("Falta instalar el motor") : !m.steamInstalled ? L("Falta instalar Steam")
+        let faltaGPTK = m.backend == "d3dmetal" && !m.gptkReady
+        let falta = !m.rosetta && !m.engineReady ? L("Falta instalar Rosetta 2") : !m.engineReady ? L("Falta instalar el motor") : faltaGPTK ? L("Falta GPTK 3 (motor/gptk/gptk3)") : !m.steamInstalled ? L("Falta instalar Steam")
             : !m.steamRunning ? L("Falta abrir Steam") : m.steamStuck ? L("Steam se trabó") : nil
         let fix: (() -> Void)? = !m.rosetta && !m.engineReady ? { m.run(L("Instalando Rosetta 2"), "instalar_rosetta.sh") }
-            : !m.engineReady || !m.openComposite ? { m.run(L("Instalando el motor"), "instalar_motor.sh") }
+            : !m.engineReady || !m.openComposite || faltaGPTK ? { installEngine() }
             : !m.steamInstalled ? { m.run(L("Instalando Steam"), "instalar_steam.sh") }
             : !m.steamRunning ? { m.run(L("Abriendo Steam"), "abrir_steam.sh") }
             : m.steamStuck ? { m.restartSteam() } : nil
@@ -2019,12 +2102,13 @@ struct ContentView: View {
                     step(1, m.engineReady && m.openComposite)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("Motor de juegos de Windows")).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                        Text(!m.engineReady ? L("Sin instalar (≈270 MB)") : (m.openComposite ? L("Instalado") : L("Falta una parte (OpenComposite)")))
+                        Text(!m.engineReady ? L("Sin instalar (≈270 MB)") : m.backend == "d3dmetal" && !m.gptkReady ? L("Falta GPTK 3 en motor/gptk/gptk3")
+                             : (m.openComposite ? L("Instalado") : L("Falta una parte (OpenComposite)")))
                             .font(.caption).foregroundStyle(Theme.text2)
                     }
                     Spacer()
-                    if !(m.engineReady && m.openComposite) {
-                        Button(m.engineReady ? L("Completar") : L("Instalar")) { m.run(L("Instalando el motor"), "instalar_motor.sh") }
+                    if !(m.engineReady && m.openComposite) || (m.backend == "d3dmetal" && !m.gptkReady) {
+                        Button(m.engineReady ? L("Completar") : L("Instalar")) { installEngine() }
                             .buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil)
                     }
                 }
@@ -2305,7 +2389,7 @@ struct ContentView: View {
                     .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             }
             .confirmationDialog(L("¿Reinstalar el motor?"), isPresented: $askReinstall) {
-                Button(L("Reinstalar")) { m.run(L("Reinstalando el motor"), "instalar_motor.sh", ["--reinstalar"]) }
+                Button(L("Reinstalar")) { installEngine(reinstall: true) }
             } message: {
                 Text(L("Se cierran Steam y los juegos, y se baja el motor de nuevo (≈280 MB). Steam, los juegos y las partidas se conservan."))
             }
