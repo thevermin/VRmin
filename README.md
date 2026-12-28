@@ -1,14 +1,12 @@
 <div align="center">
 
-<img src="docs/media/title.jpg" alt="VRmin" width="720">
-
 # VRmin
 
-**Play your SteamVR games on a Mac. Bring your Mac into your Meta Quest.**
+**Your Mac, inside your Quest. SteamVR games, on a Mac.**
 
-Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Linux PC (beta)
+Free and open source · Apple Silicon Mac + Meta Quest · Windows and Linux PC (beta)
 
-[**Download**](../../releases/latest) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [☕ Support on Ko-fi](https://ko-fi.com/thevermin)
+[**Download**](../../releases/latest) · [Trailer](https://youtu.be/t4EddcQJsOc) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq) · [☕ Support on Ko-fi](https://ko-fi.com/thevermin)
 
 <a href="https://youtu.be/t4EddcQJsOc"><img src="docs/media/trailer.jpg" alt="Watch the VRmin trailer on YouTube" width="720"></a>
 
@@ -22,78 +20,83 @@ Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Li
 
 ## What is VRmin?
 
-Macs can't run SteamVR games. VRmin makes it happen: it runs the **Windows version** of your Steam VR games on your
-Mac (using Wine and a Metal translation layer), and streams the picture to your **Meta Quest** over Wi‑Fi, with your
-head and hand movements going back the other way.
+VRmin brings your Mac into your **Meta Quest**. Your windows float around you, one mouse and keyboard work for
+everything, and you choose where you are: a mountain lake, a space station, a neon city, or your own room.
 
-Since 0.65 the Quest app is also a place to be in (**VRmin OS**): your Mac's windows floating around you, one mouse for
-everything, and spaces with their own light, weather and sound.
-
-There are also early **Windows** and **Linux** versions (beta) that stream the Steam VR games on your PC to the Quest
-in the same way: see [Windows and Linux (beta)](#windows-and-linux-beta).
+It also does something Macs can't do on their own: **play SteamVR games**. VRmin runs the Windows version of your games on
+your Mac (using Wine and a Metal translation layer) and streams them to the headset over Wi‑Fi.
 
 It is two apps that work together:
 
 | | App | What it does |
 |---|---|---|
-| 💻 | **VRmin Host** (Mac) | Installs and runs Steam for Windows, opens your VR games, and streams them (plus your Mac's screen, windows and sound) to the headset. |
-| 🥽 | **VRmin** (Quest) | Your virtual room: the game stream, your Mac's desktop and windows, menus, hands and controllers. |
+| 💻 | **VRmin Host** (Mac) | Sends your Mac's screen, windows and sound to the headset, and installs and runs Steam for Windows with your VR games. |
+| 🥽 | **VRmin** (Quest) | The place you're in: your Mac's windows, VRmin's own apps, the spaces and your games. |
+
+There are also early [**Windows** and **Linux** versions (beta)](#windows-and-linux-beta), which stream the Steam VR games
+on your PC.
 
 ## Features
 
-### 🎮 SteamVR games on your Mac
-<img src="docs/media/hero.gif" alt="SUPERHOT VR running on a Mac, played on a Quest 3" width="720">
+### 🖥️ Pull windows out of your Mac
+Drag a window past the edge of your Mac's screen and it floats in the headset, with its menu bar and right-click menus.
+Snap windows together and move them as one, save a layout for work and another for movies, and undo with ⌘Z. Close a
+window and it goes back to your Mac.
 
-Your SteamVR library, running on Apple Silicon. Tested with games like **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR: Mirage** ([full list](../../discussions/6)).
-VRmin picks the right way to run each game automatically: OpenXR straight to VRmin, OpenVR through OpenComposite
-(lighter), or the **real SteamVR** (beta), with its menu in the headset and its controller profiles, like on a Windows
-PC. Games made for other controllers (like The Lab or DOOM VFR) open with SteamVR when it's installed.
+<img src="docs/media/windows.gif" alt="Dragging a window out of the Mac's screen and snapping it next to it" width="600">
 
-<img src="docs/media/library.jpg" alt="Your SteamVR library inside VRmin" width="640">
+### ↔️ A screen as big as you want
+Normal, wide or ultrawide, flat or curved around you, plus a virtual monitor next to it. Your MacBook's own screen goes
+dark while you use it in the headset.
 
-### 🖥️ Your Mac's windows, on their own
-Drag a window past the edge of your Mac's screen and it floats in the headset. Snap windows together, curve them, save
-your layouts, or add a virtual monitor. Your Mac's screen can be normal, wide or ultrawide, and one mouse and keyboard
-work everywhere: your Mac, its windows, and VRmin's own apps (Browser, Notes, Files, Photos, Music).
-
-<img src="docs/media/desktop.gif" alt="Mac windows floating in VR" width="640">
+<img src="docs/media/screens.gif" alt="The Mac's screen going from normal to wide and ultrawide" width="600">
 
 ### ✋ Your real hands, over every window
-Hand tracking with your real (passthrough) hands, so you always see what you're doing. Your real keyboard shows up when
-you type. Touch windows directly, or pinch from a distance.
+You always see your real hands, and your real keyboard shows up when you type. Touch windows directly, pinch from a
+distance, or use your Mac's mouse, the controllers, or a mix of everything.
 
-<img src="docs/media/hands.gif" alt="Real hands over the Mac's windows" width="640">
+<img src="docs/media/hands.gif" alt="Real hands over the Mac's windows" width="600">
 
 ### 🌌 Six spaces, at any time of day
-**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city** and **Rainy studio**, made for VRmin, with
-their own sound. Your windows reflect on the water and the glass. Mix any of them with your real room.
+**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city** and **Rainy studio**, made for VRmin, each with
+its own sound. Move the sun, or let it follow the clock. Your windows reflect on the water and the glass.
 
-<img src="docs/media/spaces.jpg" alt="Southern Lights, Orbit, Valley cave, Siroco, Neon city and Rainy studio" width="800">
-
-### ⚙️ Game settings without leaving the game
-Quality, sharpness, frame rate, codec and more, per game, from a menu inside VR.
-
-<img src="docs/media/settings.gif" alt="In-game settings menu" width="640">
+<img src="docs/media/spaces.gif" alt="VRmin's spaces, and the light going from night to day" width="600">
 
 ### 🚪 Need the real world? Draw a portal
-Draw a circle in the air with your hand and see through to your real room (and pet your cat).
+Draw a circle in the air and see through to your real room (and pet your cat). You can also mix the whole space with your
+room, as much as you want, with the mouse wheel or the left stick.
 
-<img src="docs/media/portal.gif" alt="Drawing a passthrough portal" width="640">
+<img src="docs/media/portal.gif" alt="Drawing a portal to the real room, with a cat in it" width="600">
+
+### 🎮 And yes, SteamVR games. On a Mac.
+Your SteamVR library, on Apple Silicon. Tested with games like **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR:
+Mirage** ([full list](../../discussions/6)); not every game works yet. VRmin picks the right way to run each one: OpenXR
+straight to VRmin, OpenVR through OpenComposite (lighter), or the **real SteamVR** (beta), with its menu in the headset.
+
+<img src="docs/media/games.gif" alt="Beat Saber running on a MacBook Air, played on a Quest 3" width="600">
+
+### ⚙️ Everything without leaving the game
+Hold the left menu button: recenter, record or quit, change the image and the controls, or open your Mac's windows in the
+middle of a game.
+
+<img src="docs/media/menu.gif" alt="VRmin's menu inside a game" width="600">
 
 ### 🛋️ Sentinel Mode: play without wearing the headset
 Put the Quest on your monitor: it tracks you with its cameras while the game shows on your Mac's screen.
 
-<img src="docs/media/sentinel.gif" alt="Sentinel Mode: playing Beat Saber without wearing the headset" width="640">
+<img src="docs/media/sentinel.gif" alt="Sentinel Mode: playing Beat Saber without wearing the headset" width="600">
 
 ### And more
-- **Flat games** on a giant screen, and **side‑by‑side 3D videos** that pop with one tap
-- **Direct GPU copy**: game frames go from the game to the video encoder without leaving the GPU
-- **Foveated encoding**: sharper in the center, where you look
-- **Controller vibration** in your games, and soft taps in VRmin's own menus
-- **Your Mac's sound** in the headset, **shared clipboard**, and the **headset keyboard** types on your Mac
-- **Encrypted connection** between your Mac and your Quest
+- **Its own apps**: Browser, Notes (shared with your Mac's Notes), Files, Photos with spatial photos in 3D, Music and widgets
+- **Connect by looking at your Mac**: a Connect button shows up above your MacBook's screen
+- **Cinema** dims everything around your screen, and **side‑by‑side 3D videos** pop with one tap
+- **Shared clipboard**, your Mac's **notifications**, and sound on the Mac, the headset or both
+- **Encrypted connection** between your Mac and your Quest (TLS 1.3)
+- **Direct GPU copy** and **foveated encoding**: games go straight to the video encoder, sharper where you look
 - **Your microphone in games**: the Quest's own, or any microphone on your Mac
 - **Simple quality settings**: Low, Medium, High or Ultra, with the right one for your Mac marked
+- **Battery saver**, and a battery history with the temperature and the time left
 - English and Spanish
 
 ## How it works
