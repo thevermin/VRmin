@@ -36,7 +36,7 @@ final class WindowUi implements Link.Listener {
     private final Host host;
     private boolean locked;
     private boolean depth3d;   // 3D de esta ventana (lo calcula la IA de la Mac)
-    private final StreamDecoder decoder = new StreamDecoder();
+    private final StreamDecoder decoder = new StreamDecoder(true);
     private final FrameLayout root;
     private final Ui.AspectFrame frame;
     private final TextView hint;
@@ -57,7 +57,8 @@ final class WindowUi implements Link.Listener {
 
         root = new FrameLayout(ctx);
         root.setBackgroundColor(Ui.BG);
-        hint = Ui.label(ctx, I18n.t("Conectando con la Mac…"), 20, Ui.TEXT2, false);
+        boolean torn = (id & 0x78000000) == 0x48000000;
+        hint = Ui.label(ctx, torn ? app : I18n.t("Conectando con la Mac…"), 20, torn ? WidgetKit.ACCENT : Ui.TEXT2, true);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -96,12 +97,17 @@ final class WindowUi implements Link.Listener {
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setMaxWidth(dp(ctx, 520));
+        name.setAccessibilityHeading(true);
+        Ui.leadingIcon(name, "window", 18, WidgetKit.accentInk());
+        name.setCompoundDrawablePadding(dp(ctx, 8));
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) ->
+            name.setMaxWidth(Math.max(1,Math.min(dp(ctx,520), r-l-dp(ctx,156)))));
         ornament.addView(name);
         FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         olp.topMargin = dp(ctx, 12);
         root.addView(ornament, olp);
         hideOrnament = () -> ornament.animate().alpha(0f).setDuration(400).withEndAction(() -> ornament.setVisibility(View.INVISIBLE)).start();
-        ornament.postDelayed(hideOrnament, 4000);
+        ornament.postDelayed(hideOrnament, 1900);
 
         // Candado de la forma en la esquina derecha: se activa apuntándole un segundo (antes, el clic va a la Mac)
         lockButton = new DwellButton(ctx, "");
@@ -172,6 +178,13 @@ final class WindowUi implements Link.Listener {
     private void send3D() { Link.I.send("{\"type\":\"depth3d\",\"id\":" + id + ",\"on\":" + depth3d + "}"); }
 
     void start() { Link.I.addListener(this); request(); }
+
+    void pauseForGame() {
+        if (isDisplay(id) || id == MONITOR_ID) {
+            Link.I.pauseDisplay(id);
+            Link.I.removeListener(this);
+        } else stop();
+    }
 
     void stop() { Link.I.closeWindow(id); Link.I.removeListener(this); }
 

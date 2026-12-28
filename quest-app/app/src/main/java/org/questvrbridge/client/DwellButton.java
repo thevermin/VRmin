@@ -34,7 +34,7 @@ final class DwellButton extends TextView {
         setGravity(Gravity.CENTER);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(Ui.dp(c, 3));
-        ring.setColor(Color.WHITE);
+        ring.setColor(WidgetKit.accentInk());
         ring.setStrokeCap(Paint.Cap.ROUND);
         setBackground(Ui.glass(c, 999, 150));
         idle();
@@ -46,7 +46,7 @@ final class DwellButton extends TextView {
         armed = instant;
         progress = 0;
         if (anim != null) anim.cancel();
-        setAlpha(instant ? 1f : 0.28f);
+        setAlpha(instant ? 1f : 0.48f);
         invalidate();
     }
 

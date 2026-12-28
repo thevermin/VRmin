@@ -18,7 +18,8 @@
     "name": "Performance",
     "size": "small",
     "permissions": [
-      "perf"
+      "perf",
+      "battery"
     ]
   },
   {

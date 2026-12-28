@@ -37,13 +37,13 @@ final class WidgetKit {
 
     /** Cambia el color de todo (también el de las pantallas de VRmin de antes). Texto oscuro o claro encima, según el color. */
     static void setAccent(int i) {
-        accentIndex = Math.max(0, Math.min(ACCENTS.length - 1, i));
-        int c = ACCENTS[accentIndex];
+        // Los valores 0..7 siguen siendo índices. Un ARGB opaco guarda el color exacto.
+        accentIndex = (i>>>24)==255 ? -1 : Math.max(0, Math.min(ACCENTS.length - 1, i));
+        int c = accentIndex<0 ? i : ACCENTS[accentIndex];
         ACCENT = c;
-        double lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c);
-        ON_ACCENT = lum > 150 ? Color.rgb(24, 20, 14) : Color.WHITE;
+        ON_ACCENT = Color.luminance(c)>.19 ? Color.rgb(15,14,12) : Color.WHITE;
         Ui.ACCENT = c;
-        Ui.ACCENT_TEXT = Color.rgb(Math.min(255, Color.red(c) + 14), Math.min(255, Color.green(c) + 14), Math.min(255, Color.blue(c) + 14));
+        Ui.ACCENT_TEXT = darkModeInk(c);
         Ui.ACCENT_DARK = ON_ACCENT;
         Ui.ACCENT_SEL = Color.argb(41, Color.red(c), Color.green(c), Color.blue(c));
         Ui.ACCENT_SEG = Color.argb(56, Color.red(c), Color.green(c), Color.blue(c));
@@ -54,17 +54,34 @@ final class WidgetKit {
 
     interface Tap { void tap(int action); }
 
-    static int text() { return light ? Color.rgb(17, 17, 20) : Color.WHITE; }
-    static int sub() { return light ? Color.rgb(46, 46, 52) : Color.rgb(228, 228, 232); }
+    static int text() { return light ? Color.rgb(25, 25, 24) : Color.WHITE; }
+    static int sub() { return light ? Color.rgb(54, 53, 50) : Color.rgb(231, 230, 227); }
+    // Tinta para texto e iconos. Los botones rellenos conservan el acento elegido.
+    private static int inkSource, lightInk;
+    private static int darkModeInk(int c) {
+        while(Color.luminance(c)<.34)
+            c=Color.rgb((Color.red(c)*9+255)/10,(Color.green(c)*9+255)/10,(Color.blue(c)*9+255)/10);
+        return c;
+    }
+    static int accentInk() {
+        if(!light) return Ui.ACCENT_TEXT;
+        if(inkSource==ACCENT) return lightInk;
+        int c=ACCENT;
+        while(Color.luminance(c)>.115){
+            c=Color.rgb(Color.red(c)*9/10,Color.green(c)*9/10,Color.blue(c)*9/10);
+        }
+        inkSource=ACCENT; lightInk=c;
+        return c;
+    }
     static int border() { return light ? Color.argb(140, 255, 255, 255) : Color.argb(56, 255, 255, 255); }
     static int track() { return light ? Color.argb(46, 0, 0, 0) : Color.argb(56, 255, 255, 255); }
     static int ring() { return light ? Color.argb(97, 0, 0, 0) : Color.argb(115, 255, 255, 255); }
 
     /** El fondo de un widget: el tinte translúcido con su borde fino. */
     static GradientDrawable panel(Context c) {
-        GradientDrawable g = Theme.glass(new Glass(dp(c, 1.2f)), -1);   // (el modo y la transparencia lo tiñen en vivo)
+        GradientDrawable g = Theme.glass(new Glass(dp(c, 1f)), -1);   // (el modo y la transparencia lo tiñen en vivo)
         g.setCornerRadius(dp(c, 18));
-        g.setStroke(dp(c, 1), border());
+
         return g;
     }
 
@@ -76,7 +93,7 @@ final class WidgetKit {
         private final android.graphics.Paint rim = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.RectF box = new android.graphics.RectF();
         private final float w;
-        private int shaderH = -1;
+        private int shaderH = -1, tintKey;
 
         Glass(float strokePx) {
             w = strokePx;
@@ -87,10 +104,11 @@ final class WidgetKit {
         @Override public void draw(android.graphics.Canvas cv) {
             super.draw(cv);
             android.graphics.Rect b = getBounds();
-            if (b.height() != shaderH) {
+            if (b.height() != shaderH || tintKey != Theme.reflected(255)) {
+                tintKey = Theme.reflected(255);
                 shaderH = b.height();
                 rim.setShader(new android.graphics.LinearGradient(0, b.top, 0, b.bottom,
-                        new int[]{Color.argb(150, 255, 255, 255), Color.argb(45, 255, 255, 255), Color.argb(25, 255, 255, 255), Color.argb(70, 255, 255, 255)},
+                        new int[]{0x98ffffff, Theme.reflected(54), Theme.reflected(24), 0x49ffffff},
                         new float[]{0f, 0.3f, 0.75f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             }
             box.set(b.left + w / 2, b.top + w / 2, b.right - w / 2, b.bottom - w / 2);
@@ -188,10 +206,7 @@ final class WidgetKit {
                 b.setGravity(Gravity.CENTER);
                 b.setMinHeight(dp(c, 40));
                 b.setPadding(dp(c, 14), 0, dp(c, 14), 0);
-                GradientDrawable g = new GradientDrawable();
-                g.setCornerRadius(dp(c, 10));
-                if (primary) g.setColor(ACCENT); else { g.setColor(Color.TRANSPARENT); g.setStroke(dp(c, 1.5f), ring()); }
-                b.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), hover(c, g, 10), null));
+                b.setBackground(OsScreens.actionSurface(c,primary));
                 final int a = n.optInt("a");
                 b.setClickable(true);
                 b.setOnClickListener(v -> { if (tap != null && a > 0) tap.tap(a); });
@@ -217,7 +232,7 @@ final class WidgetKit {
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 12), 0, dp(c, 12), 0);
         GradientDrawable g = panel(c);
-        g.setCornerRadius(dp(c, 9));
+        g.setCornerRadius(dp(c, 18));
         t.setBackground(g);
         return t;
     }
@@ -228,8 +243,10 @@ final class WidgetKit {
         GradientDrawable lit = (GradientDrawable) base.getConstantState().newDrawable().mutate();
         GradientDrawable glow = new GradientDrawable();
         glow.setCornerRadius(dp(c, radiusDp));
-        glow.setColor(Color.argb(light ? 40 : 46, 255, 255, 255));
+        glow.setColor(light ? 0x18000000 : 0x24ffffff);
+        glow.setStroke(Math.max(1,dp(c,.75f)),light ? 0x30000000 : 0x45ffffff);
         android.graphics.drawable.LayerDrawable l = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{lit, glow});
+        s.addState(new int[]{android.R.attr.state_pressed}, l);
         s.addState(new int[]{android.R.attr.state_hovered}, l);
         s.addState(new int[]{}, base);
         s.setEnterFadeDuration(110);

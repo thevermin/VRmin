@@ -1,0 +1,1 @@
+Mbed TLS 3.6.6, sin cambios (de https://github.com/Mbed-TLS/mbedtls/releases): solo include/ y library/. Lo que se usa se elige en ../red_mbedtls.h

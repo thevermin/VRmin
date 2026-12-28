@@ -30,22 +30,34 @@ jobs:
           VRMIN_KEY_PASSWORD: ${{ secrets.VRMIN_KEY_PASSWORD }}
         run: |
           set +e
-          gradle assembleRelease --stacktrace --no-daemon 2>&1 | tee build.log
+          args=()
+          if [[ "$GITHUB_REF_NAME" == "vrminos/espacios" ]]; then args+=(-PvrminLab=true); fi
+          gradle "${args[@]}" assembleRelease --stacktrace --no-daemon 2>&1 | tee build.log
           st=${PIPESTATUS[0]}
           if [ $st -ne 0 ]; then
             # Los errores como anotaciones (se ven sin bajar el registro completo)
             grep -E "error:|\.java:[0-9]+: error|What went wrong" -A2 build.log | head -60 | while IFS= read -r l; do echo "::error::$l"; done
           fi
           exit $st
+      - name: Verificar paquete y atlas de Lab
+        if: github.ref_name == 'vrminos/espacios'
+        run: |
+          set -euo pipefail
+          apks=(quest-app/app/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" = 1
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "${apks[0]}" > badging.txt
+          grep "^package: name='com.vrmin.app.lab'" badging.txt
+          unzip -p "${apks[0]}" assets/panos/orbita.malla | cmp - quest-app/app/src/main/assets/panos/orbita.malla
+          unzip -p "${apks[0]}" assets/panos/shore.rgba | cmp - quest-app/app/src/main/assets/panos/shore.rgba
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
+        if: github.event_name == 'workflow_dispatch' && github.ref_name != 'vrminos/espacios'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
         with:
           name: VRmin-OS-quest-apk
           path: quest-app/app/build/outputs/apk/release/*.apk
           # (2 días: el APK se baja enseguida; el espacio de GitHub para guardarlos es chico y se acumula en el mes)
           retention-days: 2
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
+        if: github.event_name == 'workflow_dispatch' && github.ref_name != 'vrminos/espacios'   # (al subir cambios solo se compila: los artefactos llenan el espacio del mes)
         with:
           name: VRmin-OS-quest-symbols
           path: quest-app/app/build/intermediates/merged_native_libs/release/**/libqvbclient.so

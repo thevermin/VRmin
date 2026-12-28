@@ -45,8 +45,14 @@ final class MrUi {
                 GradientDrawable g = (GradientDrawable) swatch[0].getBackground();
                 g.setColor(0xFF000000 | rgb);
             }
-            for (int i = 0; i < PRESETS.length; i++) if (presetBtns[i] != null)
-                presetBtns[i].setBackground(Ui.hoverable(c, PRESETS[i] == rgb ? Ui.ACCENT_SEL : Ui.FILL, 999, false));
+            for (int i=0;i<PRESETS.length;i++) if(presetBtns[i]!=null) {
+                boolean selected=PRESETS[i]==rgb;
+                TextView b=presetBtns[i];
+                if(b.isSelected()==selected) continue;
+                b.setSelected(selected);
+                b.setBackground(OsScreens.actionSurface(c,selected));
+                Theme.apply(b);
+            }
             VrActivity.applyMr(pr);
         };
 
@@ -79,7 +85,7 @@ final class MrUi {
             row.setPadding(dp(c, 18), dp(c, 2), dp(c, 14), dp(c, 2));
             row.addView(Ui.label(c, label, 16, Ui.TEXT, true),
                     new LinearLayout.LayoutParams(dp(c, 30), ViewGroup.LayoutParams.WRAP_CONTENT));
-            android.widget.SeekBar sb = new android.widget.SeekBar(c);
+            android.widget.SeekBar sb = new Ui.Slider(c);
             sb.setMax(255);
             sb.setProgress((pr.getInt("mrColor", 0x00FF00) >> sh) & 255);
             sb.setProgressTintList(ColorStateList.valueOf(tint));
@@ -117,15 +123,19 @@ final class MrUi {
         LinearLayout presets = new LinearLayout(c);
         presets.setOrientation(LinearLayout.HORIZONTAL);
         presets.setPadding(dp(c, 14), dp(c, 4), dp(c, 14), dp(c, 8));
-        int cur = pr.getInt("mrColor", 0x00FF00) & 0xFFFFFF;
         for (int i = 0; i < PRESETS.length; i++) {
             final int rgb = PRESETS[i];
             TextView b = Ui.pill(c, I18n.t(PRESET_NAMES[i]));
-            b.setTextSize(13);
+            b.setTextSize(14);
+            b.setPadding(dp(c,6),dp(c,10),dp(c,6),dp(c,10));
+            b.setMinHeight(dp(c,44));
             b.setGravity(Gravity.CENTER);
             b.setOnClickListener(v -> { pr.edit().putInt("mrColor", rgb).apply(); refresh.run(); redraw.run(); });
+            b.setTag("accentChoice");
             presetBtns[i] = b;
-            presets.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1f);
+            if(i>0) lp.leftMargin=dp(c,6);
+            presets.addView(b,lp);
         }
         into.addView(presets);
         refresh.run();
@@ -154,26 +164,14 @@ final class MrUi {
         if (hint != null) txt.addView(Ui.label(c, hint, 13, Ui.TEXT2, false));
         r.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         boolean on = pr.getBoolean(key, def);
-        FrameLayout sw = new FrameLayout(c);
-        GradientDrawable track = new GradientDrawable();
-        track.setColor(on ? Ui.ACCENT : Color.argb(70, 255, 255, 255));
-        track.setCornerRadius(Ui.rad(c, 999));
-        sw.setBackground(track);
-        View thumb = new View(c);
-        GradientDrawable th = new GradientDrawable();
-        th.setCornerRadius(dp(c, 5));
-        th.setColor(Color.WHITE);
-        thumb.setBackground(th);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(dp(c, 26), dp(c, 26),
-                Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
-        tlp.setMargins(dp(c, 3), 0, dp(c, 3), 0);
-        sw.addView(thumb, tlp);
-        r.addView(sw, new LinearLayout.LayoutParams(dp(c, 56), dp(c, 32)));
-        r.setOnClickListener(v -> {
-            pr.edit().putBoolean(key, !pr.getBoolean(key, def)).apply();
+        View control=OsScreens.toggle(c,on,value->{
+            pr.edit().putBoolean(key, value).apply();
             VrActivity.applyMr(pr);
             redraw.run();
         });
+        control.setContentDescription(title);
+        r.addView(control);
+        r.setOnClickListener(v->control.performClick());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(c, 8);

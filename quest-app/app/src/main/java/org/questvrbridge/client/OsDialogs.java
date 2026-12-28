@@ -22,7 +22,11 @@ final class OsDialogs {
     static View alert(Context c, String title, String msg, String cancel, String ok, Runnable onCancel, Runnable onOk) {
         LinearLayout card = card(c);
         card.addView(title(c, title));
-        card.addView(message(c, msg));
+        android.widget.ScrollView detail=new android.widget.ScrollView(c);
+        OsScreens.scrollCue(detail);
+        detail.setFadingEdgeLength(dp(c,10));
+        detail.addView(message(c,msg));
+        card.addView(detail,new LinearLayout.LayoutParams(-1,0,1f));
         card.addView(buttons(c, cancel, ok, true, onCancel, onOk), top(c, 22));
         return card;
     }
@@ -32,7 +36,10 @@ final class OsDialogs {
     static View pair(Context c, String mac, String digits, boolean wrong, boolean checking, boolean shake,
                      java.util.function.Consumer<String> key, Runnable cancel, Runnable accept) {
         LinearLayout card = card(c);
-        card.addView(title(c, I18n.t("Emparejar con ") + mac));
+        TextView device=title(c,I18n.t("Emparejar con ")+mac);
+        device.setSingleLine(true);
+        device.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        card.addView(device);
         card.addView(message(c, wrong ? I18n.t("Ese código no es. Fijate el que muestra la Mac y probá de nuevo.")
                 : checking ? I18n.t("Comprobando…") : I18n.t("Escribí el código de 6 números que aparece en la Mac.")));
         // las 6 casillas
@@ -47,8 +54,8 @@ final class OsDialogs {
             b.setTypeface(WidgetKit.MEDIUM);
             b.setGravity(Gravity.CENTER);
             GradientDrawable g = new GradientDrawable();
-            g.setCornerRadius(dp(c, 12));
-            g.setColor(Color.argb(30, 255, 255, 255));
+            g.setCornerRadius(dp(c, 16));
+            g.setColor(i<digits.length()?Ui.ACCENT_SEL:0x20ffffff);
             if (i == digits.length() && !checking) g.setStroke(dp(c, 2), WidgetKit.ACCENT);   // (donde va el próximo)
             if (wrong) g.setStroke(dp(c, 2), Color.rgb(255, 120, 110));
             b.setBackground(g);
@@ -103,8 +110,11 @@ final class OsDialogs {
     private static TextView title(Context c, String s) {
         TextView t = new TextView(c);
         t.setText(s);
+        t.setMaxLines(2);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setTextColor(WidgetKit.text());
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        t.setAccessibilityHeading(true);
         t.setTypeface(WidgetKit.MEDIUM);
         t.setGravity(Gravity.CENTER);
         return t;
@@ -116,6 +126,7 @@ final class OsDialogs {
         t.setTextColor(WidgetKit.sub());
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         t.setGravity(Gravity.CENTER);
+        t.setLineSpacing(dp(c,2),1f);
         t.setPadding(0, dp(c, 8), 0, 0);
         return t;
     }
@@ -131,20 +142,9 @@ final class OsDialogs {
     }
 
     private static TextView button(Context c, String s, boolean primary, boolean enabled, View.OnClickListener click) {
-        TextView b = new TextView(c);
-        b.setText(s);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        b.setTypeface(WidgetKit.MEDIUM);
-        b.setGravity(Gravity.CENTER);
-        b.setTextColor(primary && enabled ? WidgetKit.ON_ACCENT : WidgetKit.text());
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(c, 23));
-        g.setColor(primary && enabled ? WidgetKit.ACCENT : Color.argb(36, 255, 255, 255));
-        if (enabled) {
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), WidgetKit.hover(c, g, 23), null));
-            b.setClickable(true);
-            b.setOnClickListener(click);
-        } else { b.setBackground(g); b.setAlpha(0.45f); }
+        TextView b=OsScreens.button(c,s,primary && enabled,click);
+        b.setEnabled(enabled);
+        if(!enabled) b.setAlpha(.5f);
         return b;
     }
 

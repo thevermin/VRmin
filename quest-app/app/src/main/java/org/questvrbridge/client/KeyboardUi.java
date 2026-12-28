@@ -36,7 +36,8 @@ final class KeyboardUi {
         root.setBackgroundColor(Color.TRANSPARENT);
         rows = new LinearLayout(c);
         rows.setOrientation(LinearLayout.VERTICAL);
-        rows.setBackground(Ui.glass(c, 26, 240));
+        rows.setBackground(Ui.glass(c, 32, 240));
+        rows.setGravity(Gravity.CENTER_VERTICAL);
         rows.setPadding(dp(c, 14), dp(c, 12), dp(c, 14), dp(c, 14));
         root.addView(rows, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         render();
@@ -62,7 +63,7 @@ final class KeyboardUi {
     private void send(String json) { Link.I.send(json); }
     private void text(String t) {
         if (local != null) { local.text(t); return; }
-        try { send(new JSONObject().put("type", "kb").put("text", t).toString()); } catch (Exception ignored) { }
+        try { send(new JSONObject().put("type", "kb").put("text", t).toString()); } catch (Exception e) { OsLog.fallo(e); }
     }
     private void key(String k, String... mods) {
         if (local != null) { local.key(k, mods); return; }
@@ -70,7 +71,7 @@ final class KeyboardUi {
             JSONObject o = new JSONObject().put("type", "kb").put("k", k);
             if (mods.length > 0) { JSONArray a = new JSONArray(); for (String m : mods) a.put(m); o.put("mods", a); }
             send(o.toString());
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
     }
 
     /// Letra con tilde si había una pendiente (á é í ó ú, ü con diéresis)
@@ -92,13 +93,28 @@ final class KeyboardUi {
         else if (had) render();
     }
 
+    static android.content.res.ColorStateList keyInk(int ink) {
+        return new android.content.res.ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_pressed},new int[]{}},
+                new int[]{Ui.ACCENT_DARK,ink});
+    }
+
     private TextView keyView(String label, float weight, boolean dark, Runnable act) {
         TextView k = Ui.label(ctx, label, label.length() > 2 ? 15 : 21, Ui.TEXT, true);
         k.setGravity(Gravity.CENTER);
-        k.setBackground(Ui.hoverable(ctx, dark ? Color.argb(70, 255, 255, 255) : Color.argb(34, 255, 255, 255), 10, false));
+        k.setSingleLine(true);
+        k.setIncludeFontPadding(false);
+        android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_pressed},Ui.fill(ctx,Ui.ACCENT,18,false));
+        bg.addState(new int[]{android.R.attr.state_hovered},Ui.fill(ctx,0x69FFFFFF,18,false));
+        bg.addState(new int[]{},Ui.fill(ctx,dark?0x42FFFFFF:0x22FFFFFF,18,false));
+        bg.setExitFadeDuration(95);
+        k.setBackground(bg);
+        k.setTag("vrminKey");
+        k.setTextColor(keyInk(WidgetKit.text()));
         k.setClickable(true);
         k.setOnClickListener(v -> act.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(ctx, 54), weight);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(ctx, 64), weight);
         lp.setMargins(dp(ctx, 3), dp(ctx, 3), dp(ctx, 3), dp(ctx, 3));
         k.setLayoutParams(lp);
         return k;
@@ -115,6 +131,7 @@ final class KeyboardUi {
         rows.removeAllViews();
         // Fila de arriba: Esc, Tab, atajos y cerrar
         LinearLayout top = row();
+        top.setPadding(0,0,0,dp(ctx,8));
         top.addView(keyView("Esc", 1, true, () -> key("escape")));
         top.addView(keyView("Tab", 1, true, () -> key("tab")));
         top.addView(keyView("⌘A", 1, true, () -> key("a", "cmd")));
@@ -123,7 +140,9 @@ final class KeyboardUi {
         top.addView(keyView("⌘X", 1, true, () -> key("x", "cmd")));
         top.addView(keyView("⌘Z", 1, true, () -> key("z", "cmd")));
         TextView close = keyView("✕", 1f, true, host::closeKeyboard);
-        close.setTextColor(Ui.ACCENT_TEXT);
+        close.setTag(null);
+        close.setTextColor(WidgetKit.accentInk());
+        close.setContentDescription(I18n.t("Cerrar"));
         close.setTextSize(24);
         top.addView(close);
 
@@ -140,7 +159,7 @@ final class KeyboardUi {
                     lastShift = now;
                     render();
                 });
-                if (shift || caps) { sh.setBackground(Ui.hoverable(ctx, Ui.ACCENT, 10, false)); sh.setTextColor(Ui.ACCENT_DARK); }
+                if (shift || caps) { sh.setTag(null); sh.setBackground(Ui.hoverable(ctx, Ui.ACCENT, 18, false)); sh.setTextColor(Ui.ACCENT_DARK); }
                 row.addView(sh);
             }
             for (String ch : set[r]) {

@@ -28,6 +28,9 @@ import java.util.Locale;
  */
 final class SettingsApp {
     interface Host {
+        EnergyHistory history();
+        String workspace(int slot,boolean save);
+        void arrange(boolean undo);
         SharedPreferences prefs();
         MenuUi.Host menuHost();
         void setEnvironment(int env);
@@ -45,11 +48,13 @@ final class SettingsApp {
         void setLight(boolean on);
         void quitApp();
         void refresh();
+        Boolean guion();   // el guion para grabar: prendido o no (null: no hay ninguno)
+        void setGuion(boolean on);
         void showTips();   // los consejos de bienvenida y de las ventanas, otra vez
     }
 
-    private static final String[] SECTIONS = {"General", "Mac", "Juegos", "Espacios", "Manos y controles", "Movimiento", "Apariencia", "Acerca de"};
-    private static final String[] ICONS = {"sliders", "laptop", "gamepad", "mountain", "hand", "move", "window", "help"};
+    private static final String[] SECTIONS = {"General", "Mac", "Juegos", "Ventanas", "Manos y controles", "Comodidad", "Apariencia", "Energía", "Acerca de"};
+    private static final String[] ICONS = {"sliders", "laptop", "gamepad", "window", "hand", "comfort", "palette", "battery", "help"};
 
     /** Una opción que se puede buscar: en qué sección está, su nombre, palabras extra y (si tiene) su página completa. */
     private static final class Entry {
@@ -58,30 +63,38 @@ final class SettingsApp {
     }
     private static final Entry[] ENTRIES = {
             new Entry(0, "Idioma", "language ingles español english", null),
+            new Entry(0, "Mostrar teclado", "teclado real visible fisico keyboard passthrough", null),
             new Entry(0, "Abrir el teclado solo", "teclado escribir campo keyboard", null),
             new Entry(0, "Solo por cable USB-C", "cable usb wifi conexion red", null),
-            new Entry(0, "Ahorro de batería", "bateria energia carga duracion consumo hz", null),
+            new Entry(7, "Ahorro de batería", "bateria energia carga duracion consumo hz", null),
             new Entry(1, "Calidad de la pantalla de la Mac", "calidad nitidez resolucion fps fluidez escritorio", null),
             new Entry(1, "Conexión con la Mac", "conectar emparejar codigo red mac", null),
-            new Entry(1, "Escritorio y ventanas", "ancho pixeles mbps sonido codec monitores", "desk"),
-            new Entry(1, "Imagen y filtros", "brillo contraste saturacion calidez filtro noche cine vivido", "image"),
-            new Entry(1, "Pantalla en 3D", "3d profundidad sbs lado a lado arriba abajo", "3d"),
-            new Entry(2, "Calidad de los juegos", "juegos calidad hz fps mbps foveated sgsr escala campo de vision index vive", "games"),
-            new Entry(3, "Espacio", "lugar sala fondo ambiente paisaje entorno playa prado montañas mar", null),
-            new Entry(3, "Portal al cuarto real", "portal cuarto real ver afuera passthrough mundo", null),
+            new Entry(1, "Video y sonido", "ancho pixeles mbps sonido codec monitores", "desk"),
+            new Entry(6, "Imagen y filtros", "brillo contraste saturacion calidez filtro noche cine vivido", "image"),
+            new Entry(2, "SGSR para juegos VR", "reescalado nitidez", null),
+            new Entry(2, "Calidad de los juegos", "juegos calidad hz fps mbps foveated escala campo de vision index vive", "games"),
+            new Entry(3, "Espacios de trabajo", "guardar recuperar ordenar grupos alinear trackpad workspaces save load arrange", null),
+            new Entry(7, "Consumo y autonomía", "temperatura historial minuto estimacion thermal runtime battery history rate", null),
+            new Entry(3, "Cine", "cine cinema focus atenuar fondo ventana concentración", null),
+            new Entry(5, "Reposo de lectura", "reposo batería mac energia reading rest power", null),
+            new Entry(6, "Brillo por espacio", "brillo ambiente brightness environment", null),
+            new Entry(3, "Tamaño automático", "alejar acercar tamaño distancia escala ventana size distance scale", null),
+            new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
             new Entry(4, "Ver tus manos reales", "manos reales seguimiento tracking camara", null),
-            new Entry(4, "Manos: color y borde", "manos color borde suavidad seguimiento", "hands"),
+            new Entry(4, "Seguimiento de manos", "manos tracking seguimiento", null),
             new Entry(4, "Gestos", "gestos pellizco sin controles jugar con las manos", "gestures"),
             new Entry(5, "Tu altura", "altura sentado de pie parado piso", "height"),
-            new Entry(5, "Girar y desplazarte", "girar giro rotar caminar teletransporte mareo viñeta", "move"),
             new Entry(4, "Mirar y pellizcar", "mirar pellizcar vista ojos mirada apuntar sin laser gaze eye", null),
             new Entry(6, "Modo claro u oscuro", "modo claro oscuro tema blanco negro dark light", null),
-            new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero", null),
-            new Entry(6, "Transparencia de las ventanas", "transparencia opacidad vidrio ventanas", null),
-            new Entry(6, "Indicador de rendimiento", "rendimiento fps mbps demora indicador estadisticas", null),
-            new Entry(7, "Ayuda", "ayuda tutoriales como se usa", null),
-            new Entry(7, "Algo anda mal", "reporte error problema falla bug registros", null),
-            new Entry(7, "Cerrar VRmin", "cerrar salir quit", null),
+            new Entry(5, "Reducir movimiento", "animación mareo motion comfort", null),
+            new Entry(6, "Luz de la pantalla", "iluminación ambiente mac reflejo glow screen light", null),
+            new Entry(6, "Reflejos en el lago", "agua aurora ventanas reflections lake", null),
+            new Entry(6, "Color", "color acento ambar azul verde rosa violeta tema laser puntero rgb hex hexadecimal personalizado custom wheel rueda", null),
+            new Entry(7, "Indicador de rendimiento", "rendimiento fps mbps demora indicador estadisticas", null),
+            new Entry(7, "Energía", "temperatura calor batería consumo historial energy battery thermal", null),
+            new Entry(8, "Ayuda", "ayuda tutoriales como se usa", null),
+            new Entry(8, "Algo anda mal", "reporte error problema falla bug registros", null),
+            new Entry(8, "Cerrar VRmin", "cerrar salir quit", null),
     };
     // palabras parecidas: buscar cualquiera de un grupo encuentra las demás
     private static final String[][] SYN = {
@@ -93,7 +106,6 @@ final class SettingsApp {
             {"manos", "mano", "hand", "hands", "dedos", "seguimiento", "tracking"},
             {"gestos", "pellizco", "pinch", "gesture", "gesto"},
             {"laser", "puntero", "rayo", "pointer", "apuntar"},
-            {"mareo", "nauseas", "girar", "giro", "rotar", "moverse", "moverte", "caminar", "teletransporte", "vineta", "comodidad", "turn"},
             {"altura", "sentado", "parado", "pie", "piso", "height"},
             {"portal", "cuarto", "real", "afuera", "passthrough", "mundo", "habitacion"},
             {"lugar", "sala", "fondo", "ambiente", "paisaje", "entorno", "environment", "place"},
@@ -116,8 +128,14 @@ final class SettingsApp {
     private final FrameLayout right;
     private final EditText search;
     private int section = 0;
+    private String jumpTitle;
+    private final int[] offsets = new int[SECTIONS.length];
+    private ScrollView activeScroll;
+    private int activeSection;
     private String page = null;   // la página completa abierta (Avanzado), o null
     private MenuUi legacy;
+    private EnergyHistory.Card energy;
+    void refreshEnergy() { if(energy!=null) energy.refresh(); }
 
     SettingsApp(Context c, Host h) {
         this.c = c; this.h = h;
@@ -128,40 +146,30 @@ final class SettingsApp {
         root.setBackground(g);
         root.setClipToOutline(true);
         side = new LinearLayout(c);
-        side.setOrientation(LinearLayout.VERTICAL);
-        side.setPadding(dp(18), dp(22), dp(14), dp(18));
-        GradientDrawable sg = new GradientDrawable();
-        sg.setColor(Color.argb(30, 0, 0, 0));
-        side.setBackground(sg);
-        TextView title = OsScreens.text(c, I18n.t("Ajustes"), 26, true);
-        title.setPadding(dp(6), 0, 0, dp(12));
-        side.addView(title);
+        OsScreens.sidebar(c,side,I18n.t("Ajustes"),"sliders");
         search = new EditText(c);
         search.setHint(I18n.t("Buscar"));
-        search.setSingleLine(true);
-        search.setTextSize(15);
-        search.setTextColor(WidgetKit.text());
-        search.setHintTextColor(WidgetKit.sub());
-        GradientDrawable sb = new GradientDrawable();
-        sb.setColor(Color.argb(34, 255, 255, 255));
-        sb.setCornerRadius(dp(18));
-        search.setBackground(sb);
-        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        OsScreens.field(c,search);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int d) { }
             @Override public void afterTextChanged(Editable e) { drawSide(); if (e.length() == 0) drawRight(); }
         });
-        side.addView(search, new LinearLayout.LayoutParams(-1, dp(40)));
+        side.addView(search, new LinearLayout.LayoutParams(-1, dp(44)));
         list = new LinearLayout(c);
         list.setOrientation(LinearLayout.VERTICAL);
         ScrollView ls = new ScrollView(c);
-        ls.setVerticalScrollBarEnabled(false);
+        ls.setVerticalScrollBarEnabled(true);
+        ls.setScrollbarFadingEnabled(false);
+        ls.setVerticalFadingEdgeEnabled(true);
+        ls.setFadingEdgeLength(Ui.dp(c,14));
         ls.addView(list);
         LinearLayout.LayoutParams lsl = new LinearLayout.LayoutParams(-1, 0, 1f);
         lsl.topMargin = dp(12);
         side.addView(ls, lsl);
-        root.addView(side, new LinearLayout.LayoutParams(dp(250), -1));
+        LinearLayout.LayoutParams column = new LinearLayout.LayoutParams(dp(256), -1);
+        column.setMargins(dp(10),dp(10),0,dp(10));
+        root.addView(side,column);
         right = new FrameLayout(c);
         root.addView(right, new LinearLayout.LayoutParams(0, -1, 1f));
         drawSide();
@@ -173,16 +181,49 @@ final class SettingsApp {
     /** Algo cambió (por ejemplo, un ajuste desde otro lado): se vuelve a dibujar lo de la derecha (no las páginas completas). */
     void refresh() { if (page == null) drawRight(); }
 
-    void dispose() { if (legacy != null) { legacy.stop(); legacy = null; } }
+    private TextView displayStats;
+    private final Runnable updateDisplay=new Runnable(){
+        public void run(){
+            TextView row=displayStats;
+            if(row==null) return;
+            if(row.isShown() && !VrActivity.isGamingForSettings()) {
+                try {
+                    boolean en=I18n.english();
+                    org.json.JSONObject stats=new org.json.JSONObject(VrActivity.nativeWidgetStats());
+                    org.json.JSONObject st=Link.I.state();
+                    int hz=st==null?0:st.optInt("macHz");
+                    String text=(en?"Headset ":"Visor ")+stats.optInt("hz")+" Hz"+
+                        (Link.I.isConnected()?" · Mac "+(hz>0?hz+" Hz":"—")+" · "+stats.optInt("received")+" "+(en?"received":"recibidos")+" · "+stats.optInt("macFps")+" FPS "+(en?"decoded":"decodificados"):"");
+                    if(!text.contentEquals(row.getText())) row.setText(text);
+                }catch (Exception e) { OsLog.fallo(e); }
+            }
+            row.postDelayed(this,1000);
+        }
+    };
+    private void stopDisplay(){
+        if(displayStats!=null)displayStats.removeCallbacks(updateDisplay);
+        displayStats=null;
+    }
+    void dispose() { stopDisplay(); if (legacy != null) { legacy.stop(); legacy = null; } }
 
     // ---------------------------------------------------------------- izquierda: secciones o resultados de búsqueda
+    int selectedTab(){ return section; }
+    int selectedOffset(){ return activeScroll==null?0:activeScroll.getScrollY(); }
+    void restoreTab(int tab,int offset){
+        section=tab;
+        activeScroll=null;
+        offsets[tab]=offset;
+        drawSide();
+        drawRight();
+    }
+
     private void drawSide() {
         list.removeAllViews();
         String q = norm(search.getText().toString());
         if (q.isEmpty()) {
             for (int i = 0; i < SECTIONS.length; i++) {
                 final int k = i;
-                list.addView(sideRow(ICONS[i], I18n.t(SECTIONS[i]), i == section && page == null, v -> { section = k; openPage(null); }));
+                list.addView(sideRow(ICONS[i], I18n.t(SECTIONS[i]), i == section, v -> { section = k; openPage(null); }));
             }
             return;
         }
@@ -191,33 +232,15 @@ final class SettingsApp {
         for (Entry e : res) {
             list.addView(sideRow(ICONS[e.section], I18n.t(e.title), false, v -> {
                 section = e.section;
-                search.setText("");
-                openPage(e.page);
+                page=e.page;
+                jumpTitle=page==null ? I18n.t(e.title) : null;
+                search.setText(""); // afterTextChanged actualiza ambos paneles una sola vez.
             }));
         }
     }
 
     private View sideRow(String icon, String name, boolean on, View.OnClickListener click) {
-        LinearLayout r = new LinearLayout(c);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(10), dp(9), dp(10), dp(9));
-        GradientDrawable b = new GradientDrawable();
-        b.setCornerRadius(dp(16));
-        b.setColor(on ? Color.argb(46, 255, 255, 255) : Color.TRANSPARENT);
-        r.setBackground(WidgetKit.hover(c, b, 16));
-        View ic = new View(c);
-        ic.setBackground(Icons.of(c, icon, 20, on ? WidgetKit.ACCENT : WidgetKit.text()));
-        r.addView(ic, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        TextView t = OsScreens.text(c, name, 15, true);
-        t.setPadding(dp(12), 0, 0, 0);
-        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
-        r.setClickable(true);
-        r.setOnClickListener(click);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(2);
-        r.setLayoutParams(lp);
-        return r;
+        return OsScreens.navRow(c,icon,name,on,click);
     }
 
     // ---------------------------------------------------------------- derecha
@@ -228,15 +251,28 @@ final class SettingsApp {
     }
 
     private void drawRight() {
+        if(activeScroll != null) offsets[activeSection]=activeScroll.getScrollY();
+        activeScroll=null;
+        stopDisplay(); energy=null;
         right.removeAllViews();
         if (legacy != null) { legacy.stop(); legacy = null; }
         if (page != null) {   // una página completa (Avanzado): con «‹ sección» arriba
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(LinearLayout.VERTICAL);
-            TextView back = OsScreens.button(c, "‹ " + I18n.t(SECTIONS[section]), false, v -> openPage(null));
-            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
-            bl.setMargins(dp(26), dp(20), 0, 0);
-            col.addView(back, bl);
+            TextView back = OsScreens.button(c, I18n.t(SECTIONS[section]), false, v -> openPage(null));
+            Ui.leadingIcon(back,"back",18,WidgetKit.text());
+            LinearLayout.LayoutParams bl = OsScreens.fullRow(c,20);
+            bl.leftMargin=dp(26);
+            LinearLayout heading=new LinearLayout(c);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            heading.addView(back);
+            String name=page.equals("games")?"Calidad de los juegos":page.equals("height")?"Tu altura":
+                    page.equals("desk")?"Video y sonido":page.equals("image")?"Imagen y filtros":"Gestos";
+            TextView title=OsScreens.text(c,I18n.t(name),22,true);
+            title.setAccessibilityHeading(true);
+            title.setPadding(dp(16),0,dp(12),0);
+            heading.addView(title,new LinearLayout.LayoutParams(0,-2,1f));
+            col.addView(heading,bl);
             legacy = new MenuUi(c, h.menuHost(), true);
             View pv = legacy.embedSettings(page);
             legacy.start();
@@ -247,91 +283,159 @@ final class SettingsApp {
         }
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(28), dp(24), dp(28), dp(24));
+        body.setPadding(dp(28), dp(4), dp(28), dp(24));
+        LinearLayout layout = new LinearLayout(c);
+        layout.setOrientation(LinearLayout.VERTICAL);
         TextView t = OsScreens.text(c, I18n.t(SECTIONS[section]), 26, true);
-        t.setPadding(dp(4), 0, 0, dp(6));
-        body.addView(t);
+        Ui.leadingIcon(t,ICONS[section],24,WidgetKit.ACCENT);
+        t.setCompoundDrawablePadding(dp(12));
+        t.setPadding(dp(32),dp(22),dp(20),dp(12));
+        t.setAccessibilityHeading(true);
+        layout.addView(t);
         switch (section) {
             case 0: general(body); break;
             case 1: mac(body); break;
             case 2: games(body); break;
-            case 3: places(body); break;
+            case 3: windows(body); break;
             case 4: hands(body); break;
-            case 5: movement(body); break;
+            case 5: comfort(body); break;
             case 6: looks(body); break;
+            case 7:
+                performance(body);
+                energy=h.history().new Card(c);
+                body.addView(energy);
+                body.addView(OsScreens.note(c,I18n.english()
+                    ?"Last 30 minutes, sampled every 30 seconds. Gaps separate pauses and power changes. Stored only in memory."
+                    :"Últimos 30 minutos, con muestras cada 30 segundos. Las pausas y los cambios de alimentación cortan la línea. Solo se guarda en memoria."));
+                boolean en=I18n.english();
+                toggle(body,I18n.t("Ahorro de batería"),en?
+                    "Manual. Outside games, requests 72 Hz, caps Mac video at 72 FPS, lowers scenery resolution and pauses shadows, window reflections and screen lighting.":
+                    "Manual. Fuera de los juegos pide 72 Hz, limita la Mac a 72 FPS, baja bastante la resolución del espacio y pausa sombras, reflejos de ventanas y luz de pantalla.",
+                    h.prefs().getBoolean("saver",false),h::setSaver);
+                break;
             default: about(body); break;
         }
         ScrollView sv = new ScrollView(c);
-        sv.setVerticalScrollBarEnabled(false);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setScrollbarFadingEnabled(false);
         sv.addView(body);
-        right.addView(sv);
+        sv.setClipToPadding(false);
+        sv.setVerticalFadingEdgeEnabled(true);
+        sv.setFadingEdgeLength(dp(14));
+        activeScroll=sv;
+        activeSection=section;
+        final int restore=offsets[section];
+        layout.addView(sv,new LinearLayout.LayoutParams(-1,0,1f));
+        right.addView(layout);
+        String jump=jumpTitle;
+        jumpTitle=null;
+        if(jump!=null || restore>0) sv.post(() -> {
+            if(activeScroll!=sv) return;
+            View row=jump==null?null:body.findViewWithTag("setting:"+jump);
+            sv.scrollTo(0,jump==null ? restore : row==null ? 0 : Math.max(0,row.getTop()-dp(14)));
+            if(row!=null) row.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
+        });
     }
 
     private void general(LinearLayout b) {
         b.addView(OsScreens.section(c, I18n.english() ? "Language" : "Idioma"));
         b.addView(OsScreens.chips(c, new String[]{"English", "Español"}, I18n.english() ? 0 : 1, k -> { I18n.setLang(k == 0 ? "en" : "es"); h.refresh(); }), OsScreens.wrap(c, 0));
-        toggle(b, I18n.t("Abrir el teclado solo"), I18n.t("Cuando tocás un lugar para escribir en la Mac."), h.prefs().getBoolean("kbAuto", true),
+        TextView title=OsScreens.section(c,VrActivity.keyboardTitle());
+        title.setTag("setting:"+VrActivity.keyboardTitle());
+        b.addView(title);
+        VrActivity.keyboardOptions(c,b,h.prefs(),this::drawRight);
+        b.addView(OsScreens.section(c,I18n.english()?"Virtual keyboard":"Teclado virtual"));
+        toggle(b, I18n.t("Abrir el teclado solo"),null, h.prefs().getBoolean("kbAuto", true),
                 on -> h.prefs().edit().putBoolean("kbAuto", on).apply());
-        toggle(b, I18n.t("Ahorro de batería"), I18n.t("Fuera de los juegos: 72 Hz, sin el passthrough de Meta (el lugar se ve entero), una cámara para las manos y el lugar con un poco menos de detalle. Los juegos no cambian."), h.prefs().getBoolean("saver", true),
-                on -> h.setSaver(on));
-        toggle(b, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi)."), h.prefs().getBoolean("cableOnly", false),
+        b.addView(OsScreens.section(c,I18n.english()?"Power and connection":"Energía y conexión"));
+        toggle(b, I18n.t("Solo por cable USB-C"),null, h.prefs().getBoolean("cableOnly", false),
                 on -> { h.prefs().edit().putBoolean("cableOnly", on).apply(); h.menuHost().setCableOnly(on); });
         b.addView(OsScreens.button(c, I18n.t("Ver los consejos otra vez"), false, x -> h.showTips()), OsScreens.wrap(c, 14));
     }
 
+    private void comfort(LinearLayout b) {
+        visualOption(b,"quietMotion",false,"Reducir movimiento","Usá fundidos al abrir ventanas y pausá las animaciones de Aurora y Órbita. La hora sigue funcionando.");
+        toggle(b,I18n.t("Reposo de lectura"),I18n.english()?"When reading, reduce scenery to 96% per axis. Power saving reduces it further.":"Al leer, el espacio baja al 96 % por eje. Con ahorro de batería baja más.",
+                h.prefs().getBoolean("readingRest",true),on->{
+                    h.prefs().edit().putBoolean("readingRest",on).apply();
+                    VrActivity.applyWorkspace(h.prefs());
+                });
+        advanced(b,new String[]{"Tu altura"},new String[]{"height"});
+    }
+
     private void mac(LinearLayout b) {
         b.addView(OsScreens.section(c, I18n.t("Calidad de la pantalla de la Mac")));
-        int w = h.prefs().getInt("deskMaxW", 2560);
-        int at = w <= 1280 ? 0 : w <= 1920 ? 1 : 2;
-        b.addView(OsScreens.chips(c, new String[]{I18n.t("Ahorro"), I18n.t("Equilibrada"), I18n.t("Máxima")}, at, k -> {
-            if (k == 0) h.setDeskQuality(1280, 60); else if (k == 1) h.setDeskQuality(1920, 60); else h.setDeskQuality(2560, 120);   // (la Mac lo baja a lo que da su pantalla: un Air, 60; un Pro, 120)
-            drawRight();
-        }), OsScreens.wrap(c, 0));
-        b.addView(OsScreens.note(c, I18n.t("Ahorro: menos Wi-Fi y menos calor. Máxima: la más nítida.")));
-        {   // la fluidez sale de la pantalla de la Mac (más rápido de lo que ella muestra no se vería)
-            org.json.JSONObject st = Link.I.state();
-            int hz = st == null ? 0 : st.optInt("macHz", 0);
-            String t = hz > 0 ? String.format(I18n.t("Tu Mac muestra hasta %d cuadros por segundo: Máxima va a %d, Ahorro y Equilibrada a %d."), hz, Math.min(hz, 120), Math.min(hz, 60))
-                    : I18n.t("Máxima va tan rápido como la pantalla de tu Mac (60 en un Air, 120 en un Pro). Ahorro y Equilibrada, a 60.");
-            b.addView(OsScreens.note(c, t));
-            if (h.prefs().getBoolean("saver", true) && hz > 72) b.addView(OsScreens.note(c, I18n.t("Con el ahorro de batería el visor queda en 72 Hz: para verlo a más, apagalo en General.")));
-        }
+        boolean en=I18n.english();
+        org.json.JSONObject st=Link.I.state();
+        int hz=st==null?0:st.optInt("macHz");
+        boolean wide=st!=null && st.optDouble("ultrawide",0)>0;
+        int fps=DeskUi.videoLimit(h.prefs());
+        if(wide) fps=Math.min(60,fps);
+        if(hz>0) fps=Math.min(fps,hz);
+        String reason=fps>=h.prefs().getInt("deskFps",60)?"":wide && fps==60?"Wide / Ultrawide":hz>0 && hz==fps?(en?"Display":"Monitor"):
+            h.prefs().getBoolean("saver",false)?I18n.t("Ahorro de batería"):
+            "";
+        b.addView(OsScreens.note(c,h.prefs().getInt("deskMaxW",2560)+" px · "+h.prefs().getInt("deskMbps",20)+" Mbps\n"+
+            (en?"Requested ":"Elegido ")+h.prefs().getInt("deskFps",60)+" FPS · "+(en?"Limit ":"Límite ")+fps+" FPS"+(reason.isEmpty()?"":" · "+reason)));
+        displayStats=OsScreens.note(c,"—");
+        b.addView(displayStats);
+        displayStats.post(updateDisplay);
+        b.addView(OsScreens.note(c,en?"Wide, Ultrawide and secondary displays cap at 60 FPS. Game settings are separate.":"Wide, Ultrawide y pantallas secundarias llegan hasta 60 FPS. Los juegos se ajustan aparte."));
         b.addView(OsScreens.section(c, I18n.t("Conexión")));
         TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.t("Conectar con la Mac"), false, v -> h.openMacApp());
         b.addView(con, OsScreens.wrap(c, 0));
-        advanced(b, new String[]{"Escritorio y ventanas", "Imagen y filtros", "Pantalla en 3D"}, new String[]{"desk", "image", "3d"});
+        advanced(b, new String[]{"Video y sonido"}, new String[]{"desk"});
     }
 
     private void games(LinearLayout b) {
+        if(!Link.I.isConnected()) b.addView(OsScreens.button(c,I18n.t("Conectar con la Mac"),false,v->h.openMacApp()),OsScreens.wrap(c,0));
+        b.addView(OsScreens.section(c,I18n.t("Rendimiento")));
+        toggle(b,I18n.t("SGSR para juegos VR"),I18n.t("Mejora la imagen al ampliarla en el visor. Requiere desactivar la codificación foveada."),
+            h.prefs().getBoolean("gameSgsr",false),on->{
+                h.prefs().edit().putBoolean("gameSgsr",on).apply();
+                h.menuHost().setSgsr(on);
+            });
         b.addView(OsScreens.note(c, I18n.t("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.")));
         advanced(b, new String[]{"Calidad de los juegos"}, new String[]{"games"});
+        VRtice.library(c,b,this::drawRight);
         if (VrActivity.isPico()) MrUi.add(c, b, h.prefs(), this::drawRight);   // (Pico: juegos en realidad mixta)
     }
 
-    private void places(LinearLayout b) {
-        b.addView(OsScreens.section(c, I18n.t("Espacio")));
-        int env = h.prefs().getInt("env", 3);
-        int[] envs = Panos.all();
-        String[] names = new String[envs.length];
-        int at = 0;
-        for (int i = 0; i < envs.length; i++) { names[i] = Panos.name(envs[i]); if (envs[i] == env) at = i; }
-        b.addView(OsScreens.chips(c, names, at, k -> { h.setEnvironment(envs[k]); drawRight(); }), OsScreens.wrap(c, 0));
-        b.addView(OsScreens.note(c, I18n.t("Grip izquierdo + joystick: cuánto del espacio se ve sobre tu cuarto.")));
-        toggle(b, I18n.t("Portal al cuarto real"), I18n.t("Dibujá un círculo alrededor de algo (por ejemplo, tu taza) y esa zona se ve hasta que lo apagues."),
-                h.portalOn(), on -> h.setPortal(on));
+    private void windows(LinearLayout b) {
+        boolean en=I18n.english();
+        b.addView(OsScreens.section(c,en?"Windows":"Ventanas"));
+        toggle(b,I18n.t("Tamaño automático"),en?"Scale windows and groups with distance":"Ajustar ventanas y grupos según la distancia",
+            h.prefs().getBoolean("distanceScale",false), on -> {
+                h.prefs().edit().putBoolean("distanceScale",on).apply();
+                VrActivity.nativeDistanceScale(on);
+            });
+        WorkspaceControls.add(c,b,h);
+        b.addView(OsScreens.section(c,en?"Cinema dimming":"Atenuación de Cine"));
+            b.addView(slider((h.prefs().getInt("focusStrength",65)-20)*100/80,value->{
+                h.prefs().edit().putInt("focusStrength",20+Math.round(value*.8f)).apply();
+                VrActivity.applyWorkspace(h.prefs());
+            }));
     }
 
     private void hands(LinearLayout b) {
-        toggle(b, I18n.t("Ver tus manos reales"), I18n.t("Sobre las ventanas y en los espacios. En tu cuarto ya se ven solas."), h.prefs().getBoolean("realHands", true),
+        boolean tracking=h.prefs().getBoolean("handTracking",true);
+        toggle(b,I18n.t("Seguimiento de manos"),I18n.english()?"Turn off to use controllers only.":"Desactivá para usar solo los controles.",tracking,on->{
+            h.prefs().edit().putBoolean("handTracking",on).apply();
+            h.menuHost().setHandTracking(on);
+        });
+        if(!tracking) return;
+        toggle(b, I18n.t("Ver tus manos reales"),null, h.prefs().getBoolean("realHands", true),
                 on -> h.setRealHands(on));
         toggle(b, I18n.t("Mirar y pellizcar"), I18n.t("Sin láser: apuntás con la vista y pellizcás para tocar (como en visionOS). En el Quest Pro sigue tus ojos; en el Quest 3, un punto al centro de lo que mirás."),
                 h.prefs().getBoolean("gazePinch", false), on -> { h.prefs().edit().putBoolean("gazePinch", on).apply(); VrActivity.nativeSetGaze(on); });
-        advanced(b, new String[]{"Manos: color y borde", "Gestos"}, new String[]{"hands", "gestures"});
+        advanced(b, new String[]{"Gestos"}, new String[]{"gestures"});
     }
 
-    private void movement(LinearLayout b) {
-        b.addView(OsScreens.note(c, I18n.t("Tu altura y cómo girar y desplazarte en los juegos y en la sala.")));
-        advanced(b, new String[]{"Tu altura", "Girar y desplazarte"}, new String[]{"height", "move"});
+    private void visualOption(LinearLayout b,String key,boolean initial,String title,String note) {
+        toggle(b,I18n.t(title),I18n.t(note),h.prefs().getBoolean(key,initial),on->{
+            h.prefs().edit().putBoolean(key,on).apply();
+            VrActivity.applyVisuals(h.prefs());
+        });
     }
 
     private void looks(LinearLayout b) {
@@ -347,7 +451,7 @@ final class SettingsApp {
             g.setShape(GradientDrawable.OVAL);
             g.setColor(WidgetKit.ACCENTS[i]);
             if (i == WidgetKit.accentIndex) g.setStroke(dp(3), WidgetKit.text());
-            dot.setBackground(g);
+            dot.setTag("exactColor"); dot.setBackground(g);
             dot.setContentDescription(I18n.t(WidgetKit.ACCENT_NAMES[i]));
             dot.setClickable(true);
             dot.setOnClickListener(v -> h.setAccent(k));
@@ -355,11 +459,28 @@ final class SettingsApp {
             if (i > 0) lp.leftMargin = dp(10);
             sw.addView(dot, lp);
         }
+        ColorEditor custom=new ColorEditor(c,WidgetKit.ACCENT,h::setAccent);
+        LinearLayout.LayoutParams wheel=new LinearLayout.LayoutParams(dp(34),dp(34));
+        wheel.leftMargin=dp(10);
+        sw.addView(custom.swatch,wheel);
         b.addView(sw, OsScreens.wrap(c, 2));
-        b.addView(OsScreens.note(c, I18n.t("El de los botones, lo elegido, el láser y el puntero.")));
+        b.addView(custom,OsScreens.wrap(c,8));
+
         b.addView(OsScreens.section(c, I18n.t("Transparencia de las ventanas")));
         b.addView(slider(Math.round((1f - (WidgetKit.opacity - 0.35f) / 0.63f) * 100), p -> h.setOpacity(0.98f - p / 100f * 0.63f)));
-        toggle(b, I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora, como un widget."), h.widgetOn("performance.js"),
+        toggle(b,I18n.t("Brillo por espacio"),null,
+            h.prefs().getBoolean("spaceDim",false),on->{
+                h.prefs().edit().putBoolean("spaceDim",on).apply();
+                VrActivity.nativeSetEnvDim(VrActivity.spaceDim(h.prefs(),h.prefs().getInt("env",3))/100f);
+            });
+        b.addView(OsScreens.section(c,I18n.t("Efectos del entorno")));
+        visualOption(b,"screenGlow",false,"Luz de la pantalla","La pantalla de la Mac ilumina el piso de los espacios. Se suspende con ahorro.");
+        visualOption(b,"lakeEcho",true,"Reflejos en el lago","En Aurora, reflejá hasta dos paneles desde 0,7 m. Se pausa en juegos y con ahorro.");
+        advanced(b,new String[]{"Imagen y filtros"},new String[]{"image"});
+    }
+
+    private void performance(LinearLayout b) {
+        toggle(b, I18n.t("Indicador de rendimiento"),null, h.widgetOn("performance.js"),
                 on -> h.setWidget("performance.js", on));
     }
 
@@ -371,6 +492,8 @@ final class SettingsApp {
         b.addView(OsScreens.button(c, I18n.t("Algo anda mal"), false, x -> h.report()), OsScreens.wrap(c, 8));
         b.addView(OsScreens.note(c, I18n.t("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).")));
         b.addView(OsScreens.button(c, I18n.t("Cerrar VRmin"), false, x -> h.quitApp()), OsScreens.wrap(c, 14));
+        Boolean guion = h.guion();
+        if (guion != null) toggle(b, I18n.t("Guion para grabar"), I18n.t("Solo lo ves vos: no sale en la grabación. Clic en el joystick derecho, sigue; en el izquierdo, vuelve."), guion, h::setGuion);
     }
 
     /** «Avanzado»: las páginas completas, plegadas al final */
@@ -379,8 +502,14 @@ final class SettingsApp {
         for (int i = 0; i < names.length; i++) {
             final String p = pages[i];
             LinearLayout r = OsScreens.row(c);
-            r.addView(OsScreens.text(c, I18n.t(names[i]), 16, true), new LinearLayout.LayoutParams(0, -2, 1f));
-            r.addView(OsScreens.text(c, "›", 20, true));
+            TextView label=OsScreens.text(c,I18n.t(names[i]),17,true);
+            String icon=p.equals("image")?"sun":p.equals("desk")?"window":ICONS[section];
+            Ui.leadingIcon(label,icon,20,WidgetKit.light?WidgetKit.text():WidgetKit.ACCENT);
+            label.setCompoundDrawablePadding(dp(12));
+            r.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            View arrow=new View(c);
+            arrow.setBackground(Icons.of(c,"chevron",18,WidgetKit.sub()));
+            r.addView(arrow,dp(20),dp(20));
             r.setClickable(true);
             r.setOnClickListener(v -> openPage(p));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -393,10 +522,14 @@ final class SettingsApp {
         LinearLayout r = OsScreens.row(c);
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(OsScreens.text(c, name, 16, true));
-        if (sub != null) { TextView s = OsScreens.text(c, sub, 13, false); s.setTextColor(WidgetKit.sub()); col.addView(s); }
+        col.setPadding(0,0,dp(14),0);
+        col.addView(OsScreens.text(c, name, 17, true));
+        if (sub != null) { TextView s = OsScreens.text(c, sub, 15, false); s.setTextColor(WidgetKit.sub()); col.addView(s,OsScreens.wrap(c,4)); }
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        r.addView(new Switch(c, on, v -> { set.accept(v); drawRight(); }), new LinearLayout.LayoutParams(dp(52), dp(30)));
+        r.setTag("setting:"+name);
+        View control = OsScreens.toggle(c, on, v -> { set.accept(v); drawRight(); });
+        control.setContentDescription(name+" · "+I18n.t(on?"Sí":"No"));
+        r.addView(control,new LinearLayout.LayoutParams(dp(54),dp(32)));
         r.setClickable(true);
         r.setOnClickListener(v -> { set.accept(!on); drawRight(); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -404,36 +537,15 @@ final class SettingsApp {
         b.addView(r, lp);
     }
 
-    /** Interruptor como el de visionOS: una píldora que se llena del color de la app, con la bolita a un lado. */
-    private static final class Switch extends View {
-        private final boolean on;
-        private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        Switch(Context c, boolean on, java.util.function.Consumer<Boolean> set) {
-            super(c);
-            this.on = on;
-            setClickable(true);
-            setOnClickListener(v -> set.accept(!this.on));
-            setContentDescription(on ? I18n.t("Sí") : I18n.t("No"));
-        }
-        @Override protected void onDraw(android.graphics.Canvas cv) {
-            float w = getWidth(), hh = getHeight(), r = hh / 2;
-            pt.setColor(on ? WidgetKit.ACCENT : WidgetKit.light ? Color.argb(46, 0, 0, 0) : Color.argb(70, 255, 255, 255));
-            cv.drawRoundRect(0, 0, w, hh, r, r, pt);
-            pt.setColor(Color.WHITE);
-            float k = r - hh * 0.1f;
-            cv.drawCircle(on ? w - r : r, r, k, pt);
-        }
-    }
-
     /** Un deslizador (0 a 100): avisa al soltarlo. */
     private View slider(int value, java.util.function.IntConsumer set) {
-        android.widget.SeekBar s = new android.widget.SeekBar(c);
+        android.widget.SeekBar s = new Ui.Slider(c);
         s.setMax(100);
         s.setProgress(Math.max(0, Math.min(100, value)));
         android.content.res.ColorStateList ac = android.content.res.ColorStateList.valueOf(WidgetKit.ACCENT);
         s.setProgressTintList(ac);
         s.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
-        s.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
+        s.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(WidgetKit.track()));
         s.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar b, int p, boolean user) { }
             @Override public void onStartTrackingTouch(android.widget.SeekBar b) { }
@@ -467,6 +579,10 @@ final class SettingsApp {
                 sc += best;
             }
             if (!all || sc == 0) continue;
+            String title=norm(I18n.t(e.title));
+            if(title.equals(q)) sc+=20;
+            else if(title.startsWith(q)) sc+=9;
+            else if(title.contains(q)) sc+=5;
             int at = 0;
             while (at < score.size() && score.get(at) >= sc) at++;
             out.add(at, e); score.add(at, sc);

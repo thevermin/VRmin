@@ -21,6 +21,7 @@
 // Cámaras
 // ---------------------------------------------------------------------------
 struct CamEye {
+    bool repeating = false;
     bool ok = false;
     std::string id;
     ACameraDevice *dev = nullptr;
@@ -131,6 +132,7 @@ static bool camOpen() {
         if (st != ACAMERA_OK || !E.ses) { snprintf(g_camStatus, sizeof g_camStatus, "no se pudo empezar la cámara %s (error %d)", id, (int)st); continue; }
         st = ACameraCaptureSession_setRepeatingRequest(E.ses, nullptr, 1, &E.req, nullptr);
         if (st != ACAMERA_OK) { snprintf(g_camStatus, sizeof g_camStatus, "la cámara %s no manda imágenes (error %d)", id, (int)st); continue; }
+        E.repeating = true;
         E.ok = true;
         found++;
     }

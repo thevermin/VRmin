@@ -21,6 +21,9 @@ cd quest-app
 gradle assembleRelease
 ```
 
+The five spaces that are downloaded (see [docs/espacios.md](espacios.md)) are left out of the APK; add `-PvrminLab=true` for a
+test app that includes them and installs next to VRmin.
+
 Without a store key the APK is signed with your local Android debug key. Install it with
 `adb install -r app/build/outputs/apk/release/*.apk`.
 

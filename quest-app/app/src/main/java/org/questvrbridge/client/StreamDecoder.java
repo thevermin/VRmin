@@ -9,6 +9,10 @@ import java.nio.ByteBuffer;
 
 /** Decodifica un video H.264 de la Mac (escritorio o una ventana) directo a una superficie de la pantalla. */
 final class StreamDecoder {
+    private final boolean secondary;
+    StreamDecoder() { this(false); }
+    StreamDecoder(boolean secondary) { this.secondary=secondary; }
+    static final java.util.concurrent.atomic.AtomicLong skipped = new java.util.concurrent.atomic.AtomicLong();
     interface Host { void requestKey(); void onSize(int w, int h); }
 
     private final Object lock = new Object();
@@ -19,6 +23,10 @@ final class StreamDecoder {
     private volatile boolean needKey = true;
     private long pts = 0, lastAsk = 0;
 
+    private boolean paused;
+    void pauseStream() { synchronized(lock) { paused=true; close(); } }
+    void resumeStream() { synchronized(lock) { paused=false; } }
+
     private boolean sizeOnly;   // lo decodifica el código nativo: acá solo el tamaño
 
     void attach(Surface s, Host h) { attach(s, h, false); }
@@ -27,7 +35,7 @@ final class StreamDecoder {
     void reset() { synchronized (lock) { close(); } }
 
     private void close() {
-        if (codec != null) { try { codec.stop(); } catch (Exception ignored) { } codec.release(); codec = null; }
+        if (codec != null) { try { codec.stop(); } catch (Exception ignored) { } try { codec.release(); } catch (Exception ignored) { } codec = null; }
         cw = ch = 0;
         needKey = true;
     }
@@ -43,7 +51,7 @@ final class StreamDecoder {
     void feed(byte[] p, int off, int len, boolean key, int w, int h) {
         if (w < 64 || h < 64) return;
         synchronized (lock) {
-            if (surface == null) return;
+            if (paused || (!sizeOnly && surface == null)) return;
             if (sizeOnly) {
                 if (w != cw || h != ch) { cw = w; ch = h; if (host != null) host.onSize(w, h); }
                 return;
@@ -54,7 +62,7 @@ final class StreamDecoder {
                     MediaFormat f = MediaFormat.createVideoFormat("video/avc", w, h);
                     f.setInteger("low-latency", 1);
                     f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
-                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120);
+                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, secondary ? 30 : 120);
                     f.setInteger(MediaFormat.KEY_PRIORITY, 0);
                     codec = MediaCodec.createDecoderByType("video/avc");
                     codec.configure(f, surface, null, 0);
@@ -65,7 +73,7 @@ final class StreamDecoder {
                     new Thread(() -> drain(c), "qvb-video").start();
                 } catch (Exception e) {
                     Log.e("QVB2D", "Decodificador: " + e);
-                    codec = null;
+                    close();
                     return;
                 }
                 askKey();
@@ -91,8 +99,18 @@ final class StreamDecoder {
         while (true) {
             synchronized (lock) { if (codec != c) return; }
             try {
-                int idx = c.dequeueOutputBuffer(info, 10000);
-                if (idx >= 0) c.releaseOutputBuffer(idx, true);
+                int idx = c.dequeueOutputBuffer(info, secondary ? 50000 : 10000);
+                if (idx >= 0) {
+                    // Drop stale presentation only, preserving all H.264 reference frames.
+                    if (secondary) for(int n=0;n<3;n++) {
+                        int newer=c.dequeueOutputBuffer(info,0);
+                        if(newer<0) break;
+                        c.releaseOutputBuffer(idx,false);
+                        skipped.incrementAndGet();
+                        idx=newer;
+                    }
+                    c.releaseOutputBuffer(idx,true);
+                }
             } catch (Exception e) {
                 return;
             }

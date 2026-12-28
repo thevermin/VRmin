@@ -4,7 +4,7 @@
 
 # VRmin
 
-**Play your SteamVR games on a Mac. Streamed to your Meta Quest.**
+**Play your SteamVR games on a Mac. Bring your Mac into your Meta Quest.**
 
 Free and open source · Apple Silicon Mac + Meta Quest + Steam · Windows and Linux PC (beta)
 
@@ -26,6 +26,9 @@ Macs can't run SteamVR games. VRmin makes it happen: it runs the **Windows versi
 Mac (using Wine and a Metal translation layer), and streams the picture to your **Meta Quest** over Wi‑Fi, with your
 head and hand movements going back the other way.
 
+Since 0.65 the Quest app is also a place to be in (**VRmin OS**): your Mac's windows floating around you, one mouse for
+everything, and spaces with their own light, weather and sound.
+
 There are also early **Windows** and **Linux** versions (beta) that stream the Steam VR games on your PC to the Quest
 in the same way: see [Windows and Linux (beta)](#windows-and-linux-beta).
 
@@ -46,21 +49,24 @@ PC. Games made for other controllers (like The Lab or DOOM VFR) open with SteamV
 
 <img src="docs/media/library.jpg" alt="Your SteamVR library inside VRmin" width="640">
 
-### 🖥️ Your Mac in your room
-Your whole desktop, or any single window, floating wherever you want. Watch, browse and work on a giant screen.
+### 🖥️ Your Mac's windows, on their own
+Drag a window past the edge of your Mac's screen and it floats in the headset. Snap windows together, curve them, save
+your layouts, or add a virtual monitor. Your Mac's screen can be normal, wide or ultrawide, and one mouse and keyboard
+work everywhere: your Mac, its windows, and VRmin's own apps (Browser, Notes, Files, Photos, Music).
 
 <img src="docs/media/desktop.gif" alt="Mac windows floating in VR" width="640">
 
 ### ✋ Your real hands, over every window
-Hand tracking with your real (passthrough) hands, so you always see what you're doing. Controllers are always visible
-too. Touch windows directly, or point with the laser.
+Hand tracking with your real (passthrough) hands, so you always see what you're doing. Your real keyboard shows up when
+you type. Touch windows directly, or pinch from a distance.
 
 <img src="docs/media/hands.gif" alt="Real hands over the Mac's windows" width="640">
 
-### 🌌 Pick your room
-A living room, space, a cinema… or mixed reality with your real desk still there.
+### 🌌 Six spaces, at any time of day
+**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city** and **Rainy studio**, made for VRmin, with
+their own sound. Your windows reflect on the water and the glass. Mix any of them with your real room.
 
-<img src="docs/media/rooms.gif" alt="Choosing a virtual room" width="640">
+<img src="docs/media/spaces.jpg" alt="Southern Lights, Orbit, Valley cave, Siroco, Neon city and Rainy studio" width="800">
 
 ### ⚙️ Game settings without leaving the game
 Quality, sharpness, frame rate, codec and more, per game, from a menu inside VR.
@@ -82,7 +88,8 @@ Put the Quest on your monitor: it tracks you with its cameras while the game sho
 - **Direct GPU copy**: game frames go from the game to the video encoder without leaving the GPU
 - **Foveated encoding**: sharper in the center, where you look
 - **Controller vibration** in your games, and soft taps in VRmin's own menus
-- **Your Mac's sound** in the headset, and the **headset keyboard** types on your Mac
+- **Your Mac's sound** in the headset, **shared clipboard**, and the **headset keyboard** types on your Mac
+- **Encrypted connection** between your Mac and your Quest
 - **Your microphone in games**: the Quest's own, or any microphone on your Mac
 - **Simple quality settings**: Low, Medium, High or Ultra, with the right one for your Mac marked
 - English and Spanish
@@ -191,6 +198,11 @@ of a game are slower while it prepares its graphics.
 **Is it safe? Does it touch my games?**
 VRmin doesn't modify or redistribute game files. It downloads Wine, DXMT, OpenComposite and the official Steam
 installer on your Mac, and it doesn't collect any data.
+
+**Is the connection private?**
+Between a Mac and the Quest, yes: everything that travels between them (picture, sound, keyboard, clipboard) is encrypted
+with TLS 1.3 since 0.65, and the Quest remembers your Mac and warns you if another computer pretends to be it. The Windows
+and Linux versions aren't encrypted yet: use them only on a network you trust.
 
 **Something doesn't work.**
 Click **"Something's wrong"** in VRmin Host (it collects the logs into a .zip on your Desktop) and open an

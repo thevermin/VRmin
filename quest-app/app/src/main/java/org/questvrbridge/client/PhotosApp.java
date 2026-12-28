@@ -47,6 +47,8 @@ final class PhotosApp implements Link.PhotoSink {
         void askQuestPhotos(java.util.function.Consumer<Boolean> ok);
         /** Muestra la foto espacial (RGBA + profundidad, blanco = cerca) sobre ese rectángulo de la ventana; null la saca */
         void spatial(ByteBuffer rgba, int w, int h, byte[] depth, int dw, int dh, float[] rect);
+        /** Hay una foto en grande: deslizar en el trackpad sobre la ventana pasa las fotos en vez de girar las ventanas */
+        void swipes(boolean on);
     }
 
     private static final class Item {
@@ -84,6 +86,22 @@ final class PhotosApp implements Link.PhotoSink {
 
     View view() { return rootView; }
 
+    private int request;
+    private Zoom currentPhoto;
+    private ScrollView gridScroll;
+    void restyle() {
+        if(destroyed) return;
+        if(viewing>=0 && !spatial && currentPhoto!=null && currentPhoto.getParent() instanceof FrameLayout) {
+            FrameLayout page=(FrameLayout)currentPhoto.getParent();
+            if(page.getChildCount()>1) page.removeViewAt(1);
+            page.addView(topBar(),new FrameLayout.LayoutParams(dp(686),dp(52),Gravity.TOP|Gravity.CENTER_HORIZONTAL));
+        } else {
+            int y=gridScroll==null?0:gridScroll.getScrollY();
+            render();
+            ScrollView target=gridScroll;
+            if(target!=null && y>0) target.post(()->target.scrollTo(0,y));
+        }
+    }
     void destroy() {
         destroyed = true;
         if (Link.photos == this) Link.photos = null;
@@ -96,12 +114,13 @@ final class PhotosApp implements Link.PhotoSink {
     // ---------------------------------------------------------------- pestañas, filtros y grilla
     private void loadTab() {
         closeViewer();
+        int load=++request;
         if (tab == 0) {
             mac.clear();
             macNote = Link.I.isConnected() ? I18n.t("Buscando las fotos de la Mac…") : I18n.t("Conectá la Mac para ver sus fotos.");
             if (Link.I.isConnected()) {
                 try { Link.I.send(new JSONObject().put("type", "photos").put("op", "list").put("offset", 0).put("count", 600).put("mode", filter == 1 ? "fav" : "all").toString()); }
-                catch (Exception ignored) { }
+                catch (Exception e) { OsLog.fallo(e); }
             }
             render();
         } else {
@@ -110,10 +129,11 @@ final class PhotosApp implements Link.PhotoSink {
             host.askQuestPhotos(ok -> {
                 if (destroyed) return;
                 if (!ok) { questLoaded = true; render(); return; }
-                final boolean shots = filter == 1;
+                if(load!=request) return;
+                final boolean shots = filter == 1, favorites=filter==2;
                 io.execute(() -> {
-                    List<Item> l = queryQuest(shots);
-                    rootView.post(() -> { quest.clear(); quest.addAll(l); questLoaded = true; if (tab == 1 && viewing < 0) render(); });
+                    List<Item> l = queryQuest(shots,favorites);
+                    rootView.post(() -> { if(destroyed || request!=load)return; quest.clear(); quest.addAll(l); questLoaded = true; if (tab == 1 && viewing < 0) render(); });
                 });
             });
         }
@@ -122,11 +142,14 @@ final class PhotosApp implements Link.PhotoSink {
     private void render() {
         if (destroyed) return;
         cells.clear();
+        currentPhoto=null;
+        gridScroll=null;
         hole = null;
         rootView.removeAllViews();
+        host.swipes(viewing >= 0);
         if (viewing >= 0 && spatial) { rootView.addView(spatialView(), new FrameLayout.LayoutParams(-1, -1)); return; }
         View body = viewing >= 0 ? viewer() : grid();
-        rootView.addView(OsScreens.window(c, I18n.t("Fotos"), body, false), new FrameLayout.LayoutParams(-1, -1));
+        rootView.addView(OsScreens.window(c, null, body, false), new FrameLayout.LayoutParams(-1, -1));
     }
 
     private View grid() {
@@ -134,16 +157,20 @@ final class PhotosApp implements Link.PhotoSink {
         col.setOrientation(LinearLayout.VERTICAL);
         // arriba: Mac · Quest en el medio, y a la derecha el filtro
         FrameLayout top = new FrameLayout(c);
+        TextView heading=OsScreens.text(c,I18n.t("Fotos"),24,true);
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(dp(14),0,0,0);
+        top.addView(heading,new FrameLayout.LayoutParams(-2,-2,Gravity.START|Gravity.CENTER_VERTICAL));
         top.addView(OsScreens.chips(c, new String[]{"Mac", "Quest"}, tab, k -> { if (k != tab) { tab = k; filter = 0; loadTab(); } }),
                 new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        String[] fs = tab == 0 ? new String[]{I18n.t("Todas"), I18n.t("Favoritas")} : new String[]{I18n.t("Todas"), I18n.t("Capturas")};
+        String[] fs = tab == 0 ? new String[]{I18n.t("Todas"), I18n.t("Favoritas")} : new String[]{I18n.t("Todas"), I18n.t("Capturas"),"♥"};
         top.addView(OsScreens.chips(c, fs, filter, k -> { if (k != filter) { filter = k; loadTab(); } }),
                 new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
         col.addView(top, new LinearLayout.LayoutParams(-1, -2));
         List<Item> list = items();
         if (list.isEmpty()) {
             String n = tab == 0 ? macNote : !questLoaded ? I18n.t("Buscando las fotos del Quest…")
-                    : filter == 1 ? I18n.t("No hay capturas en el Quest.") : I18n.t("No hay fotos en el Quest (o falta el permiso).");
+                    : filter==2?I18n.t("Todavía no marcaste ninguna favorita."): filter == 1 ? I18n.t("No hay capturas en el Quest.") : I18n.t("No hay fotos en el Quest (o falta el permiso).");
             TextView t = text(n, 15, true);
             t.setGravity(Gravity.CENTER);
             col.addView(t, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -204,7 +231,8 @@ final class PhotosApp implements Link.PhotoSink {
         }
         if (r != null) fillRow(r, inRow);
         ScrollView sv = new ScrollView(c);
-        sv.setVerticalScrollBarEnabled(false);
+        gridScroll=sv;
+        OsScreens.scrollCue(sv);
         sv.addView(rows);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, 0, 1f);
         sl.topMargin = dp(6);
@@ -230,7 +258,7 @@ final class PhotosApp implements Link.PhotoSink {
                     try {
                         Bitmap b = c.getContentResolver().loadThumbnail(questUri(id), new Size(360, 360), null);
                         rootView.post(() -> gotThumb(k, b));
-                    } catch (Exception ignored) { }
+                    } catch (Exception e) { OsLog.fallo(e); }
                 });
             } else fromMac.add(k);
         }
@@ -244,6 +272,10 @@ final class PhotosApp implements Link.PhotoSink {
     private void gotThumb(String key, Bitmap b) {
         if (b == null) return;
         thumbs.put(key, b);
+        if(currentPhoto!=null) {
+            if(currentPhoto.b==null && key.equals(viewKey())) currentPhoto.b=big=b;
+            if(currentPhoto.swipe!=0 || key.equals(viewKey())) currentPhoto.invalidate();
+        }
         ImageView iv = cells.get(key);
         if (iv != null) iv.setImageBitmap(b);
     }
@@ -267,7 +299,7 @@ final class PhotosApp implements Link.PhotoSink {
                         d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
                     });
                     rootView.post(() -> gotBig(key, b));
-                } catch (Exception ignored) { }
+                } catch (Exception e) { OsLog.fallo(e); }
             });
         } else sendOp("full", key, null);
         if (spatial) askDepth();   // (si estabas viendo fotos espaciales, la siguiente también)
@@ -278,8 +310,31 @@ final class PhotosApp implements Link.PhotoSink {
     private void gotBig(String key, Bitmap b) {
         if (!key.equals(viewKey()) || b == null) return;
         big = b;
-        render();
+        if(!spatial && currentPhoto!=null) {
+            currentPhoto.b=b;
+            currentPhoto.clamp();
+            currentPhoto.invalidate();
+        } else render();
         if (spatial && key.startsWith("q:") && !key.equals(depthOf)) askDepth();   // (la del Quest se manda entera a la Mac)
+    }
+
+    /** Dos dedos a los costados en el trackpad: la foto sigue a los dedos y, al parar, pasa a la otra o vuelve a su lugar */
+    private float slid;
+    private boolean slidDone;
+    private final Runnable slideEnd = () -> {
+        if (currentPhoto != null && !slidDone) currentPhoto.release();
+        slid = 0; slidDone = false;
+    };
+    void slide(float dx) {
+        if (viewing < 0 || destroyed) return;
+        rootView.removeCallbacks(slideEnd);
+        rootView.postDelayed(slideEnd, 130);   // (sin eventos: soltaste)
+        if (slidDone) return;                  // (lo que queda del envión no pasa otra foto)
+        if (currentPhoto != null) slidDone = currentPhoto.slide(dx * 1.6f);
+        else if (Math.abs(slid += dx) > 90 && items().size() > 1) {   // (espacial: de una foto a la otra)
+            slidDone = true;
+            open((viewing + (slid < 0 ? 1 : -1) + items().size()) % items().size());
+        }
     }
 
     private void closeViewer() {
@@ -289,9 +344,12 @@ final class PhotosApp implements Link.PhotoSink {
 
     private View viewer() {
         FrameLayout f = new FrameLayout(c);
-        Zoom z = new Zoom(c, big, dir -> open(viewing + dir));
-        f.addView(z, new FrameLayout.LayoutParams(-1, -1));
-        f.addView(topBar(), new FrameLayout.LayoutParams(-1, dp(40), Gravity.TOP));
+        Zoom z = new Zoom(c,big);
+        currentPhoto=z;
+        FrameLayout.LayoutParams photo=new FrameLayout.LayoutParams(-1,-1);
+        photo.topMargin=dp(60);
+        f.addView(z,photo);
+        f.addView(topBar(),new FrameLayout.LayoutParams(dp(686),dp(52),Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         return f;
     }
 
@@ -308,10 +366,20 @@ final class PhotosApp implements Link.PhotoSink {
         TextView t = text(when + "   " + (viewing + 1) + " / " + items().size(), 14, true);
         t.setGravity(Gravity.CENTER);
         bar.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (tab == 0) {
+        if(items().size()>1 && !spatial) {
+            for(int dir:new int[]{-1,1}) {
+                View key=HomeUi.round(c,dir<0?"prev":"next",40,WidgetKit.track(),WidgetKit.text(),false,v->{
+                    if(currentPhoto!=null) currentPhoto.settle(dir);
+                });
+                key.setContentDescription(dir<0?I18n.t("Atrás"):(I18n.english()?"Next":"Siguiente"));
+                bar.addView(key,dp(40),dp(40));
+            }
+        }
+        {
             View h = HomeUi.round(c, it.fav ? "heartFull" : "heart", 40, Color.argb(70, 30, 30, 34), Color.WHITE, false, v -> {
                 it.fav = !it.fav;
-                try { Link.I.send(new JSONObject().put("type", "photos").put("op", "fav").put("pid", it.key).put("on", it.fav).toString()); } catch (Exception ignored) { }
+                if(tab==1) c.getSharedPreferences("photos.fav",0).edit().putBoolean(it.key,it.fav).apply();
+                else try { Link.I.send(new JSONObject().put("type", "photos").put("op", "fav").put("pid", it.key).put("on", it.fav).toString()); } catch (Exception ignored) { }
                 render();
             });
             h.setContentDescription(I18n.t("Favorita"));
@@ -327,10 +395,13 @@ final class PhotosApp implements Link.PhotoSink {
         GradientDrawable g = new GradientDrawable();
         g.setColor(spatial ? WidgetKit.ACCENT : Color.argb(70, 30, 30, 34));
         g.setCornerRadius(dp(20));
-        sp.setBackground(g);
+        sp.setSelected(spatial);
+        sp.setBackground(WidgetKit.hover(c,g,20));
         sp.setPadding(dp(16), 0, dp(16), 0);
         sp.setOnClickListener(v -> toggleSpatial());
         bar.addView(sp, new LinearLayout.LayoutParams(-2, dp(40)));
+        bar.setBackground(Ui.glass(c,26,245));
+        bar.setPadding(dp(6),dp(6),dp(6),dp(6));
         return bar;
     }
 
@@ -366,19 +437,12 @@ final class PhotosApp implements Link.PhotoSink {
         FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -1);
         hl.topMargin = dp(60);
         f.addView(h, hl);
-        View bar = topBar();
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.argb(110, 30, 30, 34));
-        g.setCornerRadius(dp(26));
-        bar.setBackground(g);
-        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
-        f.addView(bar, new FrameLayout.LayoutParams(dp(560), dp(52), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        f.addView(topBar(), new FrameLayout.LayoutParams(dp(560), dp(52), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         boolean ready = depthPx != null && depthOf != null && depthOf.equals(viewKey()) && big != null;
         if (!ready) {
             TextView w = text(Link.I.isConnected() ? I18n.t("Preparando la foto espacial…") : I18n.t("Conectá la Mac para ver fotos espaciales."), 15, false);
             w.setGravity(Gravity.CENTER);
-            GradientDrawable wg = new GradientDrawable();
-            wg.setColor(Color.argb(150, 30, 30, 34));
+            GradientDrawable wg = WidgetKit.panel(c);
             wg.setCornerRadius(dp(20));
             w.setBackground(wg);
             w.setPadding(dp(18), dp(10), dp(18), dp(10));
@@ -541,10 +605,10 @@ final class PhotosApp implements Link.PhotoSink {
             JSONObject o = new JSONObject().put("type", "photos").put("op", op).put("pid", pid);
             if (data != null) o.put("data", data);
             Link.I.send(o.toString());
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
     }
 
-    private List<Item> queryQuest(boolean screenshotsOnly) {
+    private List<Item> queryQuest(boolean screenshotsOnly,boolean favorites) {
         List<Item> out = new ArrayList<>();
         String sel = screenshotsOnly ? MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?" : null;
         String[] args = screenshotsOnly ? new String[]{"%Screenshots%"} : null;
@@ -553,9 +617,11 @@ final class PhotosApp implements Link.PhotoSink {
                 sel, args, MediaStore.Images.Media.DATE_ADDED + " DESC")) {
             while (cu != null && cu.moveToNext() && out.size() < 600) {
                 long taken = cu.getLong(1);
-                out.add(new Item("q:" + cu.getLong(0), taken > 0 ? taken / 1000 : cu.getLong(2), false));
+                String key="q:"+cu.getLong(0);
+                boolean fav=c.getSharedPreferences("photos.fav",0).getBoolean(key,false);
+                if(!favorites || fav) out.add(new Item(key,taken>0?taken/1000:cu.getLong(2),fav));
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
         return out;
     }
 
@@ -570,7 +636,7 @@ final class PhotosApp implements Link.PhotoSink {
     private TextView text(String s, float sp, boolean quiet) {
         TextView t = new TextView(c);
         t.setText(s);
-        t.setTextColor(quiet ? WidgetKit.sub() : Color.WHITE);
+        t.setTextColor(quiet ? WidgetKit.sub() : WidgetKit.text());
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         return t;
     }
@@ -581,18 +647,51 @@ final class PhotosApp implements Link.PhotoSink {
      * La foto en grande: deslizar a los costados pasa a la siguiente o la anterior; doble toque, pellizcar o la rueda
      * hacen zoom; con zoom, arrastrar la mueve.
      */
-    private static final class Zoom extends View {
-        private final Bitmap b;
-        private final java.util.function.IntConsumer flip;
+    private final class Zoom extends View {
+        private Bitmap b;
+        private android.animation.ValueAnimator motion;
+        private int adjacent(int dir) {
+            int count=items().size();
+            return count<2 || viewing<0 ? -1 : (viewing+dir+count)%count;
+        }
+        private Bitmap neighbor(int dir) {
+            int i=adjacent(dir);
+            return i<0?null:thumbs.get(items().get(i).key);
+        }
+        private void settle(int dir) {
+            if(motion!=null || getWidth()==0) return;
+            final int next=dir==0?-1:adjacent(dir);
+            if(next<0 && swipe==0) return;
+            float end=next<0?0:-dir*getWidth();
+            motion=android.animation.ValueAnimator.ofFloat(swipe,end);
+            motion.setDuration(Math.max(110,Math.round(290*Math.abs(end-swipe)/getWidth())));
+            motion.setInterpolator(new android.view.animation.PathInterpolator(.2f,0f,.2f,1f));
+            motion.addUpdateListener(a->{ swipe=(float)a.getAnimatedValue(); invalidate(); });
+            motion.addListener(new android.animation.AnimatorListenerAdapter(){
+                @Override public void onAnimationEnd(android.animation.Animator a){
+                    if(motion!=a) return;
+                    motion=null;
+                    if(next>=0 && currentPhoto==Zoom.this && !destroyed && viewing>=0) open(next);
+                    else { swipe=0; invalidate(); }
+                }
+            });
+            motion.start();
+        }
+        @Override protected void onDetachedFromWindow() {
+            android.animation.ValueAnimator a=motion;
+            motion=null;
+            if(a!=null) a.cancel();
+            super.onDetachedFromWindow();
+        }
         private final Matrix m = new Matrix();
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private float scale = 1, tx, ty, swipe;
         private final GestureDetector taps;
         private final ScaleGestureDetector pinch;
 
-        Zoom(Context c, Bitmap b, java.util.function.IntConsumer flip) {
+        Zoom(Context c, Bitmap b) {
             super(c);
-            this.b = b; this.flip = flip;
+            this.b = b;
             pinch = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector d) { zoomAt(scale * d.getScaleFactor(), d.getFocusX(), d.getFocusY()); invalidate(); return true; }
             });
@@ -605,7 +704,7 @@ final class PhotosApp implements Link.PhotoSink {
                 }
                 @Override public boolean onScroll(MotionEvent a, MotionEvent e, float dx, float dy) {
                     if (pinch.isInProgress()) return true;
-                    if (scale > 1.05f) { tx -= dx; ty -= dy; clamp(); } else swipe -= dx;
+                    if (scale > 1.05f) { tx -= dx; ty -= dy; clamp(); } else swipe=Math.max(-getWidth(),Math.min(getWidth(),swipe-dx));
                     invalidate();
                     return true;
                 }
@@ -631,14 +730,28 @@ final class PhotosApp implements Link.PhotoSink {
             tx = Math.max(-mx, Math.min(mx, tx)); ty = Math.max(-my, Math.min(my, ty));
         }
 
+        /** true si ya pasó de foto */
+        boolean slide(float dx) {
+            if (motion != null) return true;
+            if (scale > 1.05f) { tx += dx; clamp(); invalidate(); return false; }
+            swipe = Math.max(-getWidth(), Math.min(getWidth(), swipe + dx));
+            invalidate();
+            if (Math.abs(swipe) < getWidth() * .32f) return false;
+            settle(swipe < 0 ? 1 : -1);
+            return true;
+        }
+        void release() {
+            if (motion == null && scale <= 1.05f) settle(Math.abs(swipe) > getWidth() * .10f ? (swipe < 0 ? 1 : -1) : 0);
+        }
+
         @Override public boolean onTouchEvent(MotionEvent e) {
+            if(motion!=null) return true;
             pinch.onTouchEvent(e);
             taps.onTouchEvent(e);
             if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                // (después de terminar con este toque: cambiar de foto rearma la pantalla, y hacerlo durante el toque cerraba la app)
-                if (scale <= 1.05f && Math.abs(swipe) > getWidth() * 0.15f) { final int dir = swipe < 0 ? 1 : -1; post(() -> flip.accept(dir)); }
-                swipe = 0;
-                invalidate();
+                boolean change=e.getActionMasked()==MotionEvent.ACTION_UP && scale<=1.05f &&
+                    Math.abs(swipe)>Math.max(40,getWidth()*.10f);
+                settle(change?(swipe<0?1:-1):0);
             }
             return true;
         }
@@ -655,6 +768,16 @@ final class PhotosApp implements Link.PhotoSink {
         }
 
         @Override protected void onDraw(Canvas cv) {
+            if(swipe!=0) {
+                int dir=swipe<0?1:-1;
+                Bitmap other=neighbor(dir);
+                if(other!=null) {
+                    float f=Math.min(getWidth()/(float)other.getWidth(),getHeight()/(float)other.getHeight());
+                    float x=swipe+dir*getWidth()+(getWidth()-f*other.getWidth())*.5f;
+                    float y=(getHeight()-f*other.getHeight())*.5f;
+                    cv.drawBitmap(other,null,new android.graphics.RectF(x,y,x+f*other.getWidth(),y+f*other.getHeight()),paint);
+                }
+            }
             if (b == null) return;
             float fit = Math.min(getWidth() / (float) b.getWidth(), getHeight() / (float) b.getHeight()) * scale;
             m.reset();

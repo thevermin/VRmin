@@ -35,6 +35,8 @@ final class Loading {
     interface Host {
         /** Crea el panel de la pantalla de carga (y le pone la vista de build) o lo cierra. */
         void loadingPanel(boolean on);
+        /** Por dónde corre la barrita, que dibuja la parte nativa (de 0 a 1 en el panel; todo 0: no se ve). */
+        void loadingBar(float x, float y, float w, float h);
         void nativeLoading(boolean on);
     }
 
@@ -53,7 +55,6 @@ final class Loading {
     private TextView name, status, tip, sub;
     private ImageView cover;
     private View bar;
-    private android.animation.Animator barAnim, sepAnim;   // (se cortan al cerrar la pantalla de carga)
     private final List<String> tips = new ArrayList<>();
     private int tipAt = 0;
 
@@ -122,6 +123,7 @@ final class Loading {
         phase = FAILED;
         setStatus(msg);
         if (bar != null) bar.setVisibility(View.INVISIBLE);
+        placeBar();
         ui.postDelayed(() -> { if (phase == FAILED) end(); }, 12_000);
     }
 
@@ -131,9 +133,7 @@ final class Loading {
         ui.removeCallbacksAndMessages(null);
         host.nativeLoading(false);
         host.loadingPanel(false);
-        if (barAnim != null) barAnim.cancel();
-        if (sepAnim != null) sepAnim.cancel();
-        barAnim = sepAnim = null;
+        host.loadingBar(0, 0, 0, 0);
         ctx = null; name = null; status = null; sub = null; tip = null; cover = null; bar = null;
     }
 
@@ -155,16 +155,17 @@ final class Loading {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(dp16 * 2, dp16 * 2, dp16 * 2, dp16 + dp16 / 2);
-        // sin fondo: solo la portada, el nombre, el estado y los consejos flotando en el vacío
+        card.setBackground(Ui.glass(c,36,240));
         root.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         cover = new ImageView(c);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         cover.setClipToOutline(true);
         GradientDrawable ph = new GradientDrawable();
-        ph.setColor(Color.argb(40, 230, 168, 74));
+        ph.setColor(Ui.ACCENT_SEL);
         ph.setCornerRadius(Ui.rad(c, 16));
         cover.setBackground(ph);
+        cover.setClipToOutline(true);
         card.addView(cover, new LinearLayout.LayoutParams(Ui.dp(c, 460), Ui.dp(c, 215)));
 
         name = Ui.label(c, "", 30, Ui.TEXT, true);
@@ -180,33 +181,14 @@ final class Loading {
         tb.setColor(Color.argb(40, 255, 255, 255));
         tb.setCornerRadius(Ui.dp(c, 3));
         track.setBackground(tb);
-        bar = new View(c);
-        GradientDrawable bb = new GradientDrawable();
-        bb.setColor(Ui.ACCENT);
-        bb.setCornerRadius(Ui.dp(c, 3));
-        bar.setBackground(bb);
         final int trackW = Ui.dp(c, 260);
-        track.addView(bar, new FrameLayout.LayoutParams(trackW, Ui.dp(c, 5)));
-        track.setClipChildren(true);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(trackW, Ui.dp(c, 5));
         tlp.topMargin = dp16;
         card.addView(track, tlp);
-        // La barrita barre de izquierda a derecha: la punta sale primero y la cola la alcanza (con aceleración suave)
-        bar.setPivotX(0);
-        final View b = bar;
-        if (barAnim != null) barAnim.cancel();
-        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f);
-        a.setDuration(1400);
-        a.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        a.setInterpolator(new android.view.animation.LinearInterpolator());
-        a.addUpdateListener(an -> {
-            float u = (float) an.getAnimatedValue();
-            float h = smooth(Math.min(1f, u * 1.25f)), t = smooth(Math.max(0f, Math.min(1f, u * 1.25f - 0.25f)));
-            b.setTranslationX(t * trackW);
-            b.setScaleX(Math.max(0.001f, h - t));
-        });
-        a.start();
-        barAnim = a;
+        // La barrita que corre por ese carril la dibuja la parte nativa, encima. Animada acá, el panel entero se volvía a
+        // dibujar y a copiar en cada cuadro del visor durante todo el rato que tarda en abrir un juego
+        bar = track;
+        track.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeBar());
 
         status = Ui.label(c, "", 19, Ui.TEXT2, false);
         status.setGravity(Gravity.CENTER);
@@ -226,19 +208,11 @@ final class Loading {
         tipBox.setPadding(dp16 + dp16 / 2, dp16, dp16 / 2, dp16);
         // (sin caja: una línea ámbar finita arriba separa el consejo)
         View sep = new View(c);
-        sep.setBackgroundColor(Color.argb(90, 230, 168, 74));
+        sep.setBackgroundColor(Ui.ACCENT_SEG);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(Ui.dp(c, 120), Ui.dp(c, 1));
         slp.gravity = Gravity.CENTER_HORIZONTAL;
         slp.bottomMargin = dp16 / 2;
         card.addView(sep, slp);
-        android.animation.ObjectAnimator br = android.animation.ObjectAnimator.ofFloat(sep, "alpha", 0.45f, 1f);   // (respira)
-        br.setDuration(1600);
-        br.setRepeatMode(android.animation.ValueAnimator.REVERSE);
-        br.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        br.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
-        br.start();
-        if (sepAnim != null) sepAnim.cancel();
-        sepAnim = br;
         LinearLayout tipText = new LinearLayout(c);
         tipText.setOrientation(LinearLayout.VERTICAL);
         tipText.addView(Ui.label(c, I18n.t("Consejo"), 14, Ui.ACCENT_TEXT, true));
@@ -279,10 +253,20 @@ final class Loading {
         status.setText(st);
         sub.setText("");
         bar.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
+        placeBar();
         loadCover(gameId);
     }
 
-    private static float smooth(float x) { return x * x * x * (x * (6 * x - 15) + 10); }
+    /** Dónde está el carril en el panel (de 0 a 1), para la parte nativa; todo 0: sin barrita */
+    private void placeBar() {
+        if (bar == null) return;
+        View root = bar.getRootView();
+        if (bar.getVisibility() != View.VISIBLE || bar.getWidth() == 0 || root.getWidth() == 0) { host.loadingBar(0, 0, 0, 0); return; }
+        int[] at = new int[2];
+        bar.getLocationInWindow(at);
+        float w = root.getWidth(), h = root.getHeight();
+        host.loadingBar(at[0] / w, at[1] / h, bar.getWidth() / w, bar.getHeight() / h);
+    }
 
     private final Runnable tipTick = () -> { nextTip(); scheduleTip(); };
     private void scheduleTip() { ui.removeCallbacks(tipTick); ui.postDelayed(tipTick, TIP_MS); }
@@ -315,7 +299,7 @@ final class Loading {
                     Bitmap bm = BitmapFactory.decodeStream(in);
                     if (bm != null) into.post(() -> { if (appId.equals(into.getTag())) into.setImageBitmap(bm); });
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
         }).start();
     }
 

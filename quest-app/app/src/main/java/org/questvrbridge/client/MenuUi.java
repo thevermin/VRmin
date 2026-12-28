@@ -118,12 +118,11 @@ final class MenuUi implements Link.Listener {
     private long pairOkUntil = 0;
     private TextView vrButton;
     // Ajustes rápidos: íconos arriba de todo en Ajustes (como el centro de control del iPhone)
-    static final String[] QUICK_IDS = {"front", "hands", "portal", "keyboard", "move", "palm", "hud", "cable", "rec"};
-    static final String[] QUICK_NAMES = {"Al frente", "Manos reales", "Portal", "Teclado", "Moverte con las manos", "Menú en la mano", "Rendimiento", "Solo cable", "Grabar"};
-    static final String[] QUICK_ICONS = {"recenter", "hand", "portal", "keyboard", "move", "watch", "stats", "cable", "record"};
+    static final String[] QUICK_IDS = {"front", "hands", "portal", "keyboard", "palm", "hud", "cable", "rec"};
+    static final String[] QUICK_NAMES = {"Al frente", "Manos reales", "Portal", "Teclado", "Menú en la mano", "Rendimiento", "Solo cable", "Grabar"};
+    static final String[] QUICK_ICONS = {"recenter", "hand", "portal", "keyboard", "watch", "stats", "cable", "record"};
     static final String[] QUICK_HINTS = {"Gira la sala y las ventanas hacia donde estás mirando", "Tus manos (o tus controles) con la cámara del visor",
             "Una zona del cuarto real que dibujás con el dedo", "Abre o cierra el teclado virtual",
-            "Sin controles, la mano derecha en forma de pistola te teletransporta",
             "Abrir el menú mirando el borde de la mano", "Cuadros por segundo, Mbps y demora", "Conectarse solo por el cable USB-C",
             "Graba un video en la Mac (y el visor, si está por cable)"};
     /** Grabando (lo graba VRmin Host en la Mac). */
@@ -131,14 +130,13 @@ final class MenuUi implements Link.Listener {
     static boolean recording() { return recOn; }
     static void toggleRecording() { recOn = !recOn; Link.I.send("{\"type\":\"record\",\"on\":" + recOn + "}"); }
     private java.util.Set<String> quickItems() {
-        String sv = prefs().getString("quickItems3", "front,hands,portal,keyboard,move,hud,rec");
+        String sv = prefs().getString("quickItems3", "front,hands,portal,keyboard,hud,rec");
         return new java.util.LinkedHashSet<>(java.util.Arrays.asList(sv.isEmpty() ? new String[0] : sv.split(",")));
     }
     private boolean quickOn(String id) {
         switch (id) {
             case "hands": return prefs().getBoolean("realHands", true);
             case "portal": return portalOn;
-            case "move": return prefs().getBoolean("handMove", true);
             case "palm": return prefs().getBoolean("palmMenu", true);
             case "hud": return prefs().getBoolean("hud", false);
             case "cable": return prefs().getBoolean("cableOnly", false);
@@ -153,7 +151,6 @@ final class MenuUi implements Link.Listener {
             case "keyboard": host.toggleKeyboard(); break;
             case "hands": { boolean on = !quickOn(id); pr.edit().putBoolean("realHands", on).apply(); host.setRealHands(on); break; }
             case "portal": { portalOn = !portalOn; host.setPortal(portalOn); if (portalOn) showPortalHint(); else hidePortalHint(); break; }
-            case "move": { boolean on = !quickOn(id); pr.edit().putBoolean("handMove", on).apply(); host.setHandMove(on); break; }
             case "palm": { boolean on = !quickOn(id); pr.edit().putBoolean("palmMenu", on).apply(); host.setWatch(on); break; }
             case "hud": { boolean on = !quickOn(id); pr.edit().putBoolean("hud", on).apply(); host.setHud(on); break; }
             case "cable": { boolean on = !quickOn(id); pr.edit().putBoolean("cableOnly", on).apply(); host.setCableOnly(on); break; }
@@ -267,8 +264,8 @@ final class MenuUi implements Link.Listener {
         applyLaser();
         host.setWatch(prefs().getBoolean("palmMenu", true));   // mirar el borde de la mano abre el menú
         host.setRealHands(prefs().getBoolean("realHands", true));
-        host.setHandColor(prefs().getInt("handSat", 50) / 50f * 0.8f);
-        host.setEdgeSoft(prefs().getInt("edgeSoft", 60) / 100f);
+        host.setHandColor(.8f);
+        host.setEdgeSoft(.6f);
         host.setLaserNoTouch(false);   // el láser siempre toca al abrir la app (cada pantalla tiene su botón para apagarlo)
         host.setHandTracking(prefs().getBoolean("handTracking", true));
         host.set3DStrength(prefs().getInt("3dStrength", 30) / 100f);
@@ -297,6 +294,7 @@ final class MenuUi implements Link.Listener {
     View embedSettings(String page) {
         embedded = true;
         View sv = (View) content.getParent();
+        content.setPadding(dp(ctx,26),dp(ctx,10),dp(ctx,24),dp(ctx,24));
         ((ViewGroup) sv.getParent()).removeView(sv);
         tab = TAB_SET;
         setPage = page;
@@ -401,7 +399,7 @@ final class MenuUi implements Link.Listener {
         GradientDrawable pbg = Ui.glass(ctx, 40, 238);
         pbg.setStroke(dp(ctx, 1), Color.argb(60, 255, 255, 255));
         panel.setBackground(pbg);
-        panel.setElevation(dp(ctx, 30));
+        panel.setElevation(dp(ctx, 10));
         panel.setOutlineAmbientShadowColor(Color.BLACK);
         panel.setOutlineSpotShadowColor(Color.BLACK);
         panel.setClipToOutline(true);
@@ -421,11 +419,11 @@ final class MenuUi implements Link.Listener {
         };
         sideView = side;
         tabInd.setColor(Ui.ACCENT_SEL);
-        tabInd.setCornerRadius(Ui.rad(ctx, 999));
+        tabInd.setCornerRadius(dp(ctx,26));
         side.setOrientation(LinearLayout.VERTICAL);
         side.setPadding(dp(ctx, 16), dp(ctx, 28), dp(ctx, 16), dp(ctx, 18));
         GradientDrawable sbg = new GradientDrawable();
-        sbg.setColor(Color.argb(46, 0, 0, 0));
+        Theme.inset(sbg);
         { float r = Ui.rad(ctx, 40); sbg.setCornerRadii(new float[]{r, r, 0, 0, 0, 0, r, r}); }   // (igual que las esquinas del panel)
         side.setBackground(sbg);
         panel.addView(side, new LinearLayout.LayoutParams(dp(ctx, 250), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -512,7 +510,10 @@ final class MenuUi implements Link.Listener {
         if (compact) side.addView(vr);
 
         ScrollView sv = new ScrollView(ctx);
-        sv.setVerticalScrollBarEnabled(false);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setScrollbarFadingEnabled(false);
+        sv.setVerticalFadingEdgeEnabled(true);
+        sv.setFadingEdgeLength(Ui.dp(ctx,14));
         content = new LinearLayout(ctx);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(ctx, 34), dp(ctx, 30), dp(ctx, 34), dp(ctx, 30));
@@ -825,11 +826,13 @@ final class MenuUi implements Link.Listener {
     }
 
     private void header(String title, String sub) {
-        TextView h = Ui.label(ctx, title, embedded ? 24 : 34, Ui.TEXT, true);   // (en la app Ajustes nueva, más chico)
+        TextView h = Ui.label(ctx, title, embedded ? 24 : 28, Ui.TEXT, true);   // (en la app Ajustes nueva, más chico)
+        h.setAccessibilityHeading(true);
         h.setLetterSpacing(-0.01f);
         content.addView(h);
         if (sub != null) {
             TextView s = Ui.label(ctx, sub, 16, Ui.TEXT2, false);
+            s.setLineSpacing(dp(ctx,2),1f);
             s.setPadding(0, dp(ctx, 4), 0, dp(ctx, 10));
             content.addView(s);
         }
@@ -1053,7 +1056,7 @@ final class MenuUi implements Link.Listener {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(ctx, 4), 0, dp(ctx, 4));
         row.addView(Ui.label(ctx, label, 16, Ui.TEXT, true), new LinearLayout.LayoutParams(dp(ctx, 200), ViewGroup.LayoutParams.WRAP_CONTENT));
-        android.widget.SeekBar sb = new android.widget.SeekBar(ctx);
+        android.widget.SeekBar sb = new Ui.Slider(ctx);
         sb.setMax(100);
         int cur = prefs().getInt(key, def);
         sb.setProgress(cur);
@@ -1086,9 +1089,9 @@ final class MenuUi implements Link.Listener {
     private LinearLayout block(LinearLayout into) {
         LinearLayout c = new LinearLayout(ctx);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(ctx, 20), dp(ctx, 12), dp(ctx, 20), dp(ctx, 12));
+        c.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
         GradientDrawable cb = new GradientDrawable();
-        cb.setColor(Ui.FILL);
+        Theme.inset(cb);
         cb.setCornerRadius(Ui.rad(ctx, 22));
         c.setBackground(cb);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1133,11 +1136,25 @@ final class MenuUi implements Link.Listener {
 
     private void choice(LinearLayout into, String title0, String hint, String[] labels, int selected, java.util.function.IntConsumer pick, boolean alwaysOpen) {
         final String title = title0 == null ? "" : title0;
+        // Opciones cortas sin subtítulos. Mantener listas para nombres y ayudas extensas.
+        boolean compact=labels.length>=2 && labels.length<=4;
+        for(String label:labels) if(label.contains("\n") || label.length()>12) compact=false;
+        if(compact) {
+            LinearLayout group=block(into);
+            if(!title.isEmpty()) group.addView(OsScreens.text(ctx,title,17,true));
+            if(hint!=null) group.addView(Ui.label(ctx,hint,14,Ui.TEXT2,false),OsScreens.fullRow(ctx,4));
+            group.addView(OsScreens.segments(ctx,labels,selected,true,k->{
+                openChoice=null;
+                pick.accept(k);
+                redraw();
+            }),OsScreens.fullRow(ctx,title.isEmpty()?0:5));
+            return;
+        }
         boolean open = alwaysOpen || title.equals(openChoice);
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Ui.FILL);
+        Theme.inset(bg);
         bg.setCornerRadius(Ui.rad(ctx, 22));
         box.setBackground(bg);
         box.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
@@ -1146,16 +1163,19 @@ final class MenuUi implements Link.Listener {
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
+        head.setMinimumHeight(dp(ctx,46));
+        head.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
         LinearLayout txt = new LinearLayout(ctx);
         txt.setOrientation(LinearLayout.VERTICAL);
         txt.addView(Ui.label(ctx, title, 17, Ui.TEXT, true));
-        if (hint != null) txt.addView(Ui.label(ctx, hint, 13, Ui.TEXT2, false));
         head.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (!alwaysOpen) {
             head.setBackground(Ui.hoverable(ctx, 0, 16, false));
             head.setClickable(true);
             TextView val = Ui.label(ctx, selected >= 0 && selected < labels.length ? labels[selected].split("\n", 2)[0] : "", 16, open ? Ui.TEXT3 : Ui.ACCENT_TEXT, true);
+            val.setMaxWidth(dp(ctx,200));
+            val.setSingleLine(true);
+            val.setEllipsize(android.text.TextUtils.TruncateAt.END);
             val.setPadding(dp(ctx, 12), 0, dp(ctx, 8), 0);
             head.addView(val);
             ImageView chev = new ImageView(ctx);
@@ -1165,7 +1185,14 @@ final class MenuUi implements Link.Listener {
         }
         if (!title.isEmpty() || !alwaysOpen) box.addView(head);   // (sin título: solo las opciones)
 
+        if (hint!=null) {
+            TextView detail=OsScreens.text(ctx,hint,14,false);
+            detail.setTextColor(WidgetKit.sub());
+            detail.setPadding(dp(ctx,12),0,dp(ctx,12),dp(ctx,10));
+            box.addView(detail);
+        }
         if (open) {
+            if(!alwaysOpen) box.addView(OsScreens.divider(ctx));
             for (int i = 0; i < labels.length; i++) {
                 final int k = i;
                 boolean sel = i == selected;
@@ -1174,7 +1201,7 @@ final class MenuUi implements Link.Listener {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(dp(ctx, 14), dp(ctx, 9), dp(ctx, 14), dp(ctx, 9));
-                row.setBackground(Ui.hoverable(ctx, sel ? Ui.ACCENT_SEL : 0, 16, false));
+                OsScreens.selection(ctx,row,sel);
                 row.setClickable(true);
                 LinearLayout col = new LinearLayout(ctx);
                 col.setOrientation(LinearLayout.VERTICAL);
@@ -1182,7 +1209,7 @@ final class MenuUi implements Link.Listener {
                 if (parts.length > 1) col.addView(Ui.label(ctx, parts[1], 13, Ui.TEXT2, false));
                 row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 ImageView chk = new ImageView(ctx);
-                if (sel) chk.setImageDrawable(Icons.of(ctx, "check", 20, Ui.ACCENT_TEXT));
+                if (sel) chk.setImageDrawable(Icons.of(ctx, "check", 20, WidgetKit.accentInk()));
                 row.addView(chk, new LinearLayout.LayoutParams(dp(ctx, 24), dp(ctx, 24)));
                 row.setOnClickListener(v -> { openChoice = null; pick.accept(k); redraw(); });
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1196,23 +1223,6 @@ final class MenuUi implements Link.Listener {
     }
 
     /// Interruptor (encendido/apagado) como los de iPhone, en ámbar
-    private View switchView(boolean on) {
-        FrameLayout sw = new FrameLayout(ctx);
-        GradientDrawable track = new GradientDrawable();
-        track.setColor(on ? Ui.ACCENT : Color.argb(70, 255, 255, 255));
-        track.setCornerRadius(Ui.rad(ctx, 999));
-        sw.setBackground(track);
-        View thumb = new View(ctx);
-        GradientDrawable th = new GradientDrawable();
-        th.setCornerRadius(Ui.dp(ctx, 5));   // (casi cuadrado, como el resto)
-        th.setColor(Color.WHITE);
-        thumb.setBackground(th);
-        thumb.setElevation(dp(ctx, 2));
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(dp(ctx, 26), dp(ctx, 26), Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
-        tlp.setMargins(dp(ctx, 3), 0, dp(ctx, 3), 0);
-        sw.addView(thumb, tlp);
-        return sw;
-    }
 
     /// Fila con interruptor: nombre (y explicación) e interruptor a la derecha; toda la fila se puede tocar
     private static boolean portalOn = false;
@@ -1272,20 +1282,26 @@ final class MenuUi implements Link.Listener {
         if (icon == null) {
             r.setOrientation(LinearLayout.HORIZONTAL);
             r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 16), dp(ctx, 14));
-            r.setBackground(Ui.hoverable(ctx, Ui.FILL, 22, false));
+            r.setMinimumHeight(dp(ctx,48));
+            r.setPadding(dp(ctx, 14), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7));
+            GradientDrawable surface=new GradientDrawable();
+            Theme.inset(surface);
+            surface.setCornerRadius(dp(ctx,20));
+            r.setBackground(WidgetKit.hover(ctx,surface,20));
             r.setClickable(true);
             LinearLayout txt = new LinearLayout(ctx);
             txt.setOrientation(LinearLayout.VERTICAL);
             txt.addView(Ui.label(ctx, title, 17, Ui.TEXT, true));
-            if (hint != null) txt.addView(Ui.label(ctx, hint, 13, Ui.TEXT2, false));
+            if (hint != null) txt.addView(Ui.label(ctx, hint, 14, Ui.TEXT2, false),OsScreens.fullRow(ctx,4));
             r.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(ctx, 10);
             r.setLayoutParams(lp);
         }
-        r.addView(switchView(on), new LinearLayout.LayoutParams(dp(ctx, 56), dp(ctx, 32)));
-        r.setOnClickListener(v -> { set.accept(!on); redraw(); });
+        View control=OsScreens.toggle(ctx,on,value->{set.accept(value);redraw();});
+        control.setContentDescription(title);
+        r.addView(control);
+        r.setOnClickListener(v->control.performClick());
         into.addView(r);
     }
 
@@ -1294,6 +1310,8 @@ final class MenuUi implements Link.Listener {
         LinearLayout r = Ui.row(ctx, icon, title, null);
         TextView v = Ui.label(ctx, value, 15, Ui.TEXT2, false);
         v.setSingleLine(true);
+        v.setMaxWidth(dp(ctx,180));
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
         v.setPadding(dp(ctx, 12), 0, dp(ctx, 6), 0);
         r.addView(v);
         ImageView chev = new ImageView(ctx);
@@ -1318,7 +1336,10 @@ final class MenuUi implements Link.Listener {
 
     /// Arriba de cada página: «‹ Ajustes» para volver, y el título
     private void pageHeader(String title, String sub) {
-        if (embedded) { header(title, sub); return; }   // (en la app Ajustes nueva: su propia navegación)
+        if (embedded) {
+            if(sub!=null) note(content,sub);
+            return;
+        }
         TextView back = Ui.label(ctx, I18n.t("Ajustes"), 16, Ui.ACCENT_TEXT, true);
         Ui.leadingIcon(back, "back", 18, Ui.ACCENT_TEXT);
         back.setCompoundDrawablePadding(dp(ctx, 4));
@@ -1342,8 +1363,7 @@ final class MenuUi implements Link.Listener {
 
     /// Ajustes del escritorio: se mandan al conectar y cada vez que cambian (se aplican al instante)
     void sendDeskCfg() {
-        Link.I.send("{\"type\":\"deskcfg\",\"maxw\":" + prefs().getInt("deskMaxW", 2560) + ",\"fps\":" + Math.min(120, prefs().getInt("deskFps", 60))
-                + ",\"mbps\":" + prefs().getInt("deskMbps", 20) + ",\"audio\":\"" + prefs().getString("deskAudio", "mac") + "\"}");
+        DeskUi.sendCfg(ctx);
     }
 
     // Opciones (lo que se guarda y cómo se muestra)
@@ -1353,7 +1373,7 @@ final class MenuUi implements Link.Listener {
     private static final String[] MBPS_NAMES = {"40 Mbps\nBaja", "70 Mbps\nMedia", "100 Mbps\nAlta", "150 Mbps\nMuy alta", "200 Mbps\nMáxima · mejor por cable"};
     private static final String[] CODECS = {"hevc", "h264"};
     private static final String[] AUDIOS = {"quest", "mac", "both"};
-    private static final int[] D_MAXW = {1280, 1920, 2560}, D_FPS = {30, 60}, D_MBPS = {10, 20, 30, 40};
+    private static final int[] D_MAXW = {1280, 1920, 2560}, D_FPS = {30, 60, 90, 120}, D_MBPS = {10, 20, 30, 40};
     private static final String[] HAND_NAMES = {"Control remoto", "Celular", "Banana", "Lápiz"};
     /// Colores del láser (los mismos que dibuja la sala; el primero, ámbar, es el clásico)
     private static final int[] LASER_COLORS = {Color.rgb(230, 168, 74), Color.rgb(240, 240, 242), Color.rgb(89, 191, 255), Color.rgb(89, 242, 140),
@@ -1399,6 +1419,9 @@ final class MenuUi implements Link.Listener {
             row.addView(sq, lp);
         }
         b.addView(row);
+        b.addView(new ColorEditor(ctx,selected<0?selected:colors[selected],value->{
+            pick.accept(value); redraw();
+        }));
     }
     // Foveated encoding: lo que se guarda en la Mac es "nivel,centro,cx izq,cx der,cy" (el centro óptico lo mide la sala VR)
     static int fovLevel(JSONObject cfg) { try { return Integer.parseInt(cfg.optString("fov", "0").split(",")[0].trim()); } catch (Exception e) { return 0; } }
@@ -1486,14 +1509,6 @@ final class MenuUi implements Link.Listener {
         return h <= 0.5f ? 1.75f : h;
     }
     static final float[] HEIGHTS = {1.60f, 1.70f, 1.75f, 1.80f, 1.90f};
-    private static final int[] SNAPS = {15, 30, 45, 90}, TURN_SPEEDS = {60, 120, 200};
-    private static final float[] MOVE_SPEEDS = {1.2f, 2.0f, 3.2f};
-    private String moveSummary() {
-        android.content.SharedPreferences pr = prefs();
-        String t = pr.getInt("turnMode", 0) == 0 ? I18n.t("Giro por saltos de ") + pr.getInt("snapDeg", 30) + "°" : I18n.t("Giro suave");
-        int m = pr.getInt("moveMode", 0);
-        return t + " · " + I18n.t(m == 0 ? "Teletransporte" : m == 1 ? "Caminar" : "Teletransporte y caminar");
-    }
     private String heightName(float m) { return m <= 0.5f ? I18n.t("Real") : String.format(java.util.Locale.US, "%.2f m", m); }
 
     private String audioName(int i) { return I18n.t(i == 0 ? "Solo visor" : i == 1 ? "Solo Mac" : "En los dos"); }
@@ -1509,7 +1524,7 @@ final class MenuUi implements Link.Listener {
             if (selAudio < 0) { String a = cfg.optString("audio", "quest"); selAudio = a.equals("mac") ? 1 : a.equals("both") ? 2 : 0; }
             if (selFov < 0) { selFov = fovLevel(cfg); selFovC = fovSize(cfg); }
         }
-        if (setPage != null && !host.inVR() && (setPage.equals("image") || setPage.equals("hands") || setPage.equals("laser") || setPage.equals("3d") || setPage.equals("height") || setPage.equals("move"))) setPage = null;
+        if (setPage != null && !host.inVR() && (setPage.equals("image") || setPage.equals("hands") || setPage.equals("laser") || setPage.equals("3d") || setPage.equals("height"))) setPage = null;
 
         if (setPage == null) {
             header(I18n.t("Ajustes"), I18n.t("Todo se guarda solo."));
@@ -1524,16 +1539,15 @@ final class MenuUi implements Link.Listener {
             }
             content.addView(Ui.section(ctx, I18n.t("Calidad")));
             navRow("games", "gamepad", I18n.t("Juegos VR"), online ? I18n.t("Calidad y rendimiento, para todos o para cada juego") : I18n.t("Con la Mac conectada"));
-            navRow("desk", "display", I18n.t("Escritorio y ventanas"), prefs().getInt("deskMaxW", 2560) + " px · " + prefs().getInt("deskFps", 60) + " fps");
+            navRow("desk", "display", I18n.t("Video y sonido"), prefs().getInt("deskMaxW", 2560) + " px · " + prefs().getInt("deskFps", 60) + " fps");
             if (host.inVR()) {
                 content.addView(Ui.section(ctx, I18n.t("Comodidad")));
                 boolean stand = prefs().getInt("posture", prefs().getFloat("heightM", 1.75f) <= 0.5f ? 1 : 0) == 1;
-                navRow("height", "visor", I18n.t("Tu altura"), (stand ? I18n.t("De pie · ") : I18n.t("Sentado · ")) + heightName(effectiveHeight()));
-                navRow("move", "room", I18n.t("Moverte por la sala"), moveSummary());
+                navRow("height", "comfort", I18n.t("Tu altura"), (stand ? I18n.t("De pie · ") : I18n.t("Sentado · ")) + heightName(effectiveHeight()));
                 content.addView(Ui.section(ctx, I18n.t("Studio")));
                 navRow("image", "filter", I18n.t("Imagen"), I18n.t(IMG_NAMES[Math.min(IMG_NAMES.length - 1, prefs().getInt("imgPreset", 0))]));
                 navRow("hands", "hand", I18n.t("Manos"), I18n.t(prefs().getBoolean("realHands", true) ? "Manos reales" : "Solo el láser"));
-                navRow("gestures", "hand", I18n.t("Gestos"), I18n.t("Sin controles: clic, moverte y jugar con las manos"));
+                navRow("gestures", "hand", I18n.t("Gestos"), I18n.t("Sin controles: clic y juegos con las manos"));
                 navRow("laser", "sliders", I18n.t("Láser"), I18n.t(laserTouch() ? "Toca las pantallas" : "Solo el menú"));
                 toggle(content, "stats", I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora"), prefs().getBoolean("hud", false),
                         on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
@@ -1564,10 +1578,6 @@ final class MenuUi implements Link.Listener {
                 pageHeader(I18n.t("Gestos"), I18n.t("Sin controles: qué hace cada gesto, en Studio y en los juegos."));
                 note(content, I18n.t("Sin controles, apuntá con la mano y juntá el índice con el pulgar para hacer clic."));
                 if (host.inVR()) {
-                    toggle(content, null, I18n.t("Moverte con las manos"), I18n.t("Con la mano derecha en forma de pistola"),
-                            prefs().getBoolean("handMove", true), on -> { prefs().edit().putBoolean("handMove", on).apply(); host.setHandMove(on); });
-                    noteMore(content, I18n.t("Apuntá al piso y bajá el pulgar para ir ahí."), I18n.t("Moverte con las manos"),
-                            I18n.t("Sin controles, con la mano derecha en forma de pistola (índice estirado, los otros tres dedos cerrados): apuntá al piso adelante y bajá el pulgar para ir ahí; apuntá a un costado y bajá el pulgar para girar."));
                     toggle(content, null, I18n.t("Jugar con las manos (experimental)"), I18n.t("No se recomienda en juegos rápidos."),
                             prefs().getBoolean("handGestures", true), on -> { prefs().edit().putBoolean("handGestures", on).apply(); host.setHandGestures(on); });
                     noteMore(content, I18n.t("Tus manos hacen de control en los juegos."), I18n.t("Jugar con las manos (experimental)"),
@@ -1590,37 +1600,6 @@ final class MenuUi implements Link.Listener {
                     setPage = "lang";
                 }, true);
                 break;
-
-            case "move": {
-                pageHeader(I18n.t("Moverte por la sala"), I18n.t("Cómo girar y desplazarte con los joysticks (o con las manos)."));
-                android.content.SharedPreferences pr = prefs();
-                java.util.function.Consumer<Runnable> save = r -> { r.run(); host.setLocomotion(); };
-                content.addView(Ui.section(ctx, I18n.t("Girar")));
-                option(content, I18n.t("Forma de girar"), I18n.t("Joystick derecho a los costados"),
-                        new String[]{I18n.t("Por saltos\nMarea menos"), I18n.t("Suave\nComo caminar")}, pr.getInt("turnMode", 0),
-                        i -> save.accept(() -> pr.edit().putInt("turnMode", i).apply()));
-                if (pr.getInt("turnMode", 0) == 0) {
-                    option(content, I18n.t("Tamaño del salto"), null, new String[]{"15°", "30°", "45°", "90°"},
-                            indexOf(SNAPS, pr.getInt("snapDeg", 30)), i -> save.accept(() -> pr.edit().putInt("snapDeg", SNAPS[i]).apply()));
-                } else {
-                    option(content, I18n.t("Velocidad del giro"), null, new String[]{I18n.t("Lenta"), I18n.t("Normal"), I18n.t("Rápida")},
-                            indexOf(TURN_SPEEDS, pr.getInt("turnSpeed", 120)), i -> save.accept(() -> pr.edit().putInt("turnSpeed", TURN_SPEEDS[i]).apply()));
-                }
-                content.addView(Ui.section(ctx, I18n.t("Desplazarte")));
-                option(content, I18n.t("Forma de moverte"), I18n.t("Teletransporte: joystick derecho hacia atrás, apuntá y soltá. Caminar: joystick izquierdo."),
-                        new String[]{I18n.t("Teletransporte"), I18n.t("Caminar"), I18n.t("Los dos")}, pr.getInt("moveMode", 0),
-                        i -> save.accept(() -> pr.edit().putInt("moveMode", i).apply()));
-                if (pr.getInt("moveMode", 0) != 0) {
-                    int ms = 0; float cur = pr.getFloat("moveSpeed", 2.0f);
-                    for (int i = 0; i < MOVE_SPEEDS.length; i++) if (Math.abs(MOVE_SPEEDS[i] - cur) < 0.01f) ms = i;
-                    option(content, I18n.t("Velocidad al caminar"), null, new String[]{I18n.t("Lenta"), I18n.t("Normal"), I18n.t("Rápida")}, ms,
-                            i -> save.accept(() -> pr.edit().putFloat("moveSpeed", MOVE_SPEEDS[i]).apply()));
-                }
-                content.addView(Ui.section(ctx, I18n.t("Comodidad")));
-                toggle(content, null, I18n.t("Oscurecer los bordes al moverte"), I18n.t("Mientras girás o caminás de forma continua (ayuda a no marearte)"),
-                        pr.getBoolean("vignette", true), on -> save.accept(() -> pr.edit().putBoolean("vignette", on).apply()));
-                break;
-            }
 
             case "height": {
                 pageHeader(I18n.t("Tu altura"), I18n.t("Para la sala y los juegos."));
@@ -1656,7 +1635,7 @@ final class MenuUi implements Link.Listener {
                     note(content, I18n.t("Estos ajustes se guardan en la Mac: conectate a tu Mac en «Conexión» para cambiarlos."));
                     TextView go = Ui.pill(ctx, I18n.t("Ir a Conexión"));
                     go.setOnClickListener(v -> setTab(TAB_MACS));
-                    content.addView(go, wrap());
+                    if(!embedded) content.addView(go, wrap());
                     break;
                 }
                 gameAdvBlock(st, true);
@@ -1664,13 +1643,15 @@ final class MenuUi implements Link.Listener {
             }
 
             case "desk": {
-                pageHeader(I18n.t("Escritorio y ventanas"), online ? I18n.t("Se aplica al instante.") : I18n.t("Se guarda ahora y se aplica al conectarte a la Mac."));
+                pageHeader(I18n.t("Video y sonido"), online ? I18n.t("Se aplica al instante.") : I18n.t("Se guarda ahora y se aplica al conectarte a la Mac."));
+                content.addView(Ui.section(ctx,I18n.t("Imagen")));
                 option(content, I18n.t("Nitidez"), I18n.t("Ancho máximo de la imagen"), new String[]{I18n.t("1280 px\nNormal"), I18n.t("1920 px\nAlta"), I18n.t("2560 px\nMáxima")}, indexOf(D_MAXW, prefs().getInt("deskMaxW", 2560)),
                         i -> { prefs().edit().putInt("deskMaxW", D_MAXW[i]).apply(); sendDeskCfg(); });
-                option(content, I18n.t("Fluidez"), I18n.t("Cuadros por segundo"), new String[]{I18n.t("30 fps\nAhorra"), I18n.t("60 fps\nSuave")}, indexOf(D_FPS, prefs().getInt("deskFps", 60)),
+                option(content, I18n.t("Fluidez"), I18n.english()?"Mac video frame rate. The headset refresh rate is separate.":"FPS del video de la Mac. La frecuencia del visor se ajusta aparte.", new String[]{I18n.t("30 fps\nAhorra"), I18n.t("60 fps\nSuave"), "90 fps", "120 fps"}, indexOf(D_FPS, prefs().getInt("deskFps", 60)),
                         i -> { prefs().edit().putInt("deskFps", D_FPS[i]).apply(); sendDeskCfg(); });
                 option(content, I18n.t("Calidad de imagen"), null, new String[]{I18n.t("10 Mbps\nBaja"), I18n.t("20 Mbps\nMedia"), I18n.t("30 Mbps\nAlta"), I18n.t("40 Mbps\nMuy alta")}, indexOf(D_MBPS, prefs().getInt("deskMbps", 20)),
                         i -> { prefs().edit().putInt("deskMbps", D_MBPS[i]).apply(); sendDeskCfg(); });
+                content.addView(Ui.section(ctx,I18n.t("Sonido")));
                 String curA = prefs().getString("deskAudio", "mac");
                 option(content, I18n.t("Sonido de la Mac"), I18n.t("Fuera de los juegos (videos, música…)"), new String[]{audioName(0), audioName(1), audioName(2)},
                         curA.equals("quest") ? 0 : curA.equals("both") ? 2 : 1,
@@ -1680,10 +1661,6 @@ final class MenuUi implements Link.Listener {
 
             case "image": {
                 pageHeader(I18n.t("Imagen"), I18n.t("Para el escritorio, las ventanas y los juegos (los menús no cambian)."));
-                toggle(content, null, I18n.t("SGSR para juegos VR"),
-                        I18n.t("Mejora la imagen al ampliarla en el visor. Requiere desactivar la codificación foveada."),
-                        prefs().getBoolean("gameSgsr", false),
-                        on -> { prefs().edit().putBoolean("gameSgsr", on).apply(); host.setSgsr(on); });
                 int k = prefs().getInt("imgPreset", 0);
                 option(content, I18n.t("Filtro"), null, new String[]{I18n.t("Normal"), I18n.t("Vívido\nColores fuertes"), I18n.t("Cine\nCálido"), I18n.t("Nítido\nMás detalle"), I18n.t("Noche\nCansa menos la vista"), I18n.t("Personal\nA tu gusto")}, k,
                         i -> { prefs().edit().putInt("imgPreset", i).apply(); applyImage(); });
@@ -1710,10 +1687,6 @@ final class MenuUi implements Link.Listener {
                 noteMore(content, I18n.t("Puede bajar un poco el rendimiento."), I18n.t("Ver tus manos reales"),
                         I18n.t("Ver tus manos reales puede bajar un poco el rendimiento. Si notás tirones, apagalo.") + "\n\n"
                                 + I18n.t("Para que el borde de tus manos se vea suave, VRmin usa las cámaras del visor (te pide permiso una vez). Sin ese permiso se ven con el borde marcado."));
-                block(content).addView(slider(I18n.t("Color de las manos"), "handSat", 50, p -> host.setHandColor(p / 50f * 0.8f)));
-                block(content).addView(slider(I18n.t("Suavidad del borde"), "edgeSoft", 60, p -> host.setEdgeSoft(p / 100f)));
-                if (!embedded) toggle(content, null, I18n.t("Abrir el menú mirando la mano"), I18n.t("Mirá el borde de la mano, del lado del meñique, durante un momento"),
-                        prefs().getBoolean("palmMenu", true), on -> { prefs().edit().putBoolean("palmMenu", on).apply(); host.setWatch(on); });   // (VRmin OS no lo usa)
                 break;
 
             case "laser":
@@ -1727,13 +1700,6 @@ final class MenuUi implements Link.Listener {
                         I18n.t("Para poner en pausa los controles y las manos (por ejemplo, para comer mirando una película): mantené A y B (o X e Y) un segundo, juntá el pulgar con el meñique derecho o tocá el botón de pausa en la barra de una pantalla. Para volver, el mismo atajo o el mismo gesto."));
                 break;
 
-            case "3d":
-                pageHeader("3D", I18n.t("Profundidad para la pantalla principal de la Mac."));
-                choice(content, I18n.t("Pantalla principal"), null, new String[]{I18n.t("Apagado"), I18n.t("IA\nLa Mac calcula la profundidad (también juegos planos)"),
-                        I18n.t("Lado a lado (SBS)\nPara videos 3D lado a lado"), I18n.t("Arriba/abajo\nPara videos 3D arriba y abajo")}, mode3D(), this::set3DMode, true);
-                if (mode3D() == 1) block(content).addView(strengthSlider());   // en SBS y arriba/abajo no hay intensidad
-                note(content, I18n.t("Cada ventana tiene su propio botón 3D en su barra (tocalo para elegir el modo; mantenelo apretado para la intensidad)."));
-                break;
 
             default:
                 setPage = null;
@@ -1747,24 +1713,23 @@ final class MenuUi implements Link.Listener {
     static void sendAdv(String scope, String field, String value) {
         Link.I.send("{\"type\":\"gamecfg\",\"scope\":\"" + scope + "\",\"" + field + "\":" + value + "}");
     }
+    static String autoScaleHint() {
+        return I18n.english()?"Adjust the scale to maintain the target frame rate. Each game learns separately.":
+                "Ajusta la escala para mantener los FPS objetivo. Aprende con cada partida.";
+    }
+
     private void advanced(LinearLayout into, JSONObject v, String scope) {
         int sc = (int) Math.round((v == null ? 1 : v.optDouble("scale", 1)) * 100), fk = (int) Math.round((v == null ? 1 : v.optDouble("fovk", 1)) * 100);
         into.addView(Ui.section(ctx, I18n.t("Rendimiento")));
-        String[] sn = new String[ADV_SCALES.length];
-        for (int i = 0; i < sn.length; i++) sn[i] = ADV_SCALES[i] + " %" + (ADV_SCALES[i] == 100 ? I18n.t("\nSin escalar") : ADV_SCALES[i] == 70 ? I18n.t("\nBuen equilibrio") : "");
-        final String again = "\n" + I18n.t("Hay que volver a abrir el juego para que se aplique.");
-        option(into, I18n.t("Escala de render"), I18n.t("El juego dibuja menos píxeles y la Mac los agranda con MetalFX: más cuadros por segundo") + again,
-                sn, indexOf(ADV_SCALES, sc), i -> sendAdv(scope, "scale", String.valueOf(ADV_SCALES[i] / 100.0)));
-        toggle(into, null, I18n.t("Escala automática"), I18n.t("Si el juego no llega a los cuadros por segundo, baja la escala; si sobra, la sube. Aprende de cada partida.") + again,
-                v != null && v.optBoolean("auto"), on -> sendAdv(scope, "auto", String.valueOf(on)));
-        String[] fn = new String[ADV_FOVS.length];
-        for (int i = 0; i < fn.length; i++) fn[i] = ADV_FOVS[i] + " %" + (ADV_FOVS[i] == 100 ? I18n.t("\nCompleto") : ADV_FOVS[i] == 90 ? I18n.t("\nCasi no se nota") : "");
-        option(into, I18n.t("Campo de visión"), I18n.t("Las esquinas casi no se ven por las lentes: si el juego no las dibuja, rinde más") + again,
-                fn, indexOf(ADV_FOVS, fk), i -> sendAdv(scope, "fovk", String.valueOf(ADV_FOVS[i] / 100.0)));
+        note(into,I18n.t("Hay que volver a abrir el juego para que se aplique."));
+        into.addView(OsScreens.percentages(ctx,true,sc,n->sendAdv(scope,"scale",String.valueOf(n/100.0))),OsScreens.fullRow(ctx,10));
+        toggle(into,null,I18n.t("Escala automática"),autoScaleHint(),
+                v!=null && v.optBoolean("auto"),on->sendAdv(scope,"auto",String.valueOf(on)));
+        into.addView(OsScreens.percentages(ctx,false,fk,n->sendAdv(scope,"fovk",String.valueOf(n/100.0))),OsScreens.fullRow(ctx,10));
         into.addView(Ui.section(ctx, I18n.t("Controles")));
-        toggle(into, null, I18n.t("Emular controles de Valve Index"), I18n.t("Para juegos que funcionan mejor con Index: los dedos se mueven según cómo tocás los botones") + again,
+        toggle(into, null, I18n.t("Emular controles de Valve Index"), I18n.t("Para juegos que funcionan mejor con Index: los dedos se mueven según cómo tocás los botones"),
                 v != null && v.optBoolean("index"), on -> sendAdv(scope, "index", String.valueOf(on)));
-        toggle(into, null, I18n.t("Emular controles de HTC Vive"), I18n.t("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)") + again,
+        toggle(into, null, I18n.t("Emular controles de HTC Vive"), I18n.t("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)"),
                 v != null && v.optBoolean("vive"), on -> sendAdv(scope, "vive", String.valueOf(on)));
     }
 
@@ -1911,14 +1876,14 @@ final class MenuUi implements Link.Listener {
         final String key = dirs.get(cur);
         if (withPicker) option(content, I18n.t("Configurando"), I18n.t("Para qué juego son estos ajustes"), names.toArray(new String[0]), cur,
                 i -> { advKey = dirs.get(i); redraw(); });
-        note(content, I18n.t("Si un juego tiene ajustes propios, siempre se usan esos. Si no, usa los de «Todos los juegos». Para que un juego vuelva a usar los generales, elegilo acá y tocá «Usar los de todos los juegos»."));
+        if(!withPicker) note(content,I18n.english()?"Game settings override the defaults.":"Los ajustes de este juego tienen prioridad sobre los generales.");
         JSONObject v = all;
         if (!key.isEmpty()) {
             try {
                 v = new JSONObject(all == null ? "{}" : all.toString());
                 JSONObject o = own == null ? null : own.optJSONObject(key);
                 if (o != null) for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) { String k = it.next(); v.put(k, o.get(k)); }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
             if (own != null && own.has(key)) {
                 TextView r = Ui.pill(ctx, I18n.t("Usar los de todos los juegos"));
                 r.setOnClickListener(x -> Link.I.send("{\"type\":\"gamecfg\",\"scope\":\"key:" + key + "\",\"reset\":true}"));
@@ -2126,7 +2091,7 @@ final class MenuUi implements Link.Listener {
                 byte[] raw = android.util.Base64.decode(icon, android.util.Base64.DEFAULT);
                 Bitmap bm = BitmapFactory.decodeByteArray(raw, 0, raw.length);
                 if (bm != null) { covers.put(appId, bm); into.setImageBitmap(bm); return; }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
         }
         if (appId.startsWith("p-")) return;   // en el CDN de Steam no hay portada para estos
         into.setTag(appId);
@@ -2141,7 +2106,7 @@ final class MenuUi implements Link.Listener {
                     covers.put(appId, bm);
                     into.post(() -> { if (appId.equals(into.getTag())) into.setImageBitmap(bm); });
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
         });
     }
 }

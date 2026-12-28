@@ -95,15 +95,8 @@ final class Tutorials {
                     s("watch", "O mirá un momento el borde de tu mano, del lado del meñique: aparece el menú en la mano.", "Or look at the edge of your hand (little-finger side) for a moment: the menu appears on your hand."),
                     s("trigger", "El láser sale de una sola mano. Para pasarlo a la otra, apretá el gatillo de esa mano.", "The laser comes from one hand. To switch, press the other hand's trigger."),
             }),
-            new Tut("moverse", "move", "studio", "Moverte por la sala", "Moving around the room", new String[][]{
-                    s("joystick", "Teletransporte: joystick derecho hacia atrás, apuntá al piso y soltá.", "Teleport: right joystick back, aim at the floor and let go."),
-                    s("joystick", "Girar: joystick derecho a los costados.", "Turn: right joystick left or right."),
-                    s("move", "Caminar con el joystick izquierdo: se activa en Ajustes › Moverte por la sala.", "Walking with the left joystick: turn it on in Settings › Moving around the room."),
-                    s("bulb", "En la sala Passthrough no te movés: es tu cuarto real.", "In the Passthrough room you don't move: it's your real room."),
-            }),
             new Tut("manos", "hand", "studio", "Usar las manos sin controles", "Using your hands, no controllers", new String[][]{
                     s("pinch", "Apuntá con la mano y juntá índice y pulgar para hacer clic.", "Point with your hand and touch index finger to thumb to click."),
-                    s("hand", "Para teletransportarte: mano derecha en forma de pistola, apuntá al piso y bajá el pulgar.", "To teleport: right hand like a pistol, aim at the floor and drop your thumb."),
                     s("sliders", "En Ajustes › Gestos elegís qué hace cada gesto, en Studio y en los juegos (y armás macros).", "In Settings › Gestures you choose what each gesture does, in Studio and in games (and build macros)."),
             }),
             new Tut("salas", "room", "studio", "Las salas", "The rooms", new String[][]{
@@ -214,7 +207,6 @@ final class Tutorials {
         LinearLayout card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = Ui.glass(c, 32, 246);
-        bg.setStroke(dp(c, 1), Color.argb(60, 255, 255, 255));
         card.setBackground(bg);
         card.setPadding(dp(c, 30), dp(c, 26), dp(c, 30), dp(c, 22));
         card.setClickable(true);
@@ -237,7 +229,7 @@ final class Tutorials {
     /** Lista con desplazamiento que no pasa de cierta altura (así la tarjeta entra en la pantalla). */
     private static final class MaxScroll extends ScrollView {
         final int maxH;
-        MaxScroll(Context c, int maxH) { super(c); this.maxH = maxH; setVerticalScrollBarEnabled(false); }
+        MaxScroll(Context c, int maxH) { super(c); this.maxH = maxH; OsScreens.scrollCue(this); }
         @Override protected void onMeasure(int w, int h) {
             int size = MeasureSpec.getSize(h);
             int lim = MeasureSpec.getMode(h) == MeasureSpec.UNSPECIFIED ? maxH : Math.min(size, maxH);
@@ -261,7 +253,9 @@ final class Tutorials {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(c, 16), 0, 0, 0);
-        col.addView(Ui.label(c, title, 26, Ui.TEXT, true));
+        TextView heading=Ui.label(c,title,24,Ui.TEXT,true);
+        heading.setAccessibilityHeading(true);
+        col.addView(heading);
         if (sub != null) col.addView(Ui.label(c, sub, 14, Ui.TEXT2, false));
         r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(r);
@@ -269,6 +263,8 @@ final class Tutorials {
 
     private static TextView smallButton(Context c, String text, Runnable act) {
         TextView b = Ui.label(c, text, 14, Ui.TEXT2, true);
+        b.setMinHeight(dp(c,44));
+        b.setGravity(Gravity.CENTER);
         b.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
         b.setBackground(Ui.hoverable(c, 0, 999, false));
         b.setClickable(true);
@@ -407,16 +403,15 @@ final class Tutorials {
         boolean off = p.getBoolean("tutOff", false);
         LinearLayout tr = Ui.row(c, "bulb", en ? "Show tutorials on their own" : "Mostrar tutoriales solos",
                 off ? (en ? "Off: only here in Help" : "Apagado: solo acá en la Ayuda") : (en ? "On: the first time you reach each place" : "Encendido: la primera vez que llegás a cada lugar"));
-        TextView sw = Ui.pill(c, off ? (en ? "Turn on" : "Encender") : (en ? "Turn off" : "Apagar"));
-        tr.addView(sw);
-        View.OnClickListener tog = v -> {
-            SharedPreferences.Editor e = p.edit().putBoolean("tutOff", !off);
-            if (off) for (Tut t : ALL) e.remove("tutNo_" + t.id);   // al encenderlos de nuevo, vuelven todos
+        View sw=OsScreens.toggle(c,!off,enabled->{
+            SharedPreferences.Editor e=p.edit().putBoolean("tutOff",!enabled);
+            if(enabled) for(Tut t:ALL) e.remove("tutNo_"+t.id);
             e.apply();
             showHelp(root);
-        };
-        tr.setOnClickListener(tog);
-        sw.setOnClickListener(tog);
+        });
+        sw.setContentDescription(en?"Show tutorials automatically":"Mostrar tutoriales automáticamente");
+        tr.addView(sw);
+        tr.setOnClickListener(v->sw.performClick());
         list.addView(tr);
         MaxScroll sc = new MaxScroll(c, maxH(root));
         sc.addView(list);

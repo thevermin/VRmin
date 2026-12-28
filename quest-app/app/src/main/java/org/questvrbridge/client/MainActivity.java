@@ -52,10 +52,14 @@ public class MainActivity extends Activity implements MenuUi.Host {
             close.setOnClickListener(v -> finishAndRemoveTask());
             android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(-2, -2);
             lp.setMargins(dp(this, 8), 0, dp(this, 8), 0);
-            b.addView(retry, lp);
             b.addView(close, lp);
+            b.addView(retry, lp);
             l.addView(b);
-            setContentView(l);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+            scroll.setFillViewport(true);
+            OsScreens.scrollCue(scroll);
+            scroll.addView(l);
+            setContentView(scroll);
         });
     }
 
@@ -120,7 +124,7 @@ public class MainActivity extends Activity implements MenuUi.Host {
             float k = Math.min(1.0f, 1300f / Math.max(w, h));
             int pw = dp(this, Math.max(400, w * k)), ph = dp(this, Math.max(300, h * k));
             opts = ActivityOptions.makeBasic().setLaunchBounds(new Rect(0, 0, pw, ph)).toBundle();
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
         startActivity(i, opts);
     }
 }

@@ -21,8 +21,8 @@ trap 'c=$?; [ $c -ne 0 ] && echo "ERROR: terminó con código $c en la línea $L
 BASE="https://github.com/Sikarugir-App"
 # wine-devel 11.8: exporta las funciones de la ventana de Mac que necesita DXMT (la 11.0 estable y la 11.18 no)
 ENGINE="gcenx wine-devel 11.8"
-# (Gcenx le cambió el nombre al archivo el 30/11/2026 —el mismo archivo: igual SHA—; se prueban los dos nombres, por si vuelve a cambiar)
-ENGINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-osx64.tar.xz"
+# (primero la copia sin cambios que guarda VRmin en su release, después la de Gcenx, que le cambió el nombre el 30/11/2026)
+ENGINE_URL="https://github.com/thevermin/VRmin/releases/download/v0.62/wine-devel-11.8-macos-x64.tar.xz https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.8/wine-devel-11.8-macos-x64.tar.xz"
 ENGINE_SHA="5c9f0984961ee6289f4f2c4fe751c27f02b6c28855154e3f99b7e2bd8108b620"
 ENGINE_APP="Wine Devel.app"
 # (Sikarugir borra las versiones viejas de la plantilla —el 10/12/2026 dejó solo la 1.0.30 y la 1.0.21 daba 404, #49—:
@@ -45,22 +45,45 @@ export WINEDEBUG=-all
 paso() { echo; say "==> $1" "==> ${2:-$1}"; }
 bajar() { # url (o varias, separadas por espacios: se prueba cada una) archivo sha
   # (si la conexión se corta o se queda casi quieta 30 s, sigue desde donde quedó: hasta 8 intentos)
-  local i u ok
-  rm -f "$2"
+  local i u status prev="" bad=0
+  # Recuperar una descarga interrumpida si el origen y el hash siguen siendo los mismos.
+  local marker="$2.source"
+  if [ -s "$2" ] && [ -f "$marker" ] && [ "$(head -1 "$marker")" = "$3" ]; then
+    if echo "$3  $2" | shasum -a 256 -c - >/dev/null 2>&1; then rm -f "$marker"; return 0; fi
+    prev=$(sed -n '2p' "$marker")
+  else
+    rm -f "$2"
+  fi
   for i in 1 2 3 4 5 6 7 8; do
-    ok=0
     for u in $1; do
-      curl -fL --progress-bar --connect-timeout 20 --speed-limit 10000 --speed-time 30 -C - -o "$2" "$u" && { ok=1; break; }
-      [ -s "$2" ] || rm -f "$2"   # (un 404 no deja nada a medias: se prueba el próximo nombre)
+      # Nunca mezclar rangos de dos servidores, aunque publiquen el mismo archivo.
+      if [ "$prev" != "$u" ]; then rm -f "$2"; fi
+      prev="$u"
+      printf '%s\n%s\n' "$3" "$u" > "$marker"
+      if curl -fL --progress-bar --connect-timeout 20 --speed-limit 10000 --speed-time 30 -C - -o "$2" "$u"; then
+        if echo "$3  $2" | shasum -a 256 -c -; then rm -f "$marker"; return 0; fi
+        bad=1
+        rm -f "$2"
+      else
+        status=$?
+        case "$status" in 22|33|36) rm -f "$2";; esac
+        # Si se cortó a mitad, intentar reanudar antes de cambiar de servidor.
+        if [ -s "$2" ] && [ "$i" -lt 8 ] && [ $((i % 2)) = 1 ]; then break; fi
+      fi
     done
-    [ $ok = 1 ] && break
-    [ $i = 8 ] && { say "No se pudo bajar $(basename "${1%% *}"). Revisá la conexión y probá de nuevo." \
-                        "Couldn't download $(basename "${1%% *}"). Check the connection and try again."; exit 1; }
-    say "La descarga se trabó: sigo desde donde quedó (intento $((i + 1)) de 8)…" \
-        "The download stalled: resuming where it left off (attempt $((i + 1)) of 8)…"
-    sleep 3
+    if [ "$i" -lt 8 ]; then
+      say "Reintentando la descarga (intento $((i + 1)) de 8)…" "Retrying download (attempt $((i + 1)) of 8)…"
+      sleep 3
+    fi
   done
-  echo "$3  $2" | shasum -a 256 -c - || { rm -f "$2"; say "La descarga no coincide. Probá de nuevo." "The download doesn't match. Try again."; exit 1; }
+  [ -s "$2" ] || rm -f "$marker" "$2"
+  if [ "$bad" = 1 ]; then
+    say "La descarga no coincide. Probá de nuevo." "The download doesn't match. Try again."
+  else
+    say "No se pudo bajar $(basename "${1%% *}"). Revisá la conexión y probá de nuevo." \
+        "Couldn't download $(basename "${1%% *}"). Check the connection and try again."
+  fi
+  exit 1
 }
 
 paso "Comprobando el sistema" "Checking the system"
@@ -82,8 +105,9 @@ fi
 # (un Windows de otro Wine 11 de Gcenx se conserva y se actualiza con wineboot -u: no hay que reinstalar Steam)
 USADO="$(cat "$WINEPREFIX/.wine_usado" 2>/dev/null || true)"
 if [ -d "$WINEPREFIX" ] && [ "$USADO" != "$MARCA_MOTOR" ] && [ "${USADO#gcenx-11}" = "$USADO" ]; then
-  say "Borrando un Windows de una versión anterior del motor" "Removing a Windows from an older engine version"
-  rm -rf "$WINEPREFIX"
+  respaldo="$WINEPREFIX.backup-$(date +%Y%m%d-%H%M%S)-$$"
+  say "Se conserva el Windows anterior en $respaldo" "Previous Windows prefix kept at $respaldo"
+  mv "$WINEPREFIX" "$respaldo"
 fi
 
 # Un motor de otra versión (por ejemplo Wine 10): se reemplaza. (Se mira el wine de verdad, no wine.sh: wine.sh siempre

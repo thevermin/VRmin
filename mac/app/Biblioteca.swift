@@ -260,8 +260,8 @@ struct GameCapsule: View {
             }
         }
         .aspectRatio(2 / 3, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(open || hover ? Theme.amber : .clear, lineWidth: 2))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(open || hover ? Theme.amber : .clear, lineWidth: 2))
         .shadow(color: .black.opacity(hover ? 0.6 : 0.35), radius: hover ? 16 : 8, y: hover ? 10 : 4)
         .scaleEffect(hover ? 1.04 : 1).offset(y: hover ? -6 : 0)
         .animation(.spring(response: 0.28, dampingFraction: 0.75), value: hover)
@@ -364,6 +364,10 @@ struct LibraryView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
                 TextField(L("Buscar en tu biblioteca"), text: $query).textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text2) }
+                        .buttonStyle(.plain).accessibilityLabel(L("Borrar búsqueda"))
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
@@ -389,10 +393,10 @@ struct LibraryView: View {
                                 if isOpen(g) { Circle().fill(Theme.amber).frame(width: 6, height: 6) }
                             }
                             .font(.system(size: 12.5))
-                            .foregroundStyle(selectedID == g.id ? Theme.text : Theme.text2)
+
                             .opacity(g.inLibrary ? 1 : 0.6)
                             .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(Capsule(style: .continuous).fill(selectedID == g.id ? Color.white.opacity(0.12) : .clear))
+                            .hostSelection(selectedID == g.id)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -406,7 +410,7 @@ struct LibraryView: View {
         .padding(.horizontal, 10).padding(.bottom, 12)
         .frame(width: 240)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.white.opacity(0.025))
+        .background(Color.black.opacity(0.15))
     }
 
     private var grid: some View {
@@ -414,7 +418,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(L("Biblioteca")).font(.system(size: 22, weight: .bold))
+                    Text(L("Biblioteca")).font(.system(size: 22, weight: .semibold, design: .rounded))
                     Spacer()
                     Picker("", selection: $showAll) {
                         Text(L("Instalados")).tag(false)
@@ -481,7 +485,7 @@ struct LibraryView: View {
                 }
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
             .padding(.bottom, 6)
         }
     }
@@ -525,9 +529,9 @@ struct GameDetail: View {
                     if game.inLibrary {
                         Group {
                             if mid {
-                                HStack(alignment: .top, spacing: 14) { vrCard(v, segmented: true); qualityCard.frame(width: 220) }
+                                HStack(alignment: .top, spacing: 14) { vrCard(v); qualityCard.frame(width: 220) }
                             } else {
-                                VStack(alignment: .leading, spacing: 14) { vrCard(v, segmented: geo.size.width >= 600); qualityCard }
+                                VStack(alignment: .leading, spacing: 14) { vrCard(v); qualityCard }
                             }
                         }
                         .padding(.horizontal, 26).padding(.vertical, 18)
@@ -539,7 +543,7 @@ struct GameDetail: View {
             // aparecía y desaparecía, cada vez el contenido cambiaba de ancho y la página se corría a un lado y volvía)
             .scrollIndicators(.never)
         }
-        .background(Theme.bg)
+        .background(Theme.canvas)
         .onAppear {
             let acf = (game.library ?? m.steamapps).appendingPathComponent("appmanifest_\(game.id).acf")
             size = Int64(parseACF(acf)["SizeOnDisk"] ?? "") ?? 0
@@ -637,7 +641,7 @@ struct GameDetail: View {
         return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(game.lastPlayed)), relativeTo: Date())
     }
 
-    private func vrCard(_ v: VRJuego?, segmented: Bool) -> some View {
+    private func vrCard(_ v: VRJuego?) -> some View {
         let pick = Picker(L("Sistema de VR"), selection: Binding(get: { v?.perfil.pedido ?? "auto" }, set: { m.setVR(game.id, "runtime", $0) })) {
             ForEach(Self.runtimes, id: \.id) { o in Text(L(o.name)).tag(o.id) }
         }
@@ -645,15 +649,17 @@ struct GameDetail: View {
             Text(L("Sistema de VR")).font(.system(size: 13, weight: .semibold))
             // (las cinco opciones juntas no se achican: con la ventana angosta, en un menú)
             Group {
-                if segmented { pick.pickerStyle(.segmented) } else { pick.pickerStyle(.menu).fixedSize() }
+                ViewThatFits(in: .horizontal) {
+                    pick.pickerStyle(.segmented).fixedSize()
+                    pick.pickerStyle(.menu).fixedSize()
+                }
             }
             .labelsHidden().disabled(v == nil || !game.inLibrary)
             Text(L("Si un juego anda mal con OpenComposite, probá SteamVR real, que suele ser lo más estable; si SteamVR real va lento o no abre, probá OpenComposite."))
                 .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
     private var qualityCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -663,8 +669,7 @@ struct GameDetail: View {
             Button(L("Calidad y rendimiento…")) { m.loadAdv(); gameAdv = game }.buttonStyle(Pill()).disabled(!game.inLibrary)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
 
     /// Lo demás de un juego: cómo abrirlo, diagnóstico, estado, registros, desinstalar
@@ -759,7 +764,7 @@ struct LaunchArgsSheet: View {
             }
         }
         .padding(22).frame(width: 480)
-        .background(Theme.bg).foregroundStyle(Theme.text).tint(Theme.amber).preferredColorScheme(.dark)
+        .background(Theme.canvas).foregroundStyle(Theme.text).tint(Theme.amber).preferredColorScheme(.dark)
     }
 }
 
@@ -771,7 +776,7 @@ struct BigButton: ButtonStyle {
             .font(.system(size: 15, weight: .heavy))
             .padding(.horizontal, 30).padding(.vertical, 11)
             .foregroundStyle(Theme.amberDark)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.amber.opacity(c.isPressed ? 0.8 : 1)))
+            .background(Capsule().fill(Theme.amber.opacity(c.isPressed ? 0.8 : 1)))
             .scaleEffect(c.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.12), value: c.isPressed)
             .opacity(enabled ? 1 : 0.4)
@@ -815,7 +820,7 @@ struct DownloadsBar: View {
             }
             .padding(.horizontal, 16).frame(height: 46)
             .background(Theme.amber.opacity(0.10))
-            .background(Theme.bg)
+            .background(Theme.canvas)
             .overlay(Rectangle().fill(Theme.amber.opacity(0.5)).frame(height: 1), alignment: .top)
             .transition(.move(edge: .bottom))
         }
@@ -927,11 +932,16 @@ struct StoreView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Tienda")).font(.system(size: 22, weight: .bold))
+            Label(L("Tienda"), systemImage: "bag").font(.system(size: 22, weight: .semibold, design: .rounded))
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
                 TextField(L("Buscar en la tienda de Steam"), text: $query).textFieldStyle(.plain).onSubmit { search() }
                 if searching { ProgressView().controlSize(.small) }
+                if !query.isEmpty {
+                    Button { query = ""; results = []; failed = false; searching = false } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text2)
+                    }.buttonStyle(.plain).accessibilityLabel(L("Borrar búsqueda"))
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: 420)
             .background(Capsule(style: .continuous).fill(Color.white.opacity(0.07)))
@@ -1021,8 +1031,7 @@ struct StoreView: View {
                 .buttonStyle(Pill()).help(L("Ver en la tienda de Steam"))
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line))
+        .hostPanel(16)
     }
 
     private func priceText(_ cents: Int, _ currency: String) -> String {
@@ -1033,7 +1042,7 @@ struct StoreView: View {
 
     private func search() {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 2, var c = URLComponents(string: "https://store.steampowered.com/api/storesearch/") else { results = []; return }
+        guard q.count >= 2, var c = URLComponents(string: "https://store.steampowered.com/api/storesearch/") else { results = []; searching = false; failed = false; return }
         c.queryItems = [URLQueryItem(name: "term", value: q), URLQueryItem(name: "l", value: idioma() == "es" ? "spanish" : "english"),
                         URLQueryItem(name: "cc", value: Locale.current.region?.identifier ?? "US")]
         guard let url = c.url else { return }
@@ -1105,8 +1114,8 @@ struct LibraryModePicker: View {
                 Spacer(minLength: 0)
             }
             .padding(14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.amber.opacity(0.08) : Theme.card))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Theme.amber : Theme.line, lineWidth: 1.5))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(on ? Theme.amber.opacity(0.08) : Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(on ? Theme.amber : Theme.line, lineWidth: 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

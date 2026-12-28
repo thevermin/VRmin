@@ -4,321 +4,219 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * VRmin OS: los lugares con fotos panorámicas (de Poly Haven, CC0), como los ambientes de visionOS.
- * Cada lugar: su número (el de la parte nativa), su nombre, la foto (en assets/panos) y hacia dónde mira de entrada.
+ * Los espacios: cuáles hay, cómo se llaman, y cuáles están en el visor. Aurora viene siempre. La Cueva, Siroco, la Ciudad, Órbita y el
+ * Estudio se bajan la primera vez que los elegís (en la app de Lab vienen adentro). Los que no usás se pueden eliminar.
  */
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
-    // (fotos de 8K de Poly Haven, comprimidas para el procesador gráfico; ids nuevos: las de antes ya no están)
-    static final int[] ENVS = {10, 11, 13, 14, 15, 16, 17};
-    private static final String[] NAMES = {"Playa", "Amanecer en el mar", "Prado alpino", "Abedules en la nieve", "Claustro medieval", "Noche estrellada",
-            "Vía Láctea"};
-    private static final String[] FILES = {"spiaggia_di_mondello", "umhlanga_sunrise", "alps_field", "birchwood", "bellapais_abbey_cloister", "rogland_clear_night",
-            "milky_way"};
-    // (qué parte de la foto queda adelante: el mar, el sol, las montañas, los abedules, el jardín entre los arcos, la Vía
-    //  Láctea; en el espacio, el centro de la galaxia)
-    private static final float[] YAW = {3.14f, 0.63f, 0.30f, 0.13f, 0.75f, -0.19f, 0f};
+    static final int AURORA = 18, ORBIT = 19, CAVE = 23, SIROCO = 24, CITY = 28, STUDIO = 29;   // (del 25 al 27, los VRtice)
+    private static final int[] ALL = {ROOM, AURORA, ORBIT, CAVE, SIROCO, CITY, STUDIO};
 
-    // De dónde es cada lugar y de dónde sale la foto (se ve al apuntarle en el Inicio)
-    private static final String[][] INFO = {
-            {"Playa de Mondello, Palermo (Italia)", "Foto 360 de Andreas Mischok · Poly Haven (CC0)"},
-            {"Umhlanga, Durban (Sudáfrica)", "Foto 360 de Greg Zaal · Poly Haven (CC0)"},
-            {"Un prado en los Alpes", "Foto 360 de Andreas Mischok · Poly Haven (CC0)"},
-            {"Un bosque de abedules en invierno", "Foto 360 de Sergej Majboroda · Poly Haven (CC0)"},
-            {"Abadía de Bellapais (Chipre)", "Foto 360 de Dimitrios Savva y Jarod Guest · Poly Haven (CC0)"},
-            {"Rogaland (Noruega), de noche", "Foto 360 de Greg Zaal · Poly Haven (CC0)"},
-            {"Toda la galaxia, vista desde la Tierra", "Mapa de estrellas de NASA/Goddard (SVS), con datos de Gaia (ESA)"},
-    };
-    // Los espacios que no vienen en la app se bajan la primera vez que los elegís (solo la Playa viene adentro: la app
-    // pesaba 190 MB). Están en la rama «espacios» del repositorio público de VRmin; acá quedan en files/panos.
-    private static final String REMOTE = "https://raw.githubusercontent.com/thevermin/VRmin/espacios/";
-    private static final String[] PARTS = {".pack", "_fx.png", "_fx2.png", "_bg.png"};   // (la foto, y lo que tenga)
-    private static final int[] SIZE_MB = {0, 25, 25, 25, 30, 26, 22};   // (lo que se baja, para avisarlo)
-    private static java.io.File dir(Context c) { return new java.io.File(c.getFilesDir(), "panos"); }
-    private static boolean bundled(Context c, int i) {
-        try (android.content.res.AssetFileDescriptor fd = c.getAssets().openFd("panos/" + FILES[i] + ".pack")) { return true; }
-        catch (Exception e) { return false; }
+    /** Un espacio que se baja: un .zip en la rama «espacios» del repositorio público (tools/espacios/empaquetar.py). */
+    private static final class Pack {
+        final String name, sha; final int mb;
+        Pack(String name, int mb, String sha) { this.name = name; this.mb = mb; this.sha = sha; }
+        String url() { return "https://raw.githubusercontent.com/thevermin/VRmin/espacios/" + name + "-" + sha.substring(0, 8) + ".zip"; }
     }
-    /** ¿Ya está en el visor (en la app, o bajado)? Tu cuarto siempre. */
+    private static final Pack CAVE_PACK = new Pack("cueva", 25, "288b3fee5fb8f4b6c4b5a5d678d6f8568036b7fb723d75f5b36c40de3ec00f6d"),
+            SIROCO_PACK = new Pack("siroco", 14, "ebf1d207c9624b5e315899776edf3a2424417c933779019cb77d3e77131002cd"),
+            CITY_PACK = new Pack("ciudad", 25, "cfb881af9ea3e37643605a86236e5f06511af76835ebdde51ee90447bfd99c28"),
+            ORBIT_PACK = new Pack("orbita", 26, "40b31177adafe9248aee65a7d0cfa896b7b01ae77af97ea33cdabbfbb24b67a4"),
+            STUDIO_PACK = new Pack("estudio", 19, "454f57815c790e552a80e717b766c55a96a1a3b05a6ea5ecd331b7cd35d88c92");
+    private static Pack pack(int env) { return env == CAVE ? CAVE_PACK : env == SIROCO ? SIROCO_PACK : env == CITY ? CITY_PACK : env == ORBIT ? ORBIT_PACK : env == STUDIO ? STUDIO_PACK : null; }
+
+    private static File dir(Context c) { return new File(c.getFilesDir(), "panos"); }
+    private static File done(Context c, Pack p) { return new File(dir(c), p.name + ".listo"); }   // (dice qué versión se bajó)
+    private static boolean bundled(Context c, Pack p) {
+        try (InputStream in = c.getAssets().open("panos/" + p.name + (p == SIROCO_PACK ? ".alt" : ".malla"))) { return true; }
+        catch (IOException e) { return false; }
+    }
+    private static boolean downloaded(Context c, Pack p) {
+        try { return p.sha.equals(new String(java.nio.file.Files.readAllBytes(done(c, p).toPath()), java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (IOException e) { return false; }
+    }
+    private static Set<String> removed(Context c) { return prefs(c).getStringSet("spacesRemoved", java.util.Collections.emptySet()); }
+    private static android.content.SharedPreferences prefs(Context c) { return c.getSharedPreferences("qvb", Context.MODE_PRIVATE); }
+    private static void setRemoved(Context c, int env, boolean gone) {
+        Set<String> s = new HashSet<>(removed(c));
+        if (gone) s.add("" + env); else s.remove("" + env);
+        prefs(c).edit().putStringSet("spacesRemoved", s).apply();
+    }
+
+    /** ¿Ya está en el visor? Tu cuarto y Aurora, siempre. */
     static boolean available(Context c, int env) {
-        int i = idx(env);
-        return i < 0 || bundled(c, i) || new java.io.File(dir(c), FILES[i] + ".pack").isFile();
+        if (VRtice.slot(env)) return VRtice.exists(c, env);
+        if (removed(c).contains("" + env)) return false;
+        Pack p = pack(env);
+        return p == null || bundled(c, p) || downloaded(c, p);
     }
-    /** Cuántos MB se bajan para ese espacio. */
-    static int sizeMb(int env) { int i = idx(env); return i < 0 ? 0 : SIZE_MB[i]; }
-    private static final java.util.Set<Integer> downloading = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    /** Cuántos MB hay que bajar para tenerlo (0: vuelve sin bajar nada). */
+    static int sizeMb(Context c, int env) { Pack p = pack(env); return p == null || bundled(c, p) ? 0 : p.mb; }
+    static boolean removable(int env) { return VRtice.slot(env) || pack(env) != null; }
+
+    /** Elimina un espacio. Los de VRtice, para siempre; los demás se pueden volver a poner. */
+    static boolean remove(Context c, int env) {
+        if (VRtice.slot(env)) return VRtice.delete(c, env);
+        setRemoved(c, env, true);
+        Pack p = pack(env);
+        if (p != null) clean(c, p);
+        return true;
+    }
+    private static void clean(Context c, Pack p) {
+        done(c, p).delete();
+        File[] all = dir(c).listFiles();
+        if (all != null) for (File f : all) if (f.getName().startsWith(p.name)) f.delete();
+    }
+    /** Al abrir: borra lo que dejaron los espacios que ya no existen (las fotos 360) y las bajadas cortadas. */
+    static void tidy(Context c) {
+        File[] all = dir(c).listFiles();
+        if (all == null) return;
+        for (File f : all) {
+            boolean known = false;
+            for (Pack p : new Pack[]{CAVE_PACK, SIROCO_PACK, CITY_PACK, ORBIT_PACK, STUDIO_PACK}) known |= f.getName().startsWith(p.name) && downloaded(c, p);
+            if (!known) f.delete();
+        }
+    }
+
+    private static final Set<Integer> downloading = java.util.Collections.synchronizedSet(new HashSet<>());
     static boolean downloading(int env) { return downloading.contains(env); }
 
-    /** Baja un espacio (en otro hilo): progress con el porcentaje y done con si salió bien (los dos en el hilo principal).
-     *  Cada archivo se baja a uno temporal y se renombra al terminar: uno cortado no queda como si estuviera. */
-    static void download(Context c, int env, java.util.function.IntConsumer progress, java.util.function.Consumer<Boolean> done) {
-        int i = idx(env);
+    /** Trae un espacio: progress con el porcentaje y done con si salió bien (los dos en el hilo principal).
+     *  Recién vale cuando están todos los archivos y son los que tienen que ser. */
+    static void download(Context context, int env, java.util.function.IntConsumer progress, java.util.function.Consumer<Boolean> done) {
+        final Context c = context.getApplicationContext();
+        final Pack p = pack(env);
+        if (p == null || bundled(c, p)) { setRemoved(c, env, false); done.accept(true); return; }
+        if (!downloading.add(env)) return;
         final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-        if (i < 0 || !downloading.add(env)) return;
-        final java.io.File d = dir(c.getApplicationContext());
         new Thread(() -> {
             boolean ok = false;
+            File zip = new File(dir(c), p.name + ".bajando");
             try {
-                d.mkdirs();
-                long total = Math.max(1, SIZE_MB[i]) * 1024L * 1024L, got = 0;
-                // (la foto al final: es la que dice que el espacio está completo)
-                String[] order = {PARTS[1], PARTS[2], PARTS[3], PARTS[0]};
-                for (String part : order) {
-                    java.io.File f = new java.io.File(d, FILES[i] + part), tmp = new java.io.File(d, FILES[i] + part + ".bajando");
-                    java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(REMOTE + FILES[i] + part).openConnection();
-                    h.setConnectTimeout(15000); h.setReadTimeout(30000);
-                    int code = h.getResponseCode();
-                    // (ese espacio no lo tiene; si había quedado uno de antes —la capa de atrás que ya no usa—, se borra)
-                    if (code == 404 && !part.equals(".pack")) { h.disconnect(); f.delete(); continue; }
-                    if (code != 200) throw new java.io.IOException("HTTP " + code + " en " + part);
-                    try (InputStream in = h.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
-                        byte[] buf = new byte[1 << 16];
-                        int n, last = -1;
-                        while ((n = in.read(buf)) > 0) {
-                            out.write(buf, 0, n);
-                            got += n;
-                            int pct = (int) Math.min(99, got * 100 / total);
-                            if (pct != last) { last = pct; final int pp = pct; ui.post(() -> progress.accept(pp)); }
-                        }
-                    }
-                    if (!tmp.renameTo(f)) throw new java.io.IOException("no se pudo guardar " + f.getName());
-                }
+                dir(c).mkdirs();
+                clean(c, p);
+                fetch(p, zip, pct -> ui.post(() -> progress.accept(pct)));
+                if (!p.sha.equals(unpack(zip, p.name, dir(c)))) throw new IOException("no es el archivo esperado");
+                java.nio.file.Files.write(done(c, p).toPath(), p.sha.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                setRemoved(c, env, false);
                 ok = true;
-                OsLog.i("Espacio bajado: " + FILES[i] + " (" + (got >> 20) + " MB)");
+                OsLog.i("Espacio bajado: " + p.name);
             } catch (Exception e) {
-                OsLog.i("No se pudo bajar el espacio " + FILES[i] + ": " + e);
-                new java.io.File(d, FILES[i] + ".pack").delete();   // (incompleto: la próxima vez empieza de nuevo)
+                clean(c, p);
+                OsLog.i("No se pudo bajar el espacio " + p.name + ": " + e);
             }
+            zip.delete();
             downloading.remove(env);
             final boolean fin = ok;
             ui.post(() -> done.accept(fin));
-        }, "espacio-" + FILES[i]).start();
+        }, "espacio-" + p.name).start();
     }
-
-    /** Un archivo del espacio: de la app si viene adentro, si no el que se bajó. */
-    private static InputStream open(Context c, String name) throws java.io.IOException {
-        try { return c.getAssets().open("panos/" + name); }
-        catch (java.io.IOException e) { return new java.io.FileInputStream(new java.io.File(dir(c), name)); }
-    }
-
-    /** De dónde es el lugar y de dónde sale su foto (traducido), o null (tu cuarto). */
-    static String[] info(int env) { int i = idx(env); return i < 0 ? null : new String[]{I18n.t(INFO[i][0]), I18n.t(INFO[i][1])}; }
-
-    private static int idx(int env) { for (int i = 0; i < ENVS.length; i++) if (ENVS[i] == env) return i; return -1; }
-    static boolean isPano(int env) { return idx(env) >= 0; }
-    static String name(int env) { int i = idx(env); return i < 0 ? I18n.t("Tu cuarto") : I18n.t(NAMES[i]); }
-    /** Un lugar que se puede elegir (una foto). */
-    static boolean isPlace(int env) { return isPano(env); }
-
-    /** Todos los lugares, en orden: tu cuarto y las fotos. */
-    static int[] all() { int[] a = new int[ENVS.length + 1]; a[0] = ROOM; System.arraycopy(ENVS, 0, a, 1, ENVS.length); return a; }
-
-    private static volatile int loaded = -1, loading = -1;
-    // (de a una foto por vez, y solo la del último lugar elegido: si se eligen varios seguido, las del medio no se cargan
-    // y una que termina tarde no le gana a la que se eligió después)
-    private static final java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
-    private static volatile int wanted = -1;
-
-    /** Carga la foto de ese lugar (en otro hilo) y la pasa a la parte nativa; después llama a done (en el hilo principal). */
-    static void load(Context c, int env, Runnable done) {
-        int i = idx(env);
-        wanted = env;
-        if (i < 0 || env == loaded) { if (done != null) done.run(); return; }
-        if (env == loading) return;
-        loading = env;
-        final Context app = c.getApplicationContext();
-        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-        one.execute(() -> {
-            if (wanted != env || loaded == env) { ui.post(() -> { if (loading == env) loading = -1; }); return; }
-            // ya comprimida para el procesador gráfico (ETC2 de 8K: 21 MB con todos sus niveles), se pasa tal cual
-            ByteBuffer astc = null;
-            // (directo a la memoria que lee la parte nativa, sin copias de por medio)
-            try (android.content.res.AssetFileDescriptor fd = app.getAssets().openFd("panos/" + FILES[i] + ".pack");
-                 java.io.FileInputStream fi = fd.createInputStream()) {
-                astc = ByteBuffer.allocateDirect((int) fd.getLength());
-                java.nio.channels.FileChannel ch = fi.getChannel();
-                long at = fd.getStartOffset();   // (el archivo es el APK entero: la foto empieza ahí)
-                while (astc.hasRemaining()) { int n = ch.read(astc, at + astc.position()); if (n <= 0) break; }
-                astc.rewind();
-            } catch (java.io.IOException ignored) {   // (no viene en la app: la que se bajó; si tampoco, va la foto JPG)
-                java.io.File f = new java.io.File(dir(app), FILES[i] + ".pack");
-                if (f.isFile()) try (java.io.FileInputStream fi = new java.io.FileInputStream(f)) {
-                    astc = ByteBuffer.allocateDirect((int) f.length());
-                    java.nio.channels.FileChannel ch = fi.getChannel();
-                    while (astc.hasRemaining()) { if (ch.read(astc) <= 0) break; }
-                    astc.rewind();
-                } catch (java.io.IOException e2) { astc = null; }
-                catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
-            }
-            catch (OutOfMemoryError oom) { OsLog.i("Lugar: no hay memoria para la foto " + FILES[i]); astc = null; }
-            if (astc != null && wanted != env) { ui.post(() -> { if (loading == env) loading = -1; }); return; }
-            if (astc != null) {
-                sendFx(app, env, i);
-                VrActivity.nativeSetPanoAstc(env, astc, YAW[i]);
-                OsLog.i("Lugar: foto " + FILES[i] + " cargada (comprimida, " + (astc.capacity() >> 20) + " MB)");
-                ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
-                return;
-            }
-            try (InputStream in = open(app, FILES[i] + ".jpg")) {
-                // la foto es de 8K (8192 × 4096): se lee de a franjas directo a la memoria de la textura, así no hay
-                // dos copias enteras a la vez (serían 270 MB)
-                android.graphics.BitmapRegionDecoder dec = android.graphics.BitmapRegionDecoder.newInstance(in);
-                if (dec == null) throw new Exception("no se pudo leer la foto");
-                int w = dec.getWidth(), h = dec.getHeight();
-                ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4);   // (RGBA, como la espera la textura)
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                final int STRIP = 256;
-                for (int y = 0; y < h; y += STRIP) {
-                    Bitmap b = dec.decodeRegion(new android.graphics.Rect(0, y, w, Math.min(h, y + STRIP)), o);
-                    if (b == null) throw new Exception("no se pudo leer la foto (fila " + y + ")");
-                    b.copyPixelsToBuffer(buf);
-                    o.inBitmap = b.getHeight() == STRIP ? b : null;   // (la misma memoria para la franja siguiente)
-                    if (o.inBitmap == null) b.recycle();
+    private static void fetch(Pack p, File to, java.util.function.IntConsumer progress) throws IOException {
+        java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(p.url()).openConnection();
+        try {
+            h.setConnectTimeout(15000); h.setReadTimeout(30000);
+            h.setRequestProperty("Accept-Encoding", "identity");
+            if (h.getResponseCode() != 200) throw new IOException("HTTP " + h.getResponseCode());
+            final long total = Math.max(1, h.getContentLengthLong() > 0 ? h.getContentLengthLong() : p.mb * 1000000L), most = p.mb * 2000000L;
+            try (InputStream in = h.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(to)) {
+                byte[] buf = new byte[1 << 16];
+                long got = 0; int last = -3;
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    if ((got += n) > most) throw new IOException("archivo demasiado grande");
+                    out.write(buf, 0, n);
+                    int pct = (int) Math.min(99, got * 100 / total);
+                    if (pct >= last + 3) progress.accept(last = pct);
                 }
-                if (o.inBitmap != null) o.inBitmap.recycle();
-                dec.recycle();
-                buf.rewind();
-                sendFx(app, env, i);
-                VrActivity.nativeSetPano(env, buf, w, h, YAW[i]);
-                OsLog.i("Lugar: foto " + FILES[i] + " cargada (" + w + "×" + h + ")");
-                ui.post(() -> { loaded = env; if (loading == env) loading = -1; if (done != null) done.run(); });
-            } catch (Throwable t) {
-                OsLog.i("Lugar: no se pudo cargar la foto " + FILES[i] + ": " + t);
-                ui.post(() -> { if (loading == env) loading = -1; if (done != null) done.run(); });
             }
+        } finally { h.disconnect(); }
+    }
+    /** Abre el .zip y devuelve la huella de lo que trajo (la misma cuenta que empaquetar.py). */
+    static String unpack(File zip, String name, File into) throws IOException {
+        java.security.MessageDigest sum;
+        try { sum = java.security.MessageDigest.getInstance("SHA-256"); } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(zip)) {
+            java.util.List<? extends java.util.zip.ZipEntry> list = java.util.Collections.list(z.entries());
+            list.sort(java.util.Comparator.comparing(java.util.zip.ZipEntry::getName));
+            byte[] buf = new byte[1 << 16];
+            long left = 200L << 20;
+            for (java.util.zip.ZipEntry e : list) {
+                if (!e.getName().matches("[a-z_.]+") || !e.getName().startsWith(name) || e.getSize() < 0 || (left -= e.getSize()) < 0) throw new IOException("contenido raro");
+                sum.update((e.getName() + "\n" + e.getSize() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                try (InputStream in = z.getInputStream(e); java.io.FileOutputStream out = new java.io.FileOutputStream(new File(into, e.getName()))) {
+                    for (int n; (n = in.read(buf)) > 0; ) { sum.update(buf, 0, n); out.write(buf, 0, n); }
+                }
+            }
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sum.digest()) hex.append(String.format("%02x", b));
+        return hex.toString();
+    }
+
+    /** Qué es el lugar (traducido), o null (tu cuarto). */
+    static String[] info(int env) {
+        if (VRtice.slot(env)) return new String[]{"VRtice", I18n.english() ? "Your scan, in 3D" : "Tu escaneo, en 3D"};
+        String what = env == CITY ? "Terraza sobre una avenida del futuro" : env == SIROCO ? "Mar de dunas entre monolitos" : env == CAVE ? "Gruta abierta a un lago de montaña"
+                : env == STUDIO ? "Altillo frente a un jardín bajo la lluvia" : env == ORBIT ? "Observatorio orbital" : env == AURORA ? "Mirador sobre un lago de montaña" : null;
+        return what == null ? null : new String[]{I18n.t(what), I18n.t("Espacio 3D animado de VRmin")};
+    }
+    static String name(int env) {
+        if (VRtice.slot(env)) return VRtice.title(env);
+        return env == SIROCO ? "Siroco" : I18n.t(env == CAVE ? "Cueva del valle" : env == CITY ? "Ciudad de neón" : env == ORBIT ? "Órbita" : env == STUDIO ? "Estudio con lluvia" : env == AURORA ? "Aurora austral" : "Tu cuarto");
+    }
+    /** Un lugar que se puede elegir (que no es tu cuarto). */
+    static boolean isPlace(int env) { return env != ROOM && (VRtice.slot(env) || Arrays.stream(ALL).anyMatch(e -> e == env)); }
+    /** Todos los lugares, en orden: tu cuarto y los demás. */
+    static int[] all() { return ALL.clone(); }
+
+    private static final java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.atomic.AtomicLong requests = new java.util.concurrent.atomic.AtomicLong();
+    /** Prepara un lugar y después llama a done (en el hilo principal). Los de VRtice se leen en otro hilo; si se eligen varios
+     *  seguido, solo vale el último. */
+    static void load(Context c, int env, Runnable done, Runnable failed) {
+        long request = requests.incrementAndGet();
+        if (!VRtice.slot(env)) { if (done != null) done.run(); return; }
+        Context app = c.getApplicationContext();
+        one.execute(() -> {
+            if (requests.get() != request) return;
+            boolean ok = VRtice.load(app, env);
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (requests.get() != request) return;
+                Runnable next = ok ? done : failed;
+                if (next != null) next.run();
+            });
         });
     }
 
-    /** Lo que se le suma a la foto del lugar (si tiene): su profundidad (para que al mover la cabeza las cosas cercanas
-     *  se muevan más que las lejanas, como en visionOS) y dónde están las nubes que se mueven. Un PNG: rojo = nubes,
-     *  verde y azul = la distancia (16 bits, en escala logarítmica). */
-    private static void sendFx(Context app, int env, int i) {
-        // las capas (si tiene): la distancia de la capa de atrás, antes que lo demás (con capas, la de adelante va entera)
-        int[] bs = new int[2];
-        ByteBuffer bg = dep16(app, FILES[i] + "_bg.png", bs);
-        VrActivity.nativeSetPanoBg(env, bg, bs[0], bs[1]);
-        ByteBuffer sky = null, dep = null; int fw = 0, fh = 0;
-        try (InputStream mi = open(app, FILES[i] + "_fx.png")) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPremultiplied = false;
-            o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
-            Bitmap m = BitmapFactory.decodeStream(mi, null, o);
-            if (m != null) {
-                fw = m.getWidth(); fh = m.getHeight();
-                int[] px = new int[fw];
-                sky = ByteBuffer.allocateDirect(fw * fh);
-                dep = ByteBuffer.allocateDirect(fw * fh * 2).order(java.nio.ByteOrder.nativeOrder());
-                for (int y = 0; y < fh; y++) {
-                    m.getPixels(px, 0, fw, 0, y, fw, 1);
-                    for (int p : px) { sky.put((byte) ((p >> 16) & 0xff)); dep.putShort((short) (((p >> 8) & 0xff) << 8 | (p & 0xff))); }
-                }
-                sky.rewind(); dep.rewind();
-                m.recycle();
-            }
-        } catch (Exception ignored) { }   // (sin efectos: la foto sola)
-        // como visionOS: cerca tuyo, el piso en 3D de verdad (su forma, para el pasto) y su textura de detalle
-        int[] gs = new int[2], ds = new int[2];
-        ByteBuffer ground = sky == null ? null : gray(app, FILES[i] + "_ground.png", gs);
-        ByteBuffer detail = ground == null ? null : gray(app, "grass_detail.png", ds);
-        // dónde hay plantas y árboles (se mueven apenas) y agua (sus reflejos se mueven)
-        int[] ms = new int[2];
-        ByteBuffer mask = sky == null ? null : rg(app, FILES[i] + "_fx2.png", ms);
-        VrActivity.nativeSetPanoFx(env, sky, dep, fw, fh, ground, gs[0], gs[1], detail, ds[0], ds[1], mask, ms[0], ms[1]);
-    }
-
-    /** Una distancia de 16 bits (verde el byte alto, azul el bajo), o null si no está. */
-    private static ByteBuffer dep16(Context app, String path, int[] size) {
-        try (InputStream in = open(app, path)) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPremultiplied = false;
-            o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
-            Bitmap m = BitmapFactory.decodeStream(in, null, o);
-            if (m == null) return null;
-            int w = m.getWidth(), h = m.getHeight();
-            int[] px = new int[w];
-            ByteBuffer b = ByteBuffer.allocateDirect(w * h * 2).order(java.nio.ByteOrder.nativeOrder());
-            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) b.putShort((short) (((p >> 8) & 0xff) << 8 | (p & 0xff))); }
-            b.rewind();
-            m.recycle();
-            size[0] = w; size[1] = h;
-            return b;
-        } catch (Exception e) { return null; }
-    }
-
-    /** Rojo y verde de una imagen (dos bytes por punto), o null si no está. */
-    private static ByteBuffer rg(Context app, String path, int[] size) {
-        try (InputStream in = open(app, path)) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPremultiplied = false;
-            Bitmap m = BitmapFactory.decodeStream(in, null, o);
-            if (m == null) return null;
-            int w = m.getWidth(), h = m.getHeight();
-            int[] px = new int[w];
-            ByteBuffer b = ByteBuffer.allocateDirect(w * h * 2);
-            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) { b.put((byte) ((p >> 16) & 0xff)); b.put((byte) ((p >> 8) & 0xff)); } }
-            b.rewind();
-            m.recycle();
-            size[0] = w; size[1] = h;
-            return b;
-        } catch (Exception e) { return null; }
-    }
-
-    /** Una imagen en grises (un byte por punto), o null si no está. */
-    private static ByteBuffer gray(Context app, String path, int[] size) {
-        try (InputStream in = open(app, path)) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPremultiplied = false;
-            Bitmap m = BitmapFactory.decodeStream(in, null, o);
-            if (m == null) return null;
-            int w = m.getWidth(), h = m.getHeight();
-            int[] px = new int[w];
-            ByteBuffer b = ByteBuffer.allocateDirect(w * h);
-            for (int y = 0; y < h; y++) { m.getPixels(px, 0, w, 0, y, w, 1); for (int p : px) b.put((byte) ((p >> 16) & 0xff)); }
-            b.rewind();
-            m.recycle();
-            size[0] = w; size[1] = h;
-            return b;
-        } catch (Exception e) { return null; }
-    }
-
     private static final Map<Integer, Bitmap> thumbs = new HashMap<>();
-
-    /** Una versión chiquita de la foto (para el Inicio y el centro de control). Null para tu cuarto. */
+    /** Una foto chica del lugar (para el Inicio y el centro de control). Null para tu cuarto. */
     static Bitmap thumb(Context c, int env) { return thumb(c, env, 1f); }
-
     /** Lo mismo, con otra forma (ancho / alto), por ejemplo la de la tarjeta del centro de control. */
     static Bitmap thumb(Context c, int env, float aspect) {
-        int i = idx(env);
-        if (i < 0) return null;
+        if (VRtice.slot(env)) return VRtice.thumb(c, env);
+        if (!isPlace(env)) return null;
         int key = env * 1000 + Math.round(aspect * 100);
         Bitmap t = thumbs.get(key);
         if (t != null) return t;
-        // (si tiene una versión chica ya hecha, esa: la grande puede venir comprimida para el procesador gráfico)
-        boolean mini = true;
-        InputStream src;
-        try { src = c.getAssets().open("panos/" + FILES[i] + "_mini.jpg"); }
-        catch (Exception e) { mini = false; try { src = c.getAssets().open("panos/" + FILES[i] + ".jpg"); } catch (Exception e2) { return null; } }
-        try (InputStream in = src) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = mini ? 1 : 8;   // (8192 → 1024 de ancho)
-            Bitmap b = BitmapFactory.decodeStream(in, null, o);
+        String card = env == CITY ? "city" : env == SIROCO ? "siroco" : env == CAVE ? "cave" : env == ORBIT ? "orbit" : env == STUDIO ? "estudio" : "aurora";
+        try (InputStream in = c.getAssets().open("panos/" + card + "_mini.jpg")) {
+            Bitmap b = BitmapFactory.decodeStream(in);
             if (b == null) return null;
-            // la parte de adelante (la que se ve al entrar), cuadrada
-            int w = b.getWidth(), h = b.getHeight();
-            int cx = Math.round(((YAW[i] / (float) (2 * Math.PI)) + 0.5f) * w) % w;
-            int th = Math.min(h * 2 / 3, Math.round(w / 4f / Math.max(aspect, 0.2f))), tw = Math.round(th * aspect);
-            int x0 = Math.max(0, Math.min(w - tw, cx - tw / 2)), y0 = Math.max(0, h / 2 - th / 2);
-            t = Bitmap.createBitmap(b, x0, y0, tw, th);
+            int w = Math.min(b.getWidth(), Math.round(b.getHeight() * aspect));
+            int h = Math.min(b.getHeight(), Math.round(w / aspect));
+            t = Bitmap.createBitmap(b, (b.getWidth() - w) / 2, (b.getHeight() - h) / 2, w, h);
             thumbs.put(key, t);
             return t;
-        } catch (Exception e) { return null; }
+        } catch (IOException ignored) { return null; }
     }
 
     private Panos() { }

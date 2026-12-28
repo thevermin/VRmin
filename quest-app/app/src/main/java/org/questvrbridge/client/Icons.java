@@ -291,6 +291,26 @@ final class Icons {
                     p.moveTo(8, 7); p.lineTo(9.5f, 4.5f); p.lineTo(14.5f, 4.5f); p.lineTo(16, 7); c.drawPath(p, stroke);
                     c.drawCircle(12, 13, 3.5f, stroke);
                     break;
+                case "cinema":
+                    rrect(c,2,4,22,18,3);
+                    line(c,8,21,16,21);
+                    p.moveTo(10,7); p.lineTo(16,11); p.lineTo(10,15); p.close();
+                    c.drawPath(p,stroke);
+                    break;
+                case "battery":
+                    rrect(c,2,6,19,18,3); line(c,22,10,22,14);
+                    for(int i=6;i<=12;i+=3) line(c,i,10,i,14);
+                    break;
+                case "palette":
+                    c.drawCircle(12,12,9,stroke);
+                    for(int i=0;i<3;i++) c.drawCircle(7+i*5,i==1?7:11,1,stroke);
+                    c.drawCircle(13,16,2,stroke);
+                    break;
+                case "comfort":
+                    c.drawCircle(8,5,2,stroke);
+                    line(c,8,10,10,15); line(c,10,15,17,15); line(c,17,15,20,21);
+                    line(c,3,10,6,19); line(c,6,19,14,19);
+                    break;
                 case "sun":   // el brillo: un círculo con rayos
                     c.drawCircle(12, 12, 4.2f, stroke);
                     for (int k = 0; k < 8; k++) {

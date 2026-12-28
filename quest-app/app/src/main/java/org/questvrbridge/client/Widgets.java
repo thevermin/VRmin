@@ -33,7 +33,7 @@ final class Widgets {
         void onLog(int id, String msg);
     }
 
-    /** Los datos del sistema que pueden ver los widgets con permiso (se piden una vez por segundo, en el hilo principal). */
+    /** Los datos del sistema que pueden ver los widgets con permiso (se piden cada cinco segundos, en el hilo principal). */
     interface Data { String json(); }
 
     static final int BASE_ID = 0x2E000000;      // números de panel de VRmin OS (ver placePanel en main.cpp)
@@ -75,11 +75,19 @@ final class Widgets {
             thread.start();
             engine = new Handler(thread.getLooper());
             engine.post(Widgets::nativeInit);
-            engine.post(tick);
-            main.post(feed);
+
+        }
+        // Al quitar un widget de la selección, tampoco debe recibir ticks de los otros.
+        for (Info previous:new ArrayList<>(running)) {
+            if (list.contains(previous)) continue;
+            running.remove(previous);
+            engine.post(() -> nativeStop(previous.id));
         }
         Context app = c.getApplicationContext();
         for (Info w : list) {
+            boolean started=false;
+            for (Info current:running) if(current.id==w.id) { started=true; break; }
+            if(started) continue;
             final String src;
             try { src = read(app, "widgets/" + w.file); } catch (Exception e) { Log.e("VRmin", "Widget " + w.file + ": no se pudo leer", e); continue; }
             JSONArray perms = new JSONArray();
@@ -94,7 +102,30 @@ final class Widgets {
 
     static void tap(int id, int action) { if (engine != null) engine.post(() -> nativeTap(id, action)); }
 
+    // El hilo conserva el estado de la calculadora al ocultar el grupo. El cambio
+    // de actividad queda ordenado con los ticks en el mismo Looper del motor.
+    private static boolean active, feeding;
+    static void visible(boolean show, boolean needsData) {
+        if (engine == null) return;
+        if (active != show) {
+            active = show;
+            engine.post(() -> {
+                engine.removeCallbacks(tick);
+                if (show) engine.post(tick);
+            });
+        }
+        boolean want = show && needsData;
+        if (feeding != want) {
+            feeding = want;
+            main.removeCallbacks(feed);
+            if (want) main.post(feed);
+        }
+    }
+
     static void stopAll() {
+        visible(false,false);
+        listener=null;
+        data=null;
         if (engine == null) return;
         for (Info w : running) { int id = w.id; engine.post(() -> nativeStop(id)); }
         running.clear();
@@ -109,14 +140,18 @@ final class Widgets {
             engine.postDelayed(this, 250);
         }
     };
-    // Una vez por segundo, los datos del sistema (batería, rendimiento, Mac)
+    // Cada cinco segundos, los datos del sistema (batería, rendimiento, Mac)
     private static final Runnable feed = new Runnable() {
         @Override public void run() {
             if (data != null && engine != null) {
                 final byte[] j = bytes(data.json());
                 engine.post(() -> nativeData(j));
             }
-            main.postDelayed(this, 1000);
+            if (feeding) {
+                boolean perf=false;
+                for(Info info:running) if("performance.js".equals(info.file)) { perf=true; break; }
+                main.postDelayed(this, perf?1000:5000);
+            }
         }
     };
 

@@ -74,7 +74,7 @@ final class LocalInput {
                                 if (t.isEmpty()) return;
                                 cb.setPrimaryClip(ClipData.newPlainText("texto", t));
                                 if (k.equals("x")) w.evaluateJavascript("document.execCommand('delete')", null);
-                            } catch (Exception ignored) { }
+                            } catch (Exception e) { OsLog.fallo(e); }
                         });
                         return;
                     }

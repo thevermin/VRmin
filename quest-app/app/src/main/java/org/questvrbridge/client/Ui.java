@@ -18,11 +18,47 @@ import android.widget.TextView;
  * botones tipo píldora e íconos de línea (ver Icons). Todo lo que tiene esquinas usa los mismos radios.
  */
 final class Ui {
+    static final class Slider extends android.widget.SeekBar {
+        Slider(android.content.Context c) { super(c); }
+        private OnSeekBarChangeListener listener;
+        @Override public void setOnSeekBarChangeListener(OnSeekBarChangeListener l){
+            listener=l;super.setOnSeekBarChangeListener(l);
+        }
+        private boolean dragging;
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            if(!isEnabled()) return false;
+            int action=e.getActionMasked();
+            if(action==android.view.MotionEvent.ACTION_DOWN){
+                dragging=true;setPressed(true);
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
+                if(listener!=null) listener.onStartTrackingTouch(this);
+            }
+            if(!dragging) return false;
+            if(action!=android.view.MotionEvent.ACTION_CANCEL){
+                float f=(e.getX()-getPaddingLeft())/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight());
+                if(getLayoutDirection()==LAYOUT_DIRECTION_RTL) f=1-f;
+                int value=getMin()+Math.round(Math.max(0,Math.min(1,f))*(getMax()-getMin()));
+                if(value!=getProgress()){
+                    // One change per sample. Keep native keyboard/accessibility events intact.
+                    super.setOnSeekBarChangeListener(null);
+                    try { setProgress(value); }
+                    finally { super.setOnSeekBarChangeListener(listener); }
+                    if(listener!=null) listener.onProgressChanged(this,value,true);
+                }
+            }
+            if(action==android.view.MotionEvent.ACTION_UP || action==android.view.MotionEvent.ACTION_CANCEL){
+                dragging=false;setPressed(false);
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
+                if(listener!=null)listener.onStopTrackingTouch(this);
+            }
+            return true;
+        }
+    }
     // Paleta «Grafito + ámbar»: grises neutros, algo de transparencia, y el ámbar del logo para lo importante
-    static final int TEXT = Color.rgb(243, 243, 244);
-    static final int TEXT2 = Color.argb(163, 243, 243, 244);
-    static final int TEXT3 = Color.argb(110, 243, 243, 244);
-    static final int BG = Color.rgb(20, 20, 22);
+    static final int TEXT = Color.rgb(245, 244, 241);
+    static final int TEXT2 = Color.argb(196, 245, 244, 241);
+    static final int TEXT3 = Color.argb(160, 245, 244, 241);
+    static final int BG = Color.rgb(23, 23, 22);
     static final int SEL = Color.argb(34, 255, 255, 255);    // elegido sin énfasis
     static final int FILL = Color.argb(16, 255, 255, 255);   // filas y tarjetas
     // (el color de todo: lo cambia WidgetKit.setAccent)
@@ -35,22 +71,15 @@ final class Ui {
 
     static int dp(Context c, float v) { return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f); }
 
-    /**
-     * Radio de las esquinas: casi rectas, con un toque de curva (lo muy redondeado se ve genérico).
-     * Píldoras (999) → 7 dp · tarjetas (26) → 10 · filas (20) → 8 · cuadraditos (12) → 5.
-     */
     static float rad(Context c, float radiusDp) {
-        // VRmin OS: un redondeo intermedio (píldoras 12 · tarjetas 18 · filas 14 · cuadraditos 8), ni recto ni de burbuja
-        float r = radiusDp >= 100 ? 12f : Math.min(18f, radiusDp * 0.7f);
-        return dp(c, r);
+        return dp(c, radiusDp >= 100 ? 64 : Math.min(36f, radiusDp));
     }
 
     /** Vidrio: un poco más claro arriba (como si le diera la luz) y un borde fino que brilla apenas. */
     static GradientDrawable glass(Context c, float radiusDp, int alpha) {
         // VRmin OS: el tinte «Humo» (casi negro al 66%, se ve el cuarto a través) con un borde fino
-        GradientDrawable g = Theme.glass(new GradientDrawable(), alpha);   // (el modo y la transparencia lo tiñen en vivo)
+        GradientDrawable g = Theme.glass(new WidgetKit.Glass(dp(c,1)), alpha);   // (el modo y la transparencia lo tiñen en vivo)
         g.setCornerRadius(rad(c, radiusDp));
-        g.setStroke(dp(c, 1), Color.argb(56, 255, 255, 255));
         return g;
     }
 
@@ -77,15 +106,57 @@ final class Ui {
         }
     }
 
-    private static GradientDrawable fill(Context c, int color, float radiusDp, boolean oval) {
+    static GradientDrawable fill(Context c, int color, float radiusDp, boolean oval) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         if (oval) g.setShape(GradientDrawable.OVAL); else g.setCornerRadius(rad(c, radiusDp));
         return g;
     }
 
+    /** One cached highlight per hovered tool. No timer or frame loop. */
+    static final class ToolLight extends Drawable {
+        private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Matrix position=new android.graphics.Matrix();
+        private final android.graphics.RadialGradient gradient;
+        private final float radius,step;
+        private long last;
+        private float x,y;
+        private boolean visibleOnTool;
+        ToolLight(Context c) {
+            radius=dp(c,12);
+            step=dp(c,2);
+            int tint=WidgetKit.light?0x26000000:0x39fff3dc;
+            gradient=new android.graphics.RadialGradient(0,0,dp(c,32),tint,tint&0x00ffffff,android.graphics.Shader.TileMode.CLAMP);
+            paint.setShader(gradient);
+        }
+        void update(android.view.View v,android.view.MotionEvent e,boolean quiet) {
+            if(quiet || e.getActionMasked()==android.view.MotionEvent.ACTION_HOVER_EXIT) {
+                if(visibleOnTool) v.getOverlay().remove(this);
+                visibleOnTool=false;
+                return;
+            }
+            if(visibleOnTool && (e.getEventTime()-last<50 ||
+                    (Math.abs(e.getX()-x)<step && Math.abs(e.getY()-y)<step))) return;
+            last=e.getEventTime();
+            x=e.getX(); y=e.getY();
+            position.setTranslate(x,y);
+            gradient.setLocalMatrix(position);
+            setBounds(0,0,v.getWidth(),v.getHeight());
+            if(!visibleOnTool) v.getOverlay().add(this);
+            visibleOnTool=true;
+            invalidateSelf();
+        }
+        @Override public void draw(android.graphics.Canvas canvas) {
+            canvas.drawRoundRect(0,0,getBounds().width(),getBounds().height(),radius,radius,paint);
+        }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { paint.setColorFilter(f); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
     /** Fondo que se ilumina al apuntar con el control (como el "hover" de visionOS). */
     static Drawable hoverable(Context c, int base, float radiusDp, boolean oval) {
+        if (!oval) return WidgetKit.hover(c,fill(c,base,radiusDp,false),radiusDp);
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_pressed}, fill(c, Color.argb(110, 255, 255, 255), radiusDp, oval));
         s.addState(new int[]{android.R.attr.state_hovered}, fill(c, Color.argb(60, 255, 255, 255), radiusDp, oval));
@@ -145,7 +216,7 @@ final class Ui {
         col.addView(t);
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView s = label(c, subtitle, 14, TEXT2, false);
-            s.setSingleLine(true);
+            s.setMaxLines(2);
             s.setEllipsize(android.text.TextUtils.TruncateAt.END);
             col.addView(s);
         }
@@ -158,16 +229,7 @@ final class Ui {
 
     /** Botón principal: ámbar con texto oscuro (la acción más importante de la pantalla). */
     static TextView primary(Context c, String text) {
-        TextView b = pill(c, text);
-        b.setTextColor(ACCENT_DARK);
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_pressed}, fill(c, Color.rgb(200, 144, 60), 999, false));
-        s.addState(new int[]{android.R.attr.state_hovered}, fill(c, Color.rgb(242, 186, 98), 999, false));
-        s.addState(new int[]{}, fill(c, ACCENT, 999, false));
-        s.setEnterFadeDuration(110);
-        s.setExitFadeDuration(170);
-        b.setBackground(s);
-        return b;
+        return action(c,text,true);
     }
 
     /** Ícono a la izquierda del texto de un botón o pestaña. */
@@ -178,10 +240,14 @@ final class Ui {
 
     /** Botón píldora. */
     static TextView pill(Context c, String text) {
-        TextView b = label(c, text, 16, TEXT, true);
+        return action(c,text,false);
+    }
+
+    private static TextView action(Context c,String text,boolean primary) {
+        TextView b = label(c, text, 16, primary ? ACCENT_DARK : TEXT, true);
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(c, 20), dp(c, 11), dp(c, 20), dp(c, 11));
-        b.setBackground(hoverable(c, Color.argb(34, 255, 255, 255), 999, false));
+        b.setBackground(OsScreens.actionSurface(c,primary));
         b.setClickable(true);
         b.setFocusable(true);
         return b;
@@ -191,26 +257,16 @@ final class Ui {
     static TextView circle(Context c, String text) {
         TextView b = label(c, text, 22, TEXT, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(hoverable(c, Color.argb(34, 255, 255, 255), 12, false));   // (cuadradito, no círculo)
+        b.setBackground(hoverable(c, Color.argb(34, 255, 255, 255), 999, true));
         b.setClickable(true);
         b.setFocusable(true);
         return b;
     }
 
-    /** Título de sección: en mayúsculas chicas y espaciadas, con una rayita ámbar adelante (la marca de VRmin). */
     static TextView section(Context c, String text) {
-        TextView t = label(c, text.toUpperCase(java.util.Locale.ROOT), 12.5f, TEXT2, true);
-        t.setLetterSpacing(0.12f);
-        t.setPadding(dp(c, 4), dp(c, 26), 0, dp(c, 4));
-        GradientDrawable tick = new GradientDrawable();
-        tick.setColor(ACCENT);
-        tick.setSize(dp(c, 10), dp(c, 2));
-        t.setCompoundDrawablesRelativeWithIntrinsicBounds(tick, null, null, null);
-        t.setCompoundDrawablePadding(dp(c, 8));
-        return t;
+        return OsScreens.section(c,text);
     }
 
-    /** Control deslizante con el ámbar de la paleta. */
     static void tint(android.widget.SeekBar sb) {
         sb.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
         sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(70, 255, 255, 255)));
@@ -283,7 +339,7 @@ final class Ui {
         @Override
         protected void onMeasure(int wSpec, int hSpec) {
             int w = MeasureSpec.getSize(wSpec), h = MeasureSpec.getSize(hSpec);
-            if (h > 0 && w / (float) h > aspect) w = (int) (h * aspect); else h = (int) (w / aspect);
+            if (h > 0 && w / (float) h > aspect) w = Math.round(h * aspect); else h = Math.round(w / aspect);
             super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
         }
     }

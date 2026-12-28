@@ -4,15 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  html, body { margin: 0; height: 100%; background: #1d1d20; color: #fff; font-family: sans-serif; }
-  body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  h1 { font-weight: 500; font-size: 64px; letter-spacing: -1px; margin: 0; }
-  p { color: rgba(255,255,255,.55); margin: 6px 0 40px; font-size: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(4, 120px); gap: 28px 36px; }
-  a { color: #fff; text-decoration: none; display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 16px; }
-  a span { width: 84px; height: 84px; border-radius: 50%; background: rgba(255,255,255,.12); display: flex; align-items: center;
-           justify-content: center; font-size: 32px; font-weight: 600; transition: background .15s; }
-  a:hover span, a:active span { background: rgb(242,182,90); color: #2a1c06; }
+  :root { color-scheme:dark; --bg:#1a1918; --top:#383531; --text:#fff; --muted:#dfdcd6; --face:#ffffff18; --edge:#ffffff2a }
+  :root.light { color-scheme:light; --bg:#e7e4df; --top:#faf9f6; --text:#191918; --muted:#494641; --face:#ffffff88; --edge:#00000016 }
+  body { margin:0; box-sizing:border-box; padding:24px 16px; min-height:100vh; color:var(--text); font-family:sans-serif;
+         background:linear-gradient(145deg,var(--top),var(--bg)); display:flex; flex-direction:column; align-items:center }
+  h1 { font-weight:400; font-size:clamp(36px,11vh,64px); letter-spacing:-1px; margin:auto 0 0; font-variant-numeric:tabular-nums }
+  p { color:var(--muted); margin:6px 0 clamp(20px,6vh,40px); font-size:17px; text-align:center }
+  .grid { display:grid; width:min(100%,568px); grid-template-columns:repeat(4,1fr); gap:26px 12px; margin-bottom:auto }
+  a { color:inherit; text-decoration:none; display:flex; flex-direction:column; align-items:center; gap:10px; font-size:15px }
+  a span { width:clamp(52px,14vh,80px); aspect-ratio:1; border-radius:50%; background:var(--face); border:1px solid var(--edge);
+           display:grid; place-items:center; font-size:28px; font-weight:500 }
+  a:is(:hover,:focus-visible,:active) span { background:#f2b65a; color:#211b13 }
+  @media(max-width:390px) { .grid { grid-template-columns:repeat(2,1fr) } }
 </style>
 </head>
 <body>

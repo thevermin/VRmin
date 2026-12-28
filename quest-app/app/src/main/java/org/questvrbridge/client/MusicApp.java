@@ -35,18 +35,18 @@ final class MusicApp {
         @Override public void run() {
             if (!open) return;
             ask(null, 0);
-            ui.postDelayed(this, 2000);
+            ui.postDelayed(this,playing?2000:5000);
         }
     };
     private final Runnable tick = new Runnable() {   // (la barra avanza sola entre una respuesta y la otra)
         @Override public void run() {
             if (!open) return;
-            drawTime();
-            ui.postDelayed(this, 500);
+            if(playing) drawTime();
+            ui.postDelayed(this,playing?500:1500);
         }
     };
 
-    MusicApp(Context c) {
+    MusicApp(Context c,Runnable compact) {
         this.c = c;
         root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -60,13 +60,18 @@ final class MusicApp {
         art = new ImageView(c);
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
         GradientDrawable ab = new GradientDrawable();
-        ab.setCornerRadius(dp(20));
+        ab.setCornerRadius(dp(26));
         ab.setColor(Color.argb(34, 255, 255, 255));
         art.setBackground(ab);
         art.setClipToOutline(true);
         art.setForeground(Icons.of(c, "music", 54, WidgetKit.sub()));
         art.setForegroundGravity(Gravity.CENTER);
-        root.addView(art, new LinearLayout.LayoutParams(dp(220), dp(220)));
+        android.widget.FrameLayout cover=new android.widget.FrameLayout(c);
+        cover.addView(art,new android.widget.FrameLayout.LayoutParams(dp(188),dp(188),Gravity.CENTER));
+        View mini=HomeUi.round(c,"music",40,WidgetKit.track(),WidgetKit.text(),false,v->compact.run());
+        mini.setContentDescription(I18n.english()?"Mini player":"Minirreproductor");
+        cover.addView(mini,new android.widget.FrameLayout.LayoutParams(dp(40),dp(40),Gravity.END|Gravity.TOP));
+        root.addView(cover,new LinearLayout.LayoutParams(-1,dp(188)));
 
         title = OsScreens.text(c, "", 20, true);
         title.setGravity(Gravity.CENTER);
@@ -119,6 +124,8 @@ final class MusicApp {
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
+        row.setBackground(Ui.fill(c,0x18ffffff,999,false));
+        row.setPadding(dp(12),0,dp(12),0);
         row.addView(round("prev", 52, false, v -> ask("prev", 0)));
         playBtn = round("play", 66, true, v -> { playing = !playing; drawPlay(); ask("playpause", 0); });
         LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(dp(66), dp(66));
@@ -134,16 +141,32 @@ final class MusicApp {
         status.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2);
         sl.topMargin = dp(12);
-        root.addView(status, sl);
+        android.widget.ScrollView message=new android.widget.ScrollView(c);
+        OsScreens.scrollCue(message);
+        message.addView(status);
+        root.addView(message, sl);
 
         Link.music = this::fromMac;
-        show(null);
+        show(Link.I.isConnected()?Link.macMusic:null);
         ui.post(poll);
         ui.post(tick);
     }
 
     View view() { return root; }
 
+    void recolor() {
+        ((GradientDrawable)barFill.getBackground()).setColor(WidgetKit.ACCENT);
+        GradientDrawable bg=new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(WidgetKit.ACCENT);
+        playBtn.setBackground(WidgetKit.hover(c,bg,33f));
+        drawPlay();
+        barFill.invalidate();
+    }
+    void active(boolean value) {
+        ui.removeCallbacks(poll); ui.removeCallbacks(tick);
+        if(value && open) { ui.post(poll);ui.post(tick); }
+    }
     void dispose() { open = false; if (Link.music != null) Link.music = null; ui.removeCallbacksAndMessages(null); }
 
     private void ask(String cmd, double at) {
@@ -153,7 +176,7 @@ final class MusicApp {
             if (cmd != null && !app.isEmpty()) o.put("game", app);   // (a cuál de las dos)
             if ("seek".equals(cmd)) o.put("off", at);
             Link.I.send(o.toString());
-        } catch (Exception ignored) { }
+        } catch (Exception e) { OsLog.fallo(e); }
     }
 
     private void fromMac(JSONObject o) {
@@ -168,6 +191,8 @@ final class MusicApp {
         else if ("permiso".equals(st)) status.setText(String.format(I18n.t("La Mac necesita permiso para manejar %s: aceptalo en la Mac (Ajustes del Sistema › Privacidad y seguridad › Automatización)."), o.optString("app")));
         else if (!has) status.setText(I18n.t("Abrí Spotify o Música en tu Mac y poné algo."));
         else status.setText(String.format(I18n.t("Sonando en tu Mac, en %s"), "Music".equals(o.optString("app")) ? I18n.t("Música") : o.optString("app")));
+        int size=dp(has?188:142);
+        if(art.getLayoutParams().width!=size) art.setLayoutParams(new android.widget.FrameLayout.LayoutParams(size,size,Gravity.CENTER));
         if (!has) {
             title.setText(I18n.t("Nada sonando"));
             artist.setText("");
@@ -213,7 +238,7 @@ final class MusicApp {
                     Bitmap b = BitmapFactory.decodeStream(in);
                     ui.post(() -> { if (url.equals(artUrl) && b != null) { art.setImageBitmap(b); art.setForeground(null); } });
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { OsLog.fallo(e); }
         }, "musica-tapa").start();
     }
 
@@ -221,8 +246,10 @@ final class MusicApp {
         TextView b = new TextView(c);
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
-        g.setColor(primary ? WidgetKit.ACCENT : Color.argb(40, 255, 255, 255));
+        g.setColor(primary ? WidgetKit.ACCENT : Color.TRANSPARENT);
         b.setBackground(WidgetKit.hover(c, g, sizeDp / 2f));
+        b.setContentDescription(icon.equals("prev")?(I18n.english()?"Previous":"Anterior"):
+                icon.equals("next")?(I18n.english()?"Next":"Siguiente"):(I18n.english()?"Play or pause":"Reproducir o pausar"));
         b.setForeground(Icons.of(c, icon, primary ? 30 : 24, primary ? WidgetKit.ON_ACCENT : WidgetKit.text()));
         b.setForegroundGravity(Gravity.CENTER);
         b.setClickable(true);

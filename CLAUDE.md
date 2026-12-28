@@ -64,3 +64,9 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+
+## Regla del proyecto: evitar un error no es arreglarlo
+
+- Ante un fallo, buscar la causa y arreglarla ahí. No cambiar de camino, apagar la función ni esconder el error para que deje de verse.
+- Los juegos de SteamVR/OpenVR van con **SteamVR real**. No pasarlos a OpenComposite porque algo falle.
+- Si de verdad no se puede arreglar, decirlo con la causa, antes de poner un rodeo.

@@ -20,7 +20,7 @@ import android.widget.TextView;
  * esquina). Cortos, para que se entiendan y se recuerden. Se ven una sola vez (en Ajustes se pueden volver a ver).
  */
 final class Tips {
-    static final int INTRO_W = 400, INTRO_H = 400, BUBBLE_W = 300, BUBBLE_H = 150;
+    static final int INTRO_W = 400, INTRO_H = 400, BUBBLE_W = 326, BUBBLE_H = 150;
 
     // ---------------------------------------------------------------- las tarjetas de bienvenida
     static final int A_HOME = 0, A_CONTROL = 1, A_MOVE_ALL = 2, A_DIAL = 3;
@@ -82,6 +82,8 @@ final class Tips {
         card.addView(tt);
         TextView t = text(c, I18n.t(WINDOW[i][1]));
         t.setGravity(Gravity.START);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP,17);
+        t.setTextColor(WidgetKit.text());
         card.addView(t, top(c, 4));
         // VRmin OS: un tilde para no ver más este tutorial: se marca (o se desmarca) y vale recién al tocar «Entendido»
         LinearLayout tick = new LinearLayout(c);
@@ -89,10 +91,10 @@ final class Tips {
         tick.setGravity(Gravity.CENTER_VERTICAL);
         TextView box = new TextView(c);
         box.setGravity(Gravity.CENTER);
-        box.setTextColor(Color.WHITE);
+        box.setTextColor(WidgetKit.ON_ACCENT);
         box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         GradientDrawable bb = new GradientDrawable();
-        bb.setCornerRadius(dp(c, 5));
+        bb.setCornerRadius(dp(c, 8));
         bb.setStroke(dp(c, 1.5f), Color.argb(170, 255, 255, 255));
         box.setBackground(bb);
         tick.addView(box, new LinearLayout.LayoutParams(dp(c, 20), dp(c, 20)));
@@ -105,6 +107,7 @@ final class Tips {
         tick.setClickable(true);
         tick.setOnClickListener(v -> {
             ticked[0] = !ticked[0];
+            tick.setSelected(ticked[0]);
             bb.setColor(ticked[0] ? WidgetKit.ACCENT : Color.TRANSPARENT);
             bb.setStroke(dp(c, 1.5f), ticked[0] ? WidgetKit.ACCENT : Color.argb(170, 255, 255, 255));
             box.setText(ticked[0] ? "✓" : "");
@@ -140,7 +143,8 @@ final class Tips {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextColor(WidgetKit.text());
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        t.setAccessibilityHeading(true);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         t.setTypeface(WidgetKit.MEDIUM);
         t.setGravity(Gravity.CENTER);
         return t;
@@ -154,19 +158,7 @@ final class Tips {
         return t;
     }
     private static TextView button(Context c, String s, Runnable act) {
-        TextView b = new TextView(c);
-        b.setText(s);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        b.setTypeface(WidgetKit.MEDIUM);
-        b.setGravity(Gravity.CENTER);
-        b.setTextColor(WidgetKit.ON_ACCENT);
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(c, 21));
-        g.setColor(WidgetKit.ACCENT);
-        b.setBackground(WidgetKit.hover(c, g, 21));
-        b.setClickable(true);
-        b.setOnClickListener(v -> act.run());
-        return b;
+        return OsScreens.button(c,s,true,v->act.run());
     }
     private static LinearLayout.LayoutParams top(Context c, int dpTop) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
