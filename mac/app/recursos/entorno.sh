@@ -55,6 +55,9 @@ if [ -z "${QVB_MOTOR_INSTALL:-}" ] && [ "$(cat "$P/motor_activo" 2>/dev/null)" =
   export DYLD_FALLBACK_LIBRARY_PATH="$WINEDIR/lib/wine/x86_64-unix:$G3/external:$FW:$FW/GStreamer.framework/Versions/1.0/lib:/usr/local/lib:/usr/lib"
   # Frames are encoded by QuestRenderer (as in the 23.12 setup), no interposer
   export VRMIN_GPTK_NAL=1
+  # The GPTK 3 engine is really in use (jugar.sh picks the runtime by this): the pthread fix is only for this Wine
+  GPTK3_ACTIVO=1
+  [ -f "$RES/arreglo_gptk3.dylib" ] && export QVB_ARREGLO="${QVB_ARREGLO:+$QVB_ARREGLO:}$RES/arreglo_gptk3.dylib"
 fi
 STEAMDIR="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
 STEAMLIB="$STEAMDIR/steamapps"

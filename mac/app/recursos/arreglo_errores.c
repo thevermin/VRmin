@@ -35,9 +35,6 @@ static int vrmin_pthread_create(pthread_t* t, const pthread_attr_t* at, void* (*
 }
 DYLD_INTERPOSE(vrmin_pthread_create, pthread_create)
 
-static int vrmin_pthread_setname_np(const char* name) { (void)name; return 0; }
-DYLD_INTERPOSE(vrmin_pthread_setname_np, pthread_setname_np)
-
 // Juegos Vulkan (MoltenVK): si un juego pide una función de la GPU que Metal no tiene (por ejemplo depthBounds o
 // shaderCullDistance), MoltenVK no crea el dispositivo y el juego se cierra (DOOM VFR). Wine abre MoltenVK y le pide
 // vkGetInstanceProcAddr con dlsym: acá se le da una que, para vkCreateDevice, saca de lo pedido lo que esta GPU no

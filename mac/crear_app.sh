@@ -63,10 +63,12 @@ cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 # Its OpenXR runtime keeps the name the JSON points to.
 if [ -f gptk/lib/vrmin_openxr.dll ]; then
   mkdir -p "$R/gptk" && cp gptk/lib/vrmin_openxr.dll "$R/gptk/questvrbridge_openxr.dll" && cp openxr/questvrbridge_openxr.json "$R/gptk/"
+  # (only the GPTK 3 Wine loads this one: see entorno.sh)
+  xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_gptk3.c -o "$R/arreglo_gptk3.dylib" 2> app/compilacion_arreglo_gptk3.log || falla app/compilacion_arreglo_gptk3.log
 else
   echo ">>> Aviso: sin motor GPTK 3 (falta mac/gptk/lib; build_engine.sh lo compila). La app se arma solo con DXMT."
 fi
-# GPTK 3 Wine (mac/wine/build_wine_gptk3.sh): the app installs it on top of the engine when GPTK 3 is picked (checked by its SHA256)
+# GPTK 3 Wine (mac/wine/gptk3/build_wine_gptk3.sh): the app installs it on top of the engine when GPTK 3 is picked (checked by its SHA256)
 if [ -n "${VRMIN_GPTK3_OVERLAY:-}" ] && [ -f "$VRMIN_GPTK3_OVERLAY" ]; then
   mkdir -p "$R/gptk" && cp "$VRMIN_GPTK3_OVERLAY" "$R/gptk/wine-gptk3-11.8.tar.gz" && cp "$VRMIN_GPTK3_OVERLAY.sha256" "$R/gptk/wine-gptk3-11.8.tar.gz.sha256"
 fi
@@ -108,6 +110,7 @@ codesign --force --sign - "$R/VRminMic.driver" || { echo "Falló la firma del mi
 if [ $PAQUETE = 1 ]; then
   # Sin cuenta de desarrollador de Apple: quien la baje la abre con clic derecho → Abrir.
   codesign --force --sign - "$R/arreglo_errores.dylib" || { echo "Falló la firma"; exit 1; }
+  [ -f "$R/arreglo_gptk3.dylib" ] && codesign --force --sign - "$R/arreglo_gptk3.dylib"
   if [ "$VRMIN_ADHOC" = 1 ]; then
     # (GitHub Actions: firma «ad hoc», solo para probar que compila)
     codesign --force --sign - "$R/QuestRenderer" && codesign --force --deep --sign - "$NUEVA" || { echo "Falló la firma"; exit 1; }

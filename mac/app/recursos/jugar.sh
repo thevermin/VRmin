@@ -41,8 +41,8 @@ find "$WINEPREFIX/drive_c/users/"*/AppData/LocalLow -maxdepth 3 -type f \( -name
 
 # Siempre la última versión de nuestro runtime
 mkdir -p "$WINEPREFIX/drive_c/questvrbridge"
-# (with GPTK 3, the runtime is its own: the one built from mac/gptk/src)
-RT="$RES/openxr"; [ "$(cat "$P/motor_activo" 2>/dev/null)" = gptk3 ] && RT="$RES/gptk"
+# (with GPTK 3, the runtime is its own: the one built from mac/openxr with -DVRMIN_GPTK3, see mac/gptk/build_engine.sh)
+RT="$RES/openxr"; [ "${GPTK3_ACTIVO:-}" = 1 ] && RT="$RES/gptk"
 cp "$RT/questvrbridge_openxr.dll" "$RT/questvrbridge_openxr.json" "$WINEPREFIX/drive_c/questvrbridge/"
 # GPTK 3: games that need one swapchain per eye. The list lives in the data folder (juegos_por_ojo.txt, seeded from the
 # default bundled with the app); each launch copies it into the prefix, where the DLL reads it.

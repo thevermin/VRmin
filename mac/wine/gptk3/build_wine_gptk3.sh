@@ -19,6 +19,8 @@ set -euo pipefail
 WINE_VERSION=11.8
 WINE_SHA256=53aa85995d4b97f0116a1c56b8a6a1417730ef59a277819d2d3d31364ea556b0
 PATCH_DIR="$(cd "$(dirname "$0")" && pwd)"
+SHARED_DIR="$(dirname "$PATCH_DIR")"
+# msync and vulkan-metal are shared with the DXMT build (mac/wine); the rest are GPTK 3 only (this folder).
 PATCHES=(msync vulkan-metal macdrv-functions ntdll-unix-call wine-tsd-macos wine-tsd-pe-gs zz-wine-tls-mirror vrmin-d3dmetal)
 
 : "${WINE_TARBALL:?set WINE_TARBALL to wine-$WINE_VERSION.tar.xz}"
@@ -41,7 +43,11 @@ mv "$BUILD_DIR/src/wine-$WINE_VERSION" "$SRC"
 
 cd "$SRC"
 for p in "${PATCHES[@]}"; do
-  patch -p1 --no-backup-if-mismatch < "$PATCH_DIR/$p.patch"
+  case "$p" in
+    msync|vulkan-metal) patch_file="$SHARED_DIR/$p.patch" ;;
+    *) patch_file="$PATCH_DIR/$p.patch" ;;
+  esac
+  patch -p1 --no-backup-if-mismatch < "$patch_file"
 done
 
 BISON_BIN="$(brew --prefix bison)/bin"

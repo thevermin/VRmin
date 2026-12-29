@@ -28,6 +28,9 @@
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <dxgi.h>
+#ifdef VRMIN_GPTK3
+#include <dxgi1_2.h>   /* IDXGIResource1::CreateSharedHandle (copia directa de GPTK) */
+#endif
 #include <mmsystem.h>
 #else
 #include "win32_linux.h"
@@ -168,6 +171,9 @@ static volatile int g_index = 0;
 static volatile int g_vive = 0;    /* emular controles de HTC Vive (el stick hace de trackpad) */
 static volatile int g_vigia = 0;   /* Modo Centinela: el cuadro se ve en la Mac sin reproyección → adelantar las poses */
 static volatile LONG g_cfgVer = 0, g_helloVer = -1;
+#ifdef VRMIN_GPTK3
+static XrSession g_activeSession = XR_NULL_HANDLE;
+#endif
 static char g_appName[128];
 static int g_connected = 0;
 
@@ -328,7 +334,13 @@ static void parse_pose_line(const char *line) {
     LeaveCriticalSection(&g_lock);
 }
 
+#ifdef VRMIN_GPTK3
+static void push_event(const void *ev, size_t size);
+#endif
 static void parse_config_line(const char *line) {
+#ifdef VRMIN_GPTK3
+    int oldEyeW = g_eyeW, oldEyeH = g_eyeH;
+#endif
     const char *p;
     if ((p = strstr(line, "\"eye\":"))) { int v = atoi(p + 6 + (p[6] == ' ')); if (v >= 256 && v <= 4096) g_eyeW = g_eyeH = v; }
     if ((p = strstr(line, "\"eyeH\":"))) { int v = atoi(p + 7); if (v >= 256 && v <= 4096) g_eyeH = v; }
@@ -341,6 +353,16 @@ static void parse_config_line(const char *line) {
         InterlockedIncrement(&g_cfgVer);
         logmsg("Ajustes del juego: %dx%d por ojo, campo de visión %.0f%%%s", g_eyeW, g_eyeH, g_fovK * 100.0, g_index ? ", controles de Index" : g_vive ? ", controles de Vive" : "");
     }
+#ifdef VRMIN_GPTK3
+    if (oldEyeW != g_eyeW || oldEyeH != g_eyeH) {
+        if (g_activeSession != XR_NULL_HANDLE) {
+            XrEventDataSessionStateChanged e = { XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED };
+            e.session = g_activeSession; e.state = XR_SESSION_STATE_LOSS_PENDING; e.time = now_ns();
+            push_event(&e, sizeof e);
+            logmsg("[vrmin] Resolución cambiada: pidiendo a la sesión que se rehaga");
+        }
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -502,6 +524,10 @@ static void send_frame(int idx) {
 #define STAGES 2       /* texturas de lectura: se lee la del cuadro anterior (3 sumaba un cuadro más de demora) */
 #define SHM_HDR 64
 #define SHM_SLOT_MAX ((size_t)2560 * 2 * 2560 * 4)   /* hasta 2560 por ojo */
+#ifdef VRMIN_GPTK3
+#undef SHM_SLOT_MAX
+#define SHM_SLOT_MAX ((size_t)4096 * 2 * 4096 * 4)   /* (GPTK: hasta 4096 por ojo) */
+#endif
 typedef struct {
     volatile uint32_t magic, nonce, ack, nslots, slotSize;
     uint32_t reserved[3];
@@ -800,10 +826,26 @@ static int gpu_name(ID3D11Device *dev, ID3D11Texture2D *t, char out[64]) {
         if (st || !cd.hDevice) { logmsg("Copia directa: D3DKMTCreateDevice falló (%lx)", (unsigned long)st); return 0; }
         kdev = cd.hDevice;
     }
+#ifdef VRMIN_GPTK3
+    /* D3DMetal (GPTK) no implementa IDXGIResource::GetSharedHandle (E_NOTIMPL): primero CreateSharedHandle de DXGI 1.2. */
+    HANDLE h = NULL; HRESULT hr = E_NOTIMPL;
+    IDXGIResource1 *r1 = NULL;
+    if (SUCCEEDED(ID3D11Texture2D_QueryInterface(t, &IID_IDXGIResource1, (void **)&r1)) && r1) {
+        hr = IDXGIResource1_CreateSharedHandle(r1, NULL, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL, &h);
+        IDXGIResource1_Release(r1);
+    }
+    if (FAILED(hr) || !h) {
+        IDXGIResource *r = NULL;
+        if (FAILED(ID3D11Texture2D_QueryInterface(t, &IID_IDXGIResource, (void **)&r)) || !r) { logmsg("Copia directa: sin IDXGIResource"); return 0; }
+        hr = IDXGIResource_GetSharedHandle(r, &h);
+        IDXGIResource_Release(r);
+    }
+#else
     IDXGIResource *r = NULL; HANDLE h = NULL;
     if (FAILED(ID3D11Texture2D_QueryInterface(t, &IID_IDXGIResource, (void **)&r)) || !r) { logmsg("Copia directa: sin IDXGIResource"); return 0; }
     HRESULT hr = IDXGIResource_GetSharedHandle(r, &h);
     IDXGIResource_Release(r);
+#endif
     if (FAILED(hr) || !h) { logmsg("Copia directa: la textura no se pudo compartir (%lx)", (unsigned long)hr); return 0; }
     uint8_t data[512]; memset(data, 0, sizeof data);
     KMT_QUERYRESOURCEINFO q; memset(&q, 0, sizeof q);
@@ -2172,6 +2214,9 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance i, const XrSessionC
             gl_end(&p);
             g_session = s;
             *session = (XrSession)s;
+#ifdef VRMIN_GPTK3
+            g_activeSession = *session;
+#endif
             logmsg("Sesión creada (OpenGL)");
             set_state(s, XR_SESSION_STATE_IDLE);
             set_state(s, XR_SESSION_STATE_READY);
@@ -2186,6 +2231,9 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance i, const XrSessionC
         if (!vb->device || !vk_session_setup(s, vb)) { vk_session_release(s); free(s); logmsg("xrCreateSession: Vulkan no disponible"); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
         g_session = s;
         *session = (XrSession)s;
+#ifdef VRMIN_GPTK3
+        g_activeSession = *session;
+#endif
         logmsg("Sesión creada (Vulkan, familia de cola %u)", vb->queueFamilyIndex);
         set_state(s, XR_SESSION_STATE_IDLE);
         set_state(s, XR_SESSION_STATE_READY);
@@ -2202,6 +2250,9 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance i, const XrSessionC
     ID3D11Device_GetImmediateContext(s->dev, &s->ctx);
     g_session = s;
     *session = (XrSession)s;
+#ifdef VRMIN_GPTK3
+    g_activeSession = *session;
+#endif
     logmsg("Sesión creada (D3D11, nivel 0x%x)", (unsigned)ID3D11Device_GetFeatureLevel(s->dev));
     set_state(s, XR_SESSION_STATE_IDLE);
     set_state(s, XR_SESSION_STATE_READY);
@@ -2236,6 +2287,9 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroySession(XrSession session) {
     if (s->dev) ID3D11Device_Release(s->dev);
 #endif
     if (g_session == s) g_session = NULL;
+#ifdef VRMIN_GPTK3
+    if (g_activeSession == (XrSession)s) g_activeSession = XR_NULL_HANDLE;
+#endif
     free(s);
     logmsg("Sesión destruida");
     return XR_SUCCESS;
@@ -2586,6 +2640,23 @@ static XrResult vk_create_swapchain(Session *s, const XrSwapchainCreateInfo *ci,
     return XR_SUCCESS;
 }
 
+#ifdef VRMIN_GPTK3
+/* Lista local de nombres de app (uno por línea, fuera del repositorio) que reciben un swapchain por ojo. */
+static int app_in_list(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[160];
+    int hit = 0;
+    while (!hit && fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = 0;
+        if (n && strcmp(line, g_appName) == 0) hit = 1;
+    }
+    fclose(f);
+    return hit;
+}
+#endif
+
 XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *ci, XrSwapchain *out) {
     Session *s = (Session *)session;
     if (s->vk) return vk_create_swapchain(s, ci, out);
@@ -2596,6 +2667,12 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrS
     int isDepth;
     DXGI_FORMAT tl = typeless_of(ci->format, &isDepth);
     if (tl == DXGI_FORMAT_UNKNOWN) { logmsg("Formato de swapchain no soportado: %lld", (long long)ci->format); return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED; }
+#ifdef VRMIN_GPTK3
+    if (ci->arraySize > 1 && app_in_list("C:\\questvrbridge\\array_off_apps.txt")) {
+        logmsg("Swapchain arraySize=%u rechazado para %s: la app usa un swapchain por ojo", ci->arraySize, g_appName);
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    }
+#endif
     Swapchain *sc = calloc(1, sizeof *sc);
     sc->format = ci->format; sc->dxgi = tl;
     sc->w = ci->width; sc->h = ci->height;
@@ -2755,6 +2832,10 @@ static ID3D11Resource *sc_image(Swapchain *sc, UINT *sub, D3D11_BOX *box) {
     return (ID3D11Resource *)sc->img[sc->released];
 }
 
+#ifdef VRMIN_GPTK3
+static int g_force_swapchain_copy = -1;
+#endif
+
 /* Para OpenComposite de VRmin (mac/opencomposite): la imagen recién pedida de esta swapchain no se copia; se lee directo
  * de la textura del juego (texture, su subrecurso y el recorte x, y, w, h) al cerrar el cuadro. Devuelve 1 si se puede
  * (si no, OpenComposite la copia como siempre). Con texture NULL, se vuelve a usar la imagen de la swapchain. */
@@ -2762,6 +2843,13 @@ __declspec(dllexport) int __cdecl vrmin_image_source(XrSwapchain h, void *textur
     Swapchain *sc = (Swapchain *)h;
     if (!sc || !sc->img[0] || !sc->count) return 0;   /* (solo D3D11) */
     if (sc->src) { ID3D11Texture2D_Release(sc->src); sc->src = NULL; }
+#ifdef VRMIN_GPTK3
+    if (g_force_swapchain_copy < 0) {
+        const char *nal = getenv("VRMIN_GPTK_NAL");
+        g_force_swapchain_copy = nal && strcmp(nal, "1") == 0;
+    }
+    if (g_force_swapchain_copy) return 0;
+#endif
     if (!texture) return 1;
     ID3D11Texture2D *t = (ID3D11Texture2D *)texture;
     D3D11_TEXTURE2D_DESC d;
@@ -2931,6 +3019,12 @@ static void readback(Session *s, const XrCompositionLayerProjection *pl, const X
     /* 1) Copiar los dos ojos a la textura de lectura actual */
     int k = s->stNext;
     if (!copy_eyes(s, pl, s->staging[k], ew, eh, s->stFmt)) return;
+#ifdef VRMIN_GPTK3
+    /* VRmin: submit the copy commands to the GPU now. Without this they stay in the
+     * context's buffer and Map() waits for all of them together; with Flush the GPU
+     * works while the game draws the next frame. */
+    ID3D11DeviceContext_Flush(s->ctx);
+#endif
     uint32_t id = 0;
     EnterCriticalSection(&g_lock);
     id = g_track.id;
@@ -2945,7 +3039,11 @@ static void readback(Session *s, const XrCompositionLayerProjection *pl, const X
     int r = s->stNext;
     if (!s->stValid[r]) return;
     if (g_sock == INVALID_SOCKET && g_fsock == INVALID_SOCKET) { InterlockedIncrement(&g_skipNoSock); return; }
+    #ifdef VRMIN_GPTK3
+    if (shm_active() && s->stW <= 4096 && s->stH <= 4096) {
+#else
     if (shm_active() && s->stW <= 2560 && s->stH <= 2560) {
+#endif
         ShmHdr *sh = (ShmHdr *)g_shm;
         int ss = -1;
         for (int i = 0; i < SHM_SLOTS; i++) if (InterlockedCompareExchange(&sh->state[i], 2, 0) == 0) { ss = i; break; }

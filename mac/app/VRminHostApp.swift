@@ -451,6 +451,7 @@ final class AppModel: ObservableObject {
     @Published var engineReady = false
     /// GPTK 3 (D3DMetal) installed in motor/gptk/gptk3
     @Published var gptkReady = false
+    @Published var gptkIncluded = false
     /// Rosetta 2 de Apple (el motor es de Intel): si falta, «Primera vez» muestra un botón para instalarla
     @Published var rosetta = true
     @Published var openComposite = false
@@ -793,6 +794,7 @@ final class AppModel: ObservableObject {
         put(\.gptkReady, fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/libd3dshared.dylib").path)
             && fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/D3DMetal.framework/D3DMetal").path)
             && fm.isExecutableFile(atPath: data.appendingPathComponent("motor/gptk/gptk3/wswine.bundle/bin/wine").path))
+        put(\.gptkIncluded, fm.fileExists(atPath: res.appendingPathComponent("gptk/questvrbridge_openxr.dll").path))
         put(\.openComposite, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/questvrbridge/opencomposite/bin/vrclient_x64.dll").path))
         put(\.steamInstalled, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/Program Files (x86)/Steam/steam.exe").path))
         put(\.steamVRInstalled, fm.fileExists(atPath: steamapps.appendingPathComponent("common/SteamVR/bin/win64/vrstartup.exe").path))
@@ -1828,7 +1830,7 @@ struct ContentView: View {
                         // (lo que está abierto ahora, primero: para cerrarlo si no responde)
                         if !openNow.isEmpty { playingCard }
                         prepCard
-                        engineCard
+                        if m.gptkIncluded { engineCard }
                         cableCard
                         recordCard
                         logSection

@@ -3,7 +3,7 @@
 # Based on VRmin by thevermin, https://github.com/thevermin/vrmin. Licensed under GPL-3.0 (see LICENSE).
 # Installs GPTK 3 (D3DMetal, from Apple) from a DMG the user picks, for VRmin's D3DMetal engine.
 # Everything goes in motor/gptk/gptk3 (never in wswine.bundle, which is the DXMT engine). Its Wine is ours: a copy of the
-# engine with GPTK 3's D3D DLLs and the wine-gptk3 archive the app ships on top (see mac/wine/build_wine_gptk3.sh).
+# engine with GPTK 3's D3D DLLs and the wine-gptk3 archive the app ships on top (see mac/wine/gptk3/build_wine_gptk3.sh).
 set -e
 export QVB_MOTOR_INSTALL=1   # (the DXMT engine, not GPTK 3's, while this installs; see entorno.sh)
 source "$(dirname "$0")/entorno.sh"
