@@ -2664,6 +2664,38 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrS
     return XR_ERROR_GRAPHICS_DEVICE_INVALID;
 #else
     if (s->gl) return gl_create_swapchain(s, ci, out);
+#ifdef VRMIN_GPTK3
+    /* VRmin: en D3DMetal el render estéreo instanciado sobre texturas array dibuja los dos ojos
+     * en la capa 0 y deja la 1 sin tocar (verificado con volcados). En DXMT el array funciona.
+     * No todos los juegos usan esa ruta: unos renderizan multipaso por capa y el array les va bien
+     * (rechazarles rompe el nivel). Por eso el rechazo es por comportamiento detectado, no universal:
+     * en readback se marca en array_broken_apps.txt a la app cuya capa 1 sale gris con la 0 viva,
+     * y solo a esa se le rechaza arraySize>1 en los arranques siguientes (fallback: un swapchain por ojo). */
+    if (ci->arraySize > 1) {
+        static int d3dm3 = -1;
+        static char brokenList[2048];
+        if (d3dm3 < 0) {
+            const char *b = getenv("VRMIN_BACKEND");
+            d3dm3 = (b && strcmp(b, "d3dmetal") == 0);
+            FILE *bf = fopen("C:\\questvrbridge\\array_broken_apps.txt", "r");
+            if (bf) { size_t nr = fread(brokenList, 1, sizeof(brokenList) - 1, bf); brokenList[nr] = 0; fclose(bf); }
+        }
+        if (d3dm3 && g_appName[0]) {
+            const char *p = brokenList;
+            while (*p) {
+                const char *eol = strchr(p, '\n');
+                size_t len = eol ? (size_t)(eol - p) : strlen(p);
+                while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+                if (len == strlen(g_appName) && strncmp(p, g_appName, len) == 0) {
+                    logmsg("OpenXR (D3DMetal): swapchain arraySize=%u rechazado para %s (capa 1 sin renderizar detectada antes); la app usa un swapchain por ojo", ci->arraySize, g_appName);
+                    return XR_ERROR_FEATURE_UNSUPPORTED;
+                }
+                if (!eol) break;
+                p = eol + 1;
+            }
+        }
+    }
+#endif
     int isDepth;
     DXGI_FORMAT tl = typeless_of(ci->format, &isDepth);
     if (tl == DXGI_FORMAT_UNKNOWN) { logmsg("Formato de swapchain no soportado: %lld", (long long)ci->format); return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED; }
@@ -2682,7 +2714,15 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrS
     D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
     d.Width = ci->width; d.Height = ci->height;
     d.MipLevels = sc->mips; d.ArraySize = sc->arraySize;
+    /* VRmin: en D3DMetal las texturas array sin tipo dejan la capa 1 en gris al renderizar
+     * (verificado con volcados: las tres rutas de lectura coinciden, la capa 1 ya es gris en GPU).
+     * Con el formato tipado que pide el juego la capa 1 debería salir en color.
+     * Solo para arraySize>1: el resto de rutas queda como estaba. */
+#ifdef VRMIN_GPTK3
+    d.Format = sc->arraySize > 1 ? (DXGI_FORMAT)ci->format : tl;
+#else
     d.Format = tl;
+#endif
     d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT;
     d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -2839,14 +2879,105 @@ static int g_force_swapchain_copy = -1;
 /* Para OpenComposite de VRmin (mac/opencomposite): la imagen recién pedida de esta swapchain no se copia; se lee directo
  * de la textura del juego (texture, su subrecurso y el recorte x, y, w, h) al cerrar el cuadro. Devuelve 1 si se puede
  * (si no, OpenComposite la copia como siempre). Con texture NULL, se vuelve a usar la imagen de la swapchain. */
+#ifdef VRMIN_GPTK3
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t magic;
+    uint32_t eye;
+    uint64_t ptr;
+    uint32_t sub, x, y, w, h, flip;
+    uint64_t displayTime;
+    uint32_t poseId;
+    float q[4];                 /* head orientation of the frame (x, y, z, w) */
+} VrminSourcePacket;
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t mask;              /* bit e: p[e] is valid (both eyes of a frame go out in one write) */
+    VrminSourcePacket p[2];
+} VrminSourceFile;
+#pragma pack(pop)
+
+static uint32_t g_source_seq = 0;
+static int g_source_mode = -1;
+static uint32_t g_src_pid = 0;   /* pose id the game rendered this eye with (set by the caller) */
+static float g_src_q[4] = { 0, 0, 0, 1 };
+static uint32_t pose_track_for_layer(const XrCompositionLayerProjection *pl, XrTime displayTime, Track *out) {
+    /* Same stamp rule as the shared-memory readback: the exact displayTime hit wins, otherwise the
+       latest pose. No orientation matching: picking an older entry by orientation makes the stamp
+       lag the rendered pose by a varying amount, which the headset reprojects as judder. */
+    uint32_t id = g_track.id;
+    int hit = -1;
+    EnterCriticalSection(&g_lock);
+    for (int hh = 0; hh < POSE_HIST; hh++) if (g_poseHist[hh].time == displayTime) { hit = hh; break; }
+    if (hit >= 0) { id = g_poseHist[hit].id; *out = g_poseTrack[hit]; }
+    else *out = g_track;
+    LeaveCriticalSection(&g_lock);
+    return id;
+}
+
+static VrminSourcePacket g_src_pend[2];
+static uint32_t g_src_mask = 0;
+/* VRMIN_SOURCE (set by the app per game): oc = OpenComposite games (images taken from the submitted swapchain copies,
+   upright: flip 0, the direct image source is off); xr = OpenXR games (layers as submitted, flipped on the Mac: flip 1).
+   Unset: both paths as before. One source per frame; mixing them alternates two different textures. */
+static int vrmin_source_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *s = getenv("VRMIN_SOURCE");
+        mode = (s && strcmp(s, "oc") == 0) ? 1 : (s && strcmp(s, "xr") == 0) ? 2 : 0;
+    }
+    return mode;
+}
+
+/* Direct apply in the interposer (same process, Mach-O dylib): one locked batch call at freeze
+   time replaces the vrmin_source.bin file poll. The address comes from vrmin_direct.txt, which
+   the interposer publishes at load; missing file means the file packet path below is used. */
+static void vrmin_send_source(int eye_override, void *texture, uint32_t sub, uint32_t x, uint32_t y, uint32_t w, uint32_t hh, int flip) {
+    if (g_source_mode < 0) {
+        const char *b = getenv("VRMIN_BACKEND");
+        g_source_mode = (b && strcmp(b, "d3dmetal") == 0) ? 1 : 0;
+    }
+    if (!g_source_mode || !texture) return;
+    uint32_t eye = eye_override >= 0 ? (uint32_t)eye_override : ((sub == 0 || sub == 1) ? sub : (x > 0 ? 1u : 0u));
+    VrminSourcePacket *p = &g_src_pend[eye & 1];
+    p->magic = 0x564D5256u;
+    p->eye = eye & 1;
+    p->ptr = (uint64_t)(uintptr_t)texture;
+    p->sub = sub; p->x = x; p->y = y; p->w = w; p->h = hh; p->flip = flip ? 1 : 0; p->poseId = g_src_pid;
+    memcpy(p->q, g_src_q, sizeof p->q);
+    p->displayTime = (uint64_t)timeGetTime();
+    g_src_mask |= 1u << (eye & 1);
+}
+
+static void vrmin_source_commit(void) {
+    if (!g_src_mask) return;
+    VrminSourceFile f;
+    memset(&f, 0, sizeof f);
+    f.magic = 0x564D5257u;
+    f.seq = ++g_source_seq;
+    f.mask = g_src_mask;
+    memcpy(f.p, g_src_pend, sizeof f.p);
+    g_src_mask = 0;
+    FILE *fp = fopen("C:\\questvrbridge\\vrmin_source.bin", "wb");
+    if (!fp) return;
+    fwrite(&f, sizeof f, 1, fp);
+    fclose(fp);
+}
+#endif
+
 __declspec(dllexport) int __cdecl vrmin_image_source(XrSwapchain h, void *texture, uint32_t sub, uint32_t x, uint32_t y, uint32_t w, uint32_t hh) {
     Swapchain *sc = (Swapchain *)h;
     if (!sc || !sc->img[0] || !sc->count) return 0;   /* (solo D3D11) */
     if (sc->src) { ID3D11Texture2D_Release(sc->src); sc->src = NULL; }
 #ifdef VRMIN_GPTK3
     if (g_force_swapchain_copy < 0) {
-        const char *nal = getenv("VRMIN_GPTK_NAL");
-        g_force_swapchain_copy = nal && strcmp(nal, "1") == 0;
+        const char *b = getenv("VRMIN_BACKEND");
+        g_force_swapchain_copy = b && strcmp(b, "d3dmetal") == 0;
+    }
+    if (vrmin_source_mode() == 0) {
+        vrmin_send_source(-1, texture, sub, x, y, w, hh, 1);
+        vrmin_source_commit();
     }
     if (g_force_swapchain_copy) return 0;
 #endif
@@ -2901,6 +3032,69 @@ static int copy_eyes(Session *s, const XrCompositionLayerProjection *pl, ID3D11T
     return 1;
 }
 
+#ifdef VRMIN_GPTK3
+/* VRMIN2: publish floating panels (menu/HUD quads) for the macOS interposer.
+   Only the small quad textures and their clip-space corners go here; the eye
+   frame itself is never written to this file. Shared memory file:
+   C:\questvrbridge\vrmin_quads.bin (two 8 MiB buffers, seqlock in header). */
+#define V2Q_MAGIC 0x44415551u
+#define V2Q_BUF (8u * 1024u * 1024u)
+typedef struct { uint32_t magic, seq, nq, used, buf, pad[11]; } V2QHdr;
+static HANDLE g_v2q_file = INVALID_HANDLE_VALUE, g_v2q_map = NULL;
+static V2QHdr *g_v2q = NULL;
+static uint32_t g_v2q_seq = 0, g_v2q_last_nq = 0;
+static void v2q_publish(const uint8_t *data, size_t len, uint32_t nq) {
+    if (!g_v2q) {
+        g_v2q_file = CreateFileA("C:\\questvrbridge\\vrmin_quads.bin",
+            GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (g_v2q_file == INVALID_HANDLE_VALUE) return;
+        LARGE_INTEGER sz; sz.QuadPart = 64 + 2 * (LONGLONG)V2Q_BUF;
+        if (!SetFilePointerEx(g_v2q_file, sz, NULL, FILE_BEGIN) || !SetEndOfFile(g_v2q_file)) return;
+        g_v2q_map = CreateFileMappingA(g_v2q_file, NULL, PAGE_READWRITE, 0, 64 + 2 * V2Q_BUF, NULL);
+        if (!g_v2q_map) return;
+        g_v2q = (V2QHdr *)MapViewOfFile(g_v2q_map, FILE_MAP_ALL_ACCESS, 0, 0, 64 + 2 * V2Q_BUF);
+        if (!g_v2q) return;
+        g_v2q->magic = V2Q_MAGIC;
+    }
+    if (!nq && !g_v2q_last_nq) return;
+    if (len > V2Q_BUF) { len = 0; nq = 0; }
+    uint32_t seq = ++g_v2q_seq;
+    uint32_t buf = seq & 1u;
+    if (len) memcpy((uint8_t *)g_v2q + 64 + (size_t)buf * V2Q_BUF, data, len);
+    MemoryBarrier();
+    g_v2q->nq = nq; g_v2q->used = (uint32_t)len; g_v2q->buf = buf;
+    MemoryBarrier();
+    g_v2q->seq = seq;
+    g_v2q_last_nq = nq;
+}
+#endif
+
+#ifdef VRMIN_GPTK3
+static void quad_eyes(Session *s, int k, int qn, const XrCompositionLayerProjection *pl, uint32_t id);
+/* VRMIN2 NAL mode (D3D11): the eye frame never leaves the GPU and is never
+   read back. vrmin_send_source() (called by the caller) hands the eye texture
+   pointers to the interposer, which blits them into the SBS frame. Only the
+   floating panels (menu/HUD) go through the CPU: they are small, and they are
+   published to vrmin_quads.bin for the interposer to composite on the GPU. No
+   shared-memory frame slots, no frame notifications, no cuadros_*.bin. */
+static void readback(Session *s, const XrCompositionLayerProjection *pl, const XrCompositionLayerQuad *const *qls, int nq, XrTime displayTime) {
+    static uint8_t *qbuf = NULL;
+    if (!qbuf) qbuf = (uint8_t *)malloc(V2Q_BUF);
+    if (!qbuf) return;
+    uint32_t id = 0;
+    EnterCriticalSection(&g_lock);
+    id = g_track.id;
+    for (int hh = 0; hh < POSE_HIST; hh++) if (g_poseHist[hh].time == displayTime) { id = g_poseHist[hh].id; break; }
+    LeaveCriticalSection(&g_lock);
+    int qn = d3d_quads_copy(s, 0, pl, qls, nq);
+    if (qn) quad_eyes(s, 0, qn, pl, id);
+    size_t used = 0;
+    uint32_t n = d3d_quads_write(s, 0, qbuf, V2Q_BUF, &used);
+    v2q_publish(qbuf, used, n);
+    InterlockedIncrement(&g_statSent);
+}
+#else
 static void readback(Session *s, const XrCompositionLayerProjection *pl, const XrCompositionLayerQuad *const *qls, int nq, XrTime displayTime) {
     Swapchain *sc0 = (Swapchain *)pl->views[0].subImage.swapchain;
     if (!sc0 || sc0->dxgi == DXGI_FORMAT_UNKNOWN) return;
@@ -3118,6 +3312,8 @@ static void readback(Session *s, const XrCompositionLayerProjection *pl, const X
 
 /* Memoria de lectura (visible desde la CPU) para el panel flotante j, de al menos w×h (solo crece: los paneles
  * cambian de tamaño seguido y rehacerla en cada cuadro trababa todo) */
+#endif
+
 static int vk_quad_buffers(Session *s, int j, uint32_t w, uint32_t h) {
     size_t need = (size_t)w * h * 4;
     if (s->vkQBuf[0][j] && s->vkQCap[j] >= need) return 1;
@@ -4079,6 +4275,114 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
 #ifdef _WIN32
                 else if (s->gl) gl_readback(s, pl, info->displayTime);
                 else {
+#ifdef VRMIN_GPTK3
+                    static void *prevSrc[2]; static UINT prevSub[2]; static uint32_t prevPid[2];
+                    static uint32_t prevX[2], prevY[2], prevW[2], prevH[2];
+                    static int prevFlip[2];
+                    static float prevQ[2][4];
+                    {
+                        /* The packet flip flag means "texture rows are upside down" (the same signal the
+                           shared-memory readback uses): a negative imageRect height. The interposer
+                           inverts iff this flag is set, in both its shader and verbatim paths. */
+                        for (int e = 0; e < 2; e++)
+                            if (prevSrc[e]) { g_src_pid = prevPid[e]; memcpy(g_src_q, prevQ[e], sizeof g_src_q); vrmin_send_source(e, prevSrc[e], prevSub[e], prevX[e], prevY[e], prevW[e], prevH[e], prevFlip[e]); }
+                        vrmin_source_commit();
+                    }
+                    {
+                        /* Freeze this frame's pixels into our own staging texture (the same copy the
+                           shared-memory readback makes) and hand the interposer that texture with this
+                           frame's pose: the game cannot overwrite it afterwards. */
+                        static ID3D11Texture2D *prevStage[3];
+                        static int prevStageW = 0, prevStageH = 0, prevStageNext = 0;
+                        static DXGI_FORMAT prevStageFmt = DXGI_FORMAT_UNKNOWN;
+                        Swapchain *sc0 = (Swapchain *)pl->views[0].subImage.swapchain;
+                        int ew0 = pl->views[0].subImage.imageRect.extent.width;
+                        int eh0 = pl->views[0].subImage.imageRect.extent.height;
+                        if (ew0 < 0) ew0 = -ew0;
+                        if (eh0 < 0) eh0 = -eh0;
+                        int frozen = 0;
+                        if (sc0 && ew0 > 0 && eh0 > 0 && ew0 <= 4096 && eh0 <= 4096) {
+                            if (!prevStage[0] || prevStageW != ew0 || prevStageH != eh0 || prevStageFmt != sc0->dxgi) {
+                                for (int k = 0; k < 3; k++) { if (prevStage[k]) ID3D11Texture2D_Release(prevStage[k]); prevStage[k] = NULL; }
+                                D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
+                                d.Width = ew0 * 2; d.Height = eh0; d.MipLevels = 1; d.ArraySize = 1;
+                                d.Format = sc0->dxgi; d.SampleDesc.Count = 1;
+                                d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                                for (int k = 0; k < 3; k++)
+                                    ID3D11Device_CreateTexture2D(s->dev, &d, NULL, &prevStage[k]);
+                                prevStageW = ew0; prevStageH = eh0; prevStageFmt = sc0->dxgi;
+                            }
+                            typedef void (__attribute__((ms_abi)) *vrmin_direct_fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *,
+                        void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *, uint64_t);
+                            typedef void (__attribute__((ms_abi)) *vrmin_wait_fn)(void);
+                            static vrmin_direct_fn directFn = NULL;
+                            static vrmin_wait_fn waitFn = NULL;
+                            static int directTried = 0;
+                            if (!directTried) {
+                                directTried = 1;
+                                HANDLE hf = CreateFileA("C:\\questvrbridge\\vrmin_direct.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                                if (hf != INVALID_HANDLE_VALUE) {
+                                    char abuf[128] = { 0 }; DWORD rd = 0;
+                                    if (ReadFile(hf, abuf, sizeof(abuf) - 1, &rd, NULL) && rd) {
+                                        directFn = (vrmin_direct_fn)(void *)(uintptr_t)strtoull(abuf, NULL, 16);
+                                        const char *nl = strchr(abuf, '\n');
+                                        if (nl) waitFn = (vrmin_wait_fn)(void *)(uintptr_t)strtoull(nl + 1, NULL, 16);
+                                    }
+                                    CloseHandle(hf);
+                                }
+                                logmsg("[vrmin] direct source apply fn=%p", (void *)directFn);
+                            }
+                            /* Natural backpressure like the shared-memory slot wait: wait for a free
+                               pipeline slot before freezing the next frame. */
+                            if (waitFn) waitFn();
+                            int k = prevStageNext; prevStageNext = (k + 1) % 3;
+                            if (prevStage[k] && copy_eyes(s, pl, prevStage[k], ew0, eh0, sc0->dxgi)) {
+                                ID3D11DeviceContext_Flush(s->ctx);
+                                /* Wait for the D3D11 copy into staging to finish on the GPU before the
+                                   interposer reads it: the interposer blits on its own Metal queue and
+                                   must not read the previous contents of the staging slot. */
+                                {
+                                    static ID3D11Query *copyQ = NULL;
+                                    if (!copyQ) {
+                                        D3D11_QUERY_DESC qd; qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
+                                        ID3D11Device_CreateQuery(s->dev, &qd, &copyQ);
+                                    }
+                                    if (copyQ) {
+                                        ID3D11DeviceContext_End(s->ctx, (ID3D11Asynchronous *)copyQ);
+                                        ID3D11DeviceContext_Flush(s->ctx);
+                                        for (int spin = 0; spin < 200000; spin++) {
+                                            BOOL done = FALSE;
+                                            HRESULT hr = ID3D11DeviceContext_GetData(s->ctx, (ID3D11Asynchronous *)copyQ, &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                                            if (hr == S_OK && done) break;
+                                            if (hr != S_OK && hr != S_FALSE) break;
+                                            Sleep(0);
+                                        }
+                                    }
+                                }
+                                frozen = 1;
+                                int flipAll = pl->views[0].subImage.imageRect.extent.height < 0;
+                                for (uint32_t e = 0; e < 2 && e < pl->viewCount; e++) {
+                                    prevSrc[e] = (void *)prevStage[k]; prevSub[e] = 0;
+                                    prevFlip[e] = flipAll;
+                                    { uint32_t pidNow = 0; Track trk; memset(&trk, 0, sizeof trk);
+                                      pidNow = pose_track_for_layer(pl, info->displayTime, &trk); prevPid[e] = pidNow;
+                                      prevQ[e][0] = trk.eye[0].orientation.x; prevQ[e][1] = trk.eye[0].orientation.y;
+                                      prevQ[e][2] = trk.eye[0].orientation.z; prevQ[e][3] = trk.eye[0].orientation.w;
+                                    }
+                                    prevX[e] = e * (uint32_t)ew0; prevY[e] = 0;
+                                    prevW[e] = (uint32_t)ew0; prevH[e] = (uint32_t)eh0;
+                                }
+                                if (directFn) {
+                                    directFn(prevSrc[0], prevSub[0], prevX[0], prevY[0], prevW[0], prevH[0], prevFlip[0], prevPid[0], prevQ[0],
+                                             prevSrc[1], prevSub[1], prevX[1], prevY[1], prevW[1], prevH[1], prevFlip[1], prevPid[1], prevQ[1],
+                                             (uint64_t)info->displayTime);
+                                    prevSrc[0] = NULL; prevSrc[1] = NULL;   /* applied directly: no file packet next frame */
+                                }
+                            }
+                        }
+                        if (!frozen) { prevSrc[0] = NULL; prevSrc[1] = NULL; }
+                    }
+#endif
                     d3d_remember_views(pl);
                     EnterCriticalSection(&g_gpuLock);
                     readback(s, pl, qls, nq, info->displayTime);
@@ -5032,6 +5336,7 @@ static void install_d3d11_hook(void) {
     else
         logmsg("No se pudo interceptar GetProcAddress en UnityPlayer.dll (%s)", up ? "sin import" : "módulo no encontrado");
 }
+
 #endif
 
 /* ------------------------------------------------------------------ */
