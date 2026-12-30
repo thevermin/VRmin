@@ -4,6 +4,18 @@ import Foundation
 
 enum LogEn {
     private static let pairs: [(String, String)] = [
+        ("no se pudo abrir el puerto", "could not open the port"),
+        ("descartado", "dropped"),
+        ("No se pudo crear la textura de lectura", "Could not create the readback texture"),
+        ("el driver no registro la textura como recurso compartido DXMT", "the driver didn't register the texture as a DXMT shared resource"),
+        ("con D3DMetal hace falta el canal IOSurface", "D3DMetal needs the IOSurface channel"),
+        ("Resolución cambiada: pidiendo a la sesión que se rehaga", "Resolution changed: asking the session to rebuild"),
+        ("la textura no se pudo compartir", "the texture couldn't be shared"),
+        ("CreateSharedHandle y GetSharedHandle", "CreateSharedHandle and GetSharedHandle"),
+        ("la app usa un swapchain por ojo", "the app uses one swapchain per eye"),
+        ("rechazado para", "rejected for"),
+        ("Copia directa:", "Direct copy:"),
+        ("sin IDXGIResource", "no IDXGIResource"),
         ("SteamVR abierto sin el Quest: se cierra en", "SteamVR is open without the Quest: it closes in"),
         ("minutos si no se conecta", "minutes unless it connects"),
         ("Sin el Quest conectado: cerrando SteamVR", "No Quest connected: closing SteamVR"),

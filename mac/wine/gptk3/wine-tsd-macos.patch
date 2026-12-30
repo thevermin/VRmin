@@ -1,0 +1,153 @@
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -795,7 +795,7 @@ static inline struct thread_data *init_handler( void *sigcontext )
+ #elif defined __APPLE__
+     {
+         struct amd64_thread_data *thread_data = amd64_thread_data( data );
+-        _thread_set_tsd_base( (uint64_t)thread_data->pthread_teb );
++        (void)thread_data;
+ 
+         /* When in a syscall, CS will be the kernel's selector (0x07, SYSCALL_CS in xnu source)
+          * instead of the user selector (cs64_sel: 0x2b, USER64_CS).
+@@ -825,9 +825,7 @@ static inline void leave_handler( struct thread_data *data, ucontext_t *sigconte
+         if (fs32_sel) __asm__ volatile( "movw %0,%%fs" :: "r" (fs32_sel) );
+     }
+ #elif defined __APPLE__
+-    if (!is_inside_signal_stack( data, (void *)RSP_sig(sigcontext )) &&
+-        !is_inside_syscall( data, RSP_sig(sigcontext )))
+-        _thread_set_tsd_base( (uint64_t)data->teb );
++    /* VRmin: no GSBASE switch. */
+ #endif
+     if (is_16bit( sigcontext )) return;
+ #ifdef DS_sig
+@@ -1690,10 +1688,10 @@ __ASM_GLOBAL_FUNC( call_user_mode_callback,
+                    "1:\n\t"
+ #elif defined __APPLE__
+                    "movq %rcx,%r10\n\t"
+-                   "movq %r13,%rdi\n\t"
+-                   "xorl %esi,%esi\n\t"
+-                   "movl $0x3000003,%eax\n\t"  /* _thread_set_tsd_base */
+-                   "syscall\n\t"
++                   "movq 0x30(%r13),%rdi\n\t"     /* VRmin: TEB.Tib.Self */
++                   "movq %rdi,%gs:0x30\n\t"
++                   "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
++                   "movq %rdi,%gs:0x58\n\t"
+                    "movq %r10,%rcx\n\t"
+ #endif
+                    "movq 0x330(%r13),%r10\n\t" /* amd64_thread_data()->instrumentation_callback */
+@@ -2204,7 +2202,7 @@ static inline BOOL check_invalid_gsbase( struct thread_data *data, ucontext_t *u
+ #elif defined(__NetBSD__)
+     sysarch( X86_64_GET_GSBASE, &cur_gsbase );
+ #elif defined(__APPLE__)
+-    /* init_handler() has already reset GSBASE, we can't determine what it was before the signal */
++    return FALSE;
+ #endif
+ 
+     if (cur_gsbase == (ULONG_PTR)data->teb) return FALSE;
+@@ -2856,6 +2854,12 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend,
+     sysarch( X86_64_SET_GSBASE, &teb );
+ #elif defined (__APPLE__)
+     thread_data->pthread_teb = mac_thread_gsbase();
++    /* CrossOver model: publish only Tib.Self (0x30) and the TLS array
++     * (0x58). Slot 0x60 stays ZERO: any non-zero value there breaks
++     * d3d11.dll/D3DMetal PROCESS_ATTACH. Unity's three direct %gs:0x60
++     * reads are repaired on demand in segv_handler instead. */
++    *(void **)((char *)thread_data->pthread_teb + 0x30) = *(void **)((char *)teb + 0x30);
++    *(void **)((char *)thread_data->pthread_teb + 0x58) = *(void **)((char *)teb + 0x58);
+ #else
+ # error Please define setting %gs for your architecture
+ #endif
+@@ -2964,7 +2968,8 @@ __ASM_GLOBAL_FUNC( signal_start_thread,
+  */
+ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_gs_load") ":\n\t"
+-                   "movq %gs:0x378,%rcx\n\t"       /* thread_data->syscall_frame */
++                   "movq %gs:0x30,%rcx\n\t"        /* TEB */
++                   "movq 0x378(%rcx),%rcx\n\t" /* syscall_frame */
+                    "popq 0x70(%rcx)\n\t"           /* frame->rip */
+                    __ASM_CFI(".cfi_adjust_cfa_offset -8\n\t")
+                    __ASM_CFI_REG_IS_AT2(rip, rcx, 0xf0,0x00)
+@@ -3067,10 +3072,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "leaq -0x98(%rbp),%rcx\n"
+                    "2:\n\t"
+ #elif defined __APPLE__
+-                   "movq 0x320(%r13),%rdi\n\t"     /* amd64_thread_data()->pthread_teb */
+-                   "xorl %esi,%esi\n\t"
+-                   "movl $0x3000003,%eax\n\t"      /* _thread_set_tsd_base */
+-                   "syscall\n\t"
++                   /* VRmin: no GSBASE switch */
+                    "leaq -0x98(%rbp),%rcx\n"
+ #endif
+                    "ldmxcsr 0x33c(%r13)\n\t"       /* amd64_thread_data()->mxcsr */
+@@ -3122,10 +3124,10 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+ #elif defined __APPLE__
+                    "movq %rax,%r8\n\t"
+                    "movq %rcx,%rdx\n\t"
+-                   "movq %r13,%rdi\n\t"            /* teb */
+-                   "xorl %esi,%esi\n\t"
+-                   "movl $0x3000003,%eax\n\t"      /* _thread_set_tsd_base */
+-                   "syscall\n\t"
++                   "movq 0x30(%r13),%rdi\n\t"     /* VRmin: TEB.Tib.Self */
++                   "movq %rdi,%gs:0x30\n\t"
++                   "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
++                   "movq %rdi,%gs:0x58\n\t"
+                    "movq %rdx,%rcx\n\t"
+                    "movq %r8,%rax\n\t"
+ #endif
+@@ -3216,7 +3218,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "popfq\n\t"
+                    "iretq\n"
+                    /* RESTORE_FLAGS_INSTRUMENTATION */
+-                   "2:\tmovq %gs:0x330,%r10\n\t"  /* amd64_thread_data()->instrumentation_callback */
++                   "2:\tmovq %gs:0x30,%r10\n\t"  /* TEB */
++                   "movq 0x330(%r10),%r10\n\t" /* instrumentation_callback */
+                    "movq (%r10),%r10\n\t"
+                    "test %r10,%r10\n\t"
+                    "jz 3b\n\t"
+@@ -3275,7 +3278,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_return,
+                    "jmp " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") )
+ 
+ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_instrumentation,
+-                   "movq %gs:0x378,%rcx\n\t"       /* thread_data->syscall_frame */
++                   "movq %gs:0x30,%rcx\n\t"        /* TEB */
++                   "movq 0x378(%rcx),%rcx\n\t" /* syscall_frame */
+                    "popq 0x70(%rcx)\n\t"           /* frame->rip */
+                    __ASM_CFI(".cfi_adjust_cfa_offset -8\n\t")
+                    __ASM_CFI_REG_IS_AT2(rip, rcx, 0xf0,0x00)
+@@ -3293,7 +3297,8 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_instrumentation,
+ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "movq %rcx,%r10\n\t"
+                    __ASM_LOCAL_LABEL("__wine_unix_call_dispatcher_gs_load") ":\n\t"
+-                   "movq %gs:0x378,%rcx\n\t"       /* thread_data->syscall_frame */
++                   "movq %gs:0x30,%rcx\n\t"        /* TEB */
++                   "movq 0x378(%rcx),%rcx\n\t" /* syscall_frame */
+                    "popq 0x70(%rcx)\n\t"           /* frame->rip */
+                    __ASM_CFI(".cfi_adjust_cfa_offset -8\n\t")
+                    __ASM_CFI_REG_IS_AT2(rip, rcx, 0xf0,0x00)
+@@ -3357,10 +3362,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "syscall\n\t"
+                    "2:\n\t"
+ #elif defined __APPLE__
+-                   "movq 0x320(%r13),%rdi\n\t"     /* amd64_thread_data()->pthread_teb */
+-                   "xorl %esi,%esi\n\t"
+-                   "movl $0x3000003,%eax\n\t"      /* _thread_set_tsd_base */
+-                   "syscall\n\t"
++                   /* VRmin: no GSBASE switch */
+ #endif
+                    "ldmxcsr 0x33c(%r13)\n\t"       /* amd64_thread_data()->mxcsr */
+                    "movq %r8,%rdi\n\t"             /* args */
+@@ -3392,10 +3394,10 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+ #elif defined __APPLE__
+                    "movq %rax,%rdx\n\t"
+                    "movq %rcx,%r14\n\t"
+-                   "movq %r13,%rdi\n\t"            /* teb */
+-                   "xorl %esi,%esi\n\t"
+-                   "movl $0x3000003,%eax\n\t"      /* _thread_set_tsd_base */
+-                   "syscall\n\t"
++                   "movq 0x30(%r13),%rdi\n\t"     /* VRmin: TEB.Tib.Self */
++                   "movq %rdi,%gs:0x30\n\t"
++                   "movq 0x58(%r13),%rdi\n\t"     /* TLS array */
++                   "movq %rdi,%gs:0x58\n\t"
+                    "movq %r14,%rcx\n\t"
+                    "movq %rdx,%rax\n\t"
+                    "movq 0x60(%rcx),%r14\n\t"

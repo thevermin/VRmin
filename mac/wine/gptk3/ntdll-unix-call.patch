@@ -1,0 +1,27 @@
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -71,6 +71,15 @@
+ static void __fastcall default_thread_init_func( DWORD unknown, LPTHREAD_START_ROUTINE entry, void *arg );
+ void (FASTCALL *pBaseThreadInitThunk)(DWORD,LPTHREAD_START_ROUTINE,void *) = default_thread_init_func;
+ NTSTATUS (WINAPI *__wine_unix_call_dispatcher)( unixlib_handle_t, unsigned int, void * ) = NULL;
++
++/* Wine <= 8.0 exported __wine_unix_call() as a real function; GPTK3's
++ * d3d11.dll still imports it. Wine 11.8 only has the static inline helper in
++ * wine/unixlib.h, so export a named wrapper mapped from ntdll.spec. */
++NTSTATUS WINAPI __wine_unix_call_compat( unixlib_handle_t handle, unsigned int code, void *args )
++{
++    if (__wine_unix_call_dispatcher) return __wine_unix_call_dispatcher( handle, code, args );
++    return STATUS_DLL_NOT_FOUND;
++}
+ 
+ static DWORD (WINAPI *pCtrlRoutine)(void *);
+ 
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1768,3 +1768,6 @@
+ @ cdecl wine_get_version()
+ @ cdecl wine_get_build_id()
+ @ cdecl wine_get_host_version(ptr ptr)
++
++# Unix-call ABI compatibility for GPTK3 (Wine <= 8.0 exported this name)
++@ stdcall __wine_unix_call(int64 long ptr) __wine_unix_call_compat

@@ -185,6 +185,7 @@ final class I18nEn {
         m.put("la copia de la imagen", "copying the image");
         m.put("nada: hay margen para subir la calidad", "nothing: there's room to raise quality");
         m.put("\nMargen %d%%  ·  limita: %s", "\nHeadroom %d%%  ·  limit: %s");
+        m.put("\nMotor: %s  ·  %s  ·  %s  ·  %d Mbps  ·  codificador %d fps", "\nEngine: %s  ·  %s  ·  %s  ·  %d Mbps  ·  encoder %d fps");
         m.put("Se vuelve a ver solo en unos segundos. Si no, tocá «Volver al juego».", "It comes back on its own in a few seconds. If not, tap “Back to the game”.");
         m.put("Volver al juego", "Back to the game");
         m.put("Curvar", "Curve");
@@ -581,7 +582,7 @@ final class I18nEn {
         m.put("Conexión", "Connection");
         m.put("Solo por cable USB-C", "USB-C cable only");
         m.put("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi). Sin cable no se conecta.", "Games and screens always go through the cable (no Wi-Fi). Without the cable it won't connect.");
-        m.put("   ·   demora  ", "   ·   latency  ");
+        m.put("Demora  ", "Latency  ");
         m.put("Generar cuadros intermedios", "Generate in-between frames");
         m.put("El juego dibuja la mitad de cuadros y el Quest inventa los que faltan: mucho menos trabajo para la Mac. Puede verse algún borde raro en movimientos rápidos.", "The game draws half the frames and the Quest fills in the rest: much less work for the Mac. You may see some odd edges during fast motion.");
         m.put("Pantallas de la Mac", "Mac screens");

@@ -757,6 +757,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             }
         }
         inGameNow = on;
+        if (hud != null) nativeSetPanelInGame(HUD_ID, on);   // (the HUD keeps redrawing during a game, as the keyboard does)
         if(on) { lastTyping=false; lastMacClick=0; if(kbAutoOpened) closeKeyboard(); }
         syncPerformance();
         if(!on && !VRtice.writing()) VRtice.control(3);
@@ -3227,9 +3228,14 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                     else if (got < fps * 0.9) limit = I18n.t("la copia de la imagen");
                     else limit = I18n.t("nada: hay margen para subir la calidad");
                     b.append(String.format(java.util.Locale.US, I18n.t("\nMargen %d%%  ·  limita: %s"), margin, limit));
+                    if (pf.has("backend")) {
+                        String motor = "gptk3".equals(pf.optString("backend")) ? "D3DMetal (GPTK 3)" : "DXMT";
+                        b.append(String.format(java.util.Locale.US, I18n.t("\nMotor: %s  ·  %s  ·  %s  ·  %d Mbps  ·  codificador %d fps"),
+                                motor, pf.optString("resolution"), pf.optString("codec"), pf.optInt("bitrate"), pf.optInt("encoderFps")));
+                    }
                 }
                 if (!o.optBoolean("conectado")) b.append(I18n.t("\nSin conexión con la Mac"));
-                else if (o.optBoolean("enJuego")) b.append(I18n.t("   ·   demora  ")).append(o.optInt("lat")).append(I18n.t(" ms   ·   perdidos  ")).append(o.optInt("perdidos"));
+                else if (o.optBoolean("enJuego")) b.append("\n").append(I18n.t("Demora  ")).append(o.optInt("lat")).append(I18n.t(" ms   ·   perdidos  ")).append(o.optInt("perdidos"));
                 else b.append(I18n.t("\nEscritorio y ventanas  ")).append(o.optInt("escritorio")).append(I18n.t(" fps"));
                 if(!o.optBoolean("enJuego") && o.optInt("fondo")>0) {
                     b.append(I18n.english()?" · Background ":" · Fondo ").append(o.optInt("fondo")).append("%");
@@ -3248,10 +3254,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (on == (hud != null)) return;
 
         if (on) {
-            hud = createPanel(HUD_ID, 640, 190, 0.64f, false);   // (más alto: con los tiempos de la Mac)
+            hud = createPanel(HUD_ID, 640, 270, 0.64f, false);   // (más alto: con los tiempos de la Mac)
             if (hud == null) return;
             prefs().edit().putBoolean("performanceHud",true).apply();
             nativeSetHud(HUD_ID);
+            if (inGameNow) nativeSetPanelInGame(HUD_ID, true);
             Context c = hud.pres.getContext();
             android.widget.FrameLayout root = new android.widget.FrameLayout(c);
             root.setBackgroundColor(Color.TRANSPARENT);

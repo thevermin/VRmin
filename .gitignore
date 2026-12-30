@@ -8,6 +8,8 @@ local.properties
 mac/renderer/QuestRenderer
 mac/renderer/compilacion.log
 mac/app/compilacion.log
+mac/app/compilacion*.log
+mac/gptk/lib/
 capturas/
 mac/diag/*.exe
 __pycache__/

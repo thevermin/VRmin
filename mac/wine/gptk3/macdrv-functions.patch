@@ -1,0 +1,70 @@
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -63,6 +63,67 @@
+ 
+ CFDictionaryRef localized_strings;
+ 
++static void macdrv_func_init_display_devices(int enable) { }
++static LONG_PTR macdrv_func_stub(void *arg, ...) { return 0; }
++static LONG_PTR macdrv_func_error(void *arg, ...) { return 0x78; }
++
++struct macdrv_functions_table
++{
++    void (*init_display_devices)(int);
++    struct macdrv_win_data *(*get_win_data)(HWND);
++    void (*release_win_data)(struct macdrv_win_data *);
++    macdrv_window (*get_cocoa_window)(HWND, BOOL);
++    macdrv_metal_device (*create_metal_device)(void);
++    void (*release_metal_device)(macdrv_metal_device);
++    macdrv_metal_view (*create_metal_view)(macdrv_view, macdrv_metal_device);
++    macdrv_metal_layer (*get_metal_layer)(macdrv_metal_view);
++    void (*release_metal_view)(macdrv_metal_view);
++    LONG_PTR (*on_main_thread)(void *, ...);
++    LONG_PTR (*reg_query_value)(void *, ...);
++    LONG_PTR (*reg_set_value)(void *, ...);
++    LONG_PTR (*reg_open_key)(void *, ...);
++    LONG_PTR (*reg_create_key)(void *, ...);
++    LONG_PTR (*reg_close_key)(void *, ...);
++    LONG_PTR (*enum_display_monitors)(void *, ...);
++    LONG_PTR (*get_monitor_info)(void *, ...);
++    LONG_PTR (*adjust_window_rect)(void *, ...);
++    LONG_PTR (*get_window_long_ptr)(void *, ...);
++    LONG_PTR (*get_window_rect)(void *, ...);
++    LONG_PTR (*move_window)(void *, ...);
++    LONG_PTR (*set_window_pos)(void *, ...);
++    LONG_PTR (*get_system_metrics)(void *, ...);
++    LONG_PTR (*set_window_long_ptr)(void *, ...);
++};
++
++__attribute__((visibility("default")))
++struct macdrv_functions_table macdrv_functions =
++{
++    macdrv_func_init_display_devices,
++    get_win_data,
++    release_win_data,
++    macdrv_get_cocoa_window,
++    macdrv_create_metal_device,
++    macdrv_release_metal_device,
++    macdrv_view_create_metal_view,
++    macdrv_view_get_metal_layer,
++    macdrv_view_release_metal_view,
++    macdrv_func_stub,
++    macdrv_func_error,
++    macdrv_func_error,
++    macdrv_func_error,
++    macdrv_func_error,
++    macdrv_func_error,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++    macdrv_func_stub,
++};
++
+ 
+ /**************************************************************************
+  *              debugstr_cf

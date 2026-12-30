@@ -41,6 +41,24 @@ if [ -f "$RES/arreglo_errores.dylib" ] && [ -x "$RES/wine.sh" ]; then
   export WINE_REAL QVB_ARREGLO="$RES/arreglo_errores.dylib"
   WINE="$RES/wine.sh"
 fi
+# D3DMetal engine (GPTK 3), if the app picked it (motor_activo = gptk3): our Wine 11.8 with Apple's D3DMetal, in its own
+# copy (motor/gptk/gptk3); the DXMT engine is not touched. The installers (QVB_MOTOR_INSTALL) always use DXMT.
+GPTK_VERSION="3.0"
+if [ -z "${QVB_MOTOR_INSTALL:-}" ] && [ "$(cat "$P/motor_activo" 2>/dev/null)" = gptk3 ] \
+    && [ -x "$MOTOR/gptk/gptk3/wswine.bundle/bin/wine" ] && [ -f "$RES/gptk/questvrbridge_openxr.dll" ]; then
+  G3="$MOTOR/gptk/gptk3"
+  WINEDIR="$G3/wswine.bundle"
+  WINE_REAL="$WINEDIR/bin/wine"
+  WINESERVER="$WINEDIR/bin/wineserver"
+  export WINE_REAL
+  export DYLD_LIBRARY_PATH="$G3/external:$WINEDIR/lib/wine/x86_64-unix${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+  export DYLD_FALLBACK_LIBRARY_PATH="$WINEDIR/lib/wine/x86_64-unix:$G3/external:$FW:$FW/GStreamer.framework/Versions/1.0/lib:/usr/local/lib:/usr/lib"
+  # Frames are encoded by QuestRenderer (as in the 23.12 setup), no interposer
+  export VRMIN_GPTK_NAL=1
+  # The GPTK 3 engine is really in use (jugar.sh picks the runtime by this): the pthread fix is only for this Wine
+  GPTK3_ACTIVO=1
+  [ -f "$RES/arreglo_gptk3.dylib" ] && export QVB_ARREGLO="${QVB_ARREGLO:+$QVB_ARREGLO:}$RES/arreglo_gptk3.dylib"
+fi
 STEAMDIR="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
 STEAMLIB="$STEAMDIR/steamapps"
 
