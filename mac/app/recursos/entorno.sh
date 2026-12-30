@@ -45,7 +45,8 @@ fi
 # copy (motor/gptk/gptk3); the DXMT engine is not touched. The installers (QVB_MOTOR_INSTALL) always use DXMT.
 GPTK_VERSION="3.0"
 if [ -z "${QVB_MOTOR_INSTALL:-}" ] && [ "$(cat "$P/motor_activo" 2>/dev/null)" = gptk3 ] \
-    && [ -x "$MOTOR/gptk/gptk3/wswine.bundle/bin/wine" ] && [ -f "$RES/gptk/questvrbridge_openxr.dll" ]; then
+    && [ -x "$MOTOR/gptk/gptk3/wswine.bundle/bin/wine" ] && [ -f "$RES/gptk/questvrbridge_openxr.dll" ] \
+    && [ -f "$RES/gptk/vrmin_interposer.dylib" ]; then
   G3="$MOTOR/gptk/gptk3"
   WINEDIR="$G3/wswine.bundle"
   WINE_REAL="$WINEDIR/bin/wine"
@@ -53,7 +54,8 @@ if [ -z "${QVB_MOTOR_INSTALL:-}" ] && [ "$(cat "$P/motor_activo" 2>/dev/null)" =
   export WINE_REAL
   export DYLD_LIBRARY_PATH="$G3/external:$WINEDIR/lib/wine/x86_64-unix${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
   export DYLD_FALLBACK_LIBRARY_PATH="$WINEDIR/lib/wine/x86_64-unix:$G3/external:$FW:$FW/GStreamer.framework/Versions/1.0/lib:/usr/local/lib:/usr/lib"
-  # Frames are encoded by QuestRenderer (as in the 23.12 setup), no interposer
+  # The interposer blits the eye textures on the GPU and hands the SBS surface to QuestRenderer (NAL path, no CPU readback)
+  export VRMIN_INTERPOSER="$RES/gptk/vrmin_interposer.dylib"
   export VRMIN_GPTK_NAL=1
   # The GPTK 3 engine is really in use (jugar.sh picks the runtime by this): the pthread fix is only for this Wine
   GPTK3_ACTIVO=1
