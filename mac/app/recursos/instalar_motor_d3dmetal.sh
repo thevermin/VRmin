@@ -80,6 +80,12 @@ fi
 [ -f "$RES/gptk/questvrbridge_openxr.dll" ] \
   || fail "VRmin Host le falta el OpenXR de GPTK 3 (gptk/questvrbridge_openxr.dll)." \
       "VRmin Host is missing the GPTK 3 OpenXR runtime (gptk/questvrbridge_openxr.dll)."
+[ -f "$RES/gptk/questvrbridge_openxr32.dll" ] \
+  || fail "VRmin Host le falta el OpenXR de GPTK 3 de 32 bits (gptk/questvrbridge_openxr32.dll)." \
+      "VRmin Host is missing the 32-bit GPTK 3 OpenXR runtime (gptk/questvrbridge_openxr32.dll)."
+[ -f "$RES/gptk/vrmin_interposer.dylib" ] \
+  || fail "VRmin Host le falta el interposer de GPTK 3 (gptk/vrmin_interposer.dylib)." \
+      "VRmin Host is missing the GPTK 3 interposer (gptk/vrmin_interposer.dylib)."
 [ -f "$OVERLAY" ] || fail "VRmin Host le falta el Wine de GPTK 3 (gptk/wine-gptk3-11.8.tar.gz)." \
   "VRmin Host is missing the GPTK 3 Wine (gptk/wine-gptk3-11.8.tar.gz)."
 [ "$(shasum -a 256 "$OVERLAY" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$OVERLAY.sha256")" ] \
