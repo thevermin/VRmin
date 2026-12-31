@@ -51,6 +51,10 @@ say "Abriendo Steam (tarda ~1 minuto en aparecer; la primera vez se actualiza y 
 # Menos carga para Steam (su interfaz es un navegador): sin amigos ni chat, salvo que se
 # pidan en VRmin Host › Ajustes (archivo «steam_amigos»: con ellos, Steam usa casi un núcleo de la CPU todo el tiempo)
 EXTRA=""; [ -f "$P/steam_amigos" ] || EXTRA="-nofriendsui -nochatui"
+# -cef-disable-gpu: solo con el motor GPTK 3 (D3DMetal); sin esto los menús de Steam salen sin texto y la tienda no carga.
+if [ "${GPTK3_ACTIVO:-}" = 1 ]; then
+  EXTRA="$EXTRA -cef-disable-gpu"
+fi
 # -noverifyfiles: si Steam verifica sus archivos al arrancar, vuelve a poner su steamwebhelper.exe y la ventana
 # queda negra otra vez. -cef-single-process: el navegador de Steam en un solo proceso (igual que el arreglo).
 EXTRA="$EXTRA -noverifyfiles -cef-single-process"
