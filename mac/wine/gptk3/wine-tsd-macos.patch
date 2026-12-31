@@ -151,3 +151,14 @@
                     "movq %r14,%rcx\n\t"
                     "movq %rdx,%rax\n\t"
                     "movq 0x60(%rcx),%r14\n\t"
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1645,5 +1645,8 @@ static NTSTATUS alloc_thread_tls(void)
+         TRACE( "slot %u: %u/%lu bytes at %p\n", i, size, dir->SizeOfZeroFill, pointers[i] );
+     }
+     NtCurrentTeb()->ThreadLocalStoragePointer = pointers;
++    /* VRmin: in the TSD model %gs:0x58 is not TEB.ThreadLocalStoragePointer.
++     * Publish it here too so PE code reads its static TLS right after allocation. */
++    __asm__ volatile( "movq %0, %%gs:0x58" :: "r" (pointers) : "memory" );
+     return STATUS_SUCCESS;
+ }

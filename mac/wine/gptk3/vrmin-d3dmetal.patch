@@ -231,7 +231,7 @@
  C_ASSERT( sizeof(struct teb_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
 --- a/dlls/winemac.drv/macdrv.h
 +++ b/dlls/winemac.drv/macdrv.h
-@@ -177,6 +177,7 @@ extern BOOL macdrv_SystemParametersInfo(UINT action, UINT int_param, void *ptr_p
+@@ -177,6 +177,7 @@
  {
      HWND                hwnd;                   /* hwnd that this private data belongs to */
      macdrv_window       cocoa_window;
@@ -239,7 +239,7 @@
      macdrv_view         client_view;
      struct window_rects rects;                  /* window rects in monitor DPI, relative to parent client area */
      int                 pixel_format;           /* pixel format for GL */
-@@ -206,9 +207,11 @@ extern BOOL macdrv_SystemParametersInfo(UINT action, UINT int_param, void *ptr_p
+@@ -206,9 +207,12 @@
  extern struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd);
  
  extern struct macdrv_win_data *get_win_data(HWND hwnd);
@@ -248,6 +248,7 @@
  extern void init_win_context(void);
  extern macdrv_window macdrv_get_cocoa_window(HWND hwnd, BOOL require_on_screen);
 +extern BOOL vrmin_game_is_vulkan(void);
++extern BOOL vrmin_is_steam_process(void);
  extern RGNDATA *get_region_data(HRGN hrgn, HDC hdc_lptodp);
  extern void activate_on_following_focus(void);
  
@@ -264,7 +265,7 @@
      macdrv_create_metal_device,
 --- a/dlls/winemac.drv/vulkan.c
 +++ b/dlls/winemac.drv/vulkan.c
-@@ -138,3 +138,22 @@ UINT macdrv_VulkanInit(UINT version, void *vulkan_handle, const struct vulkan_dr
+@@ -138,3 +138,27 @@
      *driver_funcs = &macdrv_vulkan_driver_funcs;
      return STATUS_SUCCESS;
  }
@@ -282,24 +283,30 @@
 +
 +    if (vrmin_is_vulkan_cache < 0)
 +    {
-+        v = getenv("VRMIN_GAME_VULKAN");
-+        vrmin_is_vulkan_cache = (v && *v && strcmp(v, "0")) ? 1 : 0;
++        if (vrmin_is_steam_process())
++            vrmin_is_vulkan_cache = 1;
++        else
++        {
++            v = getenv("VRMIN_GAME_VULKAN");
++            vrmin_is_vulkan_cache = (v && *v && strcmp(v, "0")) ? 1 : 0;
++        }
 +    }
 +    return vrmin_is_vulkan_cache;
 +}
 --- a/dlls/winemac.drv/window.c
 +++ b/dlls/winemac.drv/window.c
-@@ -34,6 +34,9 @@
+@@ -34,6 +34,10 @@
  #undef GetCurrentThread
  #undef LoadResource
  
 +#include <stdlib.h>
 +#include <string.h>
 +
++#include "winternl.h"
  #include "macdrv.h"
  #include "wine/server.h"
  
-@@ -203,6 +206,31 @@ struct macdrv_win_data *get_win_data(HWND hwnd)
+@@ -203,6 +207,61 @@
      return NULL;
  }
  
@@ -307,6 +314,36 @@
 +{
 +    const char *backend = getenv( "VRMIN_BACKEND" );
 +    return backend && !strcmp( backend, "d3dmetal" );
++}
++
++/* VRmin: Steam needs the upstream winemac window behavior; its CEF
++ * webhelper breaks with the D3D-game workarounds below (black main
++ * window, duplicated/misplaced windows). Detect its processes by image
++ * name so games keep the D3DMetal behavior. */
++BOOL vrmin_is_steam_process(void)
++{
++    static int cache = -1;
++
++    if (cache < 0)
++    {
++        static const WCHAR steam_exeW[] = {'s','t','e','a','m','.','e','x','e',0};
++        static const WCHAR steamwebhelper_exeW[] = {'s','t','e','a','m','w','e','b','h','e','l','p','e','r','.','e','x','e',0};
++        static const WCHAR steamwebhelper_real_exeW[] = {'s','t','e','a','m','w','e','b','h','e','l','p','e','r','_','r','e','a','l','.','e','x','e',0};
++        const WCHAR *image = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer;
++
++        cache = 0;
++        if (image)
++        {
++            const WCHAR *base = image;
++            const WCHAR *p;
++
++            for (p = base; *p; p++) if (*p == '\\' || *p == '/') base = p + 1;
++            cache = !wcsicmp( base, steam_exeW ) ||
++                    !wcsicmp( base, steamwebhelper_exeW ) ||
++                    !wcsicmp( base, steamwebhelper_real_exeW );
++        }
++    }
++    return cache;
 +}
 +
 +/***********************************************************************
@@ -331,7 +368,7 @@
  
  /***********************************************************************
   *              release_win_data
-@@ -215,6 +243,8 @@ void release_win_data(struct macdrv_win_data *data)
+@@ -215,6 +274,8 @@
  }
  
  
@@ -340,7 +377,7 @@
  /***********************************************************************
   *              macdrv_get_cocoa_window
   *
-@@ -224,7 +254,21 @@ macdrv_window macdrv_get_cocoa_window(HWND hwnd, BOOL require_on_screen)
+@@ -224,7 +285,21 @@
  {
      struct macdrv_win_data *data = get_win_data(hwnd);
      macdrv_window ret = NULL;
@@ -363,19 +400,19 @@
          ret = data->cocoa_window;
      release_win_data(data);
      return ret;
-@@ -541,7 +585,10 @@ static struct macdrv_win_data *macdrv_create_win_data(HWND hwnd, const struct wi
+@@ -541,7 +616,10 @@
      if (!(data = alloc_win_data(hwnd))) return NULL;
      data->rects = *rects;
  
 -    if (parent == NtUserGetDesktopWindow())
 +    /* VRmin: create the cocoa window for child windows too (old winemac
-+     * behavior), for Vulkan and D3D alike. Upstream only creates it for
-+     * top-level windows, leaving child HWNDs (CEF/Unity) without a drawable. */
-+    if (TRUE)
++     * behavior) except for Steam, which needs the upstream top-level
++     * window rule to avoid black/duplicated windows. */
++    if (!vrmin_is_steam_process() || parent == NtUserGetDesktopWindow())
      {
          create_cocoa_window(data);
          TRACE("win %p/%p window %s whole %s client %s\n",
-@@ -627,6 +674,18 @@ static void set_focus(HWND hwnd, BOOL raise)
+@@ -627,6 +705,18 @@
   */
  static void show_window(struct macdrv_win_data *data)
  {
