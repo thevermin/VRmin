@@ -46,7 +46,7 @@ fi
 GPTK_VERSION="3.0"
 if [ -z "${QVB_MOTOR_INSTALL:-}" ] && [ "$(cat "$P/motor_activo" 2>/dev/null)" = gptk3 ] \
     && [ -x "$MOTOR/gptk/gptk3/wswine.bundle/bin/wine" ] && [ -f "$RES/gptk/questvrbridge_openxr.dll" ] \
-    && [ -f "$RES/gptk/vrmin_interposer.dylib" ]; then
+    && [ -f "$RES/gptk/questvrbridge_openxr32.dll" ] && [ -f "$RES/gptk/vrmin_interposer.dylib" ]; then
   G3="$MOTOR/gptk/gptk3"
   WINEDIR="$G3/wswine.bundle"
   WINE_REAL="$WINEDIR/bin/wine"

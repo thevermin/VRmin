@@ -260,6 +260,29 @@ static int set_source_internal_locked(int eye, void *d3d11_texture, uint32_t sub
 }
 
 
+static int set_source_texture_locked(int eye, id tex, uint32_t sub,
+                                     uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                     int flip, uint64_t displayTime) {
+    if (!nal_mode_active() || (eye != 0 && eye != 1) || !tex) {
+        if (tex) [tex release];
+        return 0;
+    }
+    SourceBinding *b = &g_src_bind[eye];
+    if (b->tex != tex) {
+        if (b->tex) [b->tex release];
+        b->tex = tex;
+        tex = nil;
+    }
+    b->d3d11 = NULL;
+    b->sub = sub;
+    b->x = x; b->y = y; b->w = w; b->h = h;
+    b->flip = flip ? 1 : 0;
+    b->explicit_rect = (w > 0 && h > 0) ? 1 : 0;
+    b->displayTime = displayTime;
+    if (tex) [tex release];
+    return 1;
+}
+
 static void set_source_internal(int eye, void *d3d11_texture, uint32_t sub,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                 int flip, uint64_t displayTime) {
@@ -291,6 +314,40 @@ typedef struct __attribute__((packed)) {
     uint32_t mask;
     VrminSourcePacket p[2];
 } VrminSourceFile;
+
+#define VKSYNC_MAGIC 0x53564B56u
+typedef struct {
+    uint32_t magic;
+    volatile int32_t status;     /* 0 unknown, 1 active, -1 unavailable */
+    volatile int32_t inflight;
+    uint32_t seq;
+    uint32_t token;              /* VRMIN_INSTANCE, per process */
+    uint32_t pad[11];
+} VrminVkSync;
+
+static VrminVkSync *g_vk_sync = NULL;
+static void (*g_vk_get_mtl)(uint64_t, id *);
+static int g_vk_get_mtl_tried = 0;
+static int g_vk_logged = 0;
+static int g_vk_sync_stale = 0;
+static dev_t g_vk_stale_dev = 0;
+static ino_t g_vk_stale_ino = 0;
+
+/* Wine's Windows process id (GetCurrentProcessId), available on the Unix side from ntdll.so. */
+static uint32_t wine_process_id(void) {
+    static uintptr_t (*get_pid)(void);
+    if (!get_pid) {
+        uint32_t count = _dyld_image_count();
+        for (uint32_t i = 0; i < count && !get_pid; i++) {
+            const char *name = _dyld_get_image_name(i);
+            if (!name || !strstr(name, "ntdll.so")) continue;
+            void *handle = dlopen(name, RTLD_NOLOAD | RTLD_LOCAL);
+            if (!handle) continue;
+            get_pid = (uintptr_t (*)(void))dlsym(handle, "PsGetCurrentProcessId");
+        }
+    }
+    return get_pid ? (uint32_t)get_pid() : 0;
+}
 
 static uint32_t g_src_pose[2];   /* render pose id per eye, from the runtime */
 static uint64_t g_src_pose_pair; /* both ids in one store, so a snapshot cannot mix two frames */
@@ -335,8 +392,118 @@ __attribute__((ms_abi)) void vrmin_wait_frame_slot(void) {
     pthread_mutex_unlock(&g_src_lock);
 }
 
+static void load_vk_get_mtl(void) {
+    if (g_vk_get_mtl) return;
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count && !g_vk_get_mtl; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || !strstr(name, "MoltenVK")) continue;
+        void *handle = dlopen(name, RTLD_NOLOAD | RTLD_LOCAL);
+        if (!handle) continue;
+        g_vk_get_mtl = (void (*)(uint64_t, id *))dlsym(handle, "vkGetMTLTextureMVK");
+    }
+    if (!g_vk_get_mtl && !g_vk_get_mtl_tried) {
+        g_vk_get_mtl_tried = 1;
+        ip_log("[imp] vk source: vkGetMTLTextureMVK not loaded yet\n");
+    }
+}
+
+static id lookup_vk_texture(uint64_t image) {
+    if (!image) return nil;
+    load_vk_get_mtl();
+    if (!g_vk_get_mtl) return nil;
+    id tex = nil;
+    g_vk_get_mtl(image, &tex);
+    if (!tex) return nil;
+    if (!g_vk_logged) {
+        g_vk_logged = 1;
+        ip_log("[imp] vk image %llx -> MTLTexture %p %lux%lu fmt=%lu slices=%lu\n",
+               (unsigned long long)image, (void *)tex,
+               (unsigned long)[tex width], (unsigned long)[tex height],
+               (unsigned long)[tex pixelFormat], (unsigned long)[tex arrayLength]);
+    }
+    return [tex retain];
+}
+
+static void vk_sync_set_inflight(void) {
+    VrminVkSync *s = g_vk_sync;
+    if (!s || s->magic != VKSYNC_MAGIC || s->token != wine_process_id()) return;
+    __atomic_store_n(&s->inflight, __atomic_load_n(&g_enc_inflight, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+}
+
+static void vk_sync_map_once(void) {
+    if (g_vk_sync) return;
+    const char *wp = getenv("WINEPREFIX");
+    if (!wp) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/drive_c/questvrbridge/vrmin_vk_sync.bin", wp);
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < (off_t)sizeof(VrminVkSync)) return;
+    if (g_vk_sync_stale && st.st_dev == g_vk_stale_dev && st.st_ino == g_vk_stale_ino) return;
+    int fd = open(path, O_RDWR);
+    if (fd < 0) return;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(VrminVkSync) ||
+        (g_vk_sync_stale && st.st_dev == g_vk_stale_dev && st.st_ino == g_vk_stale_ino)) {
+        close(fd);
+        return;
+    }
+    void *m = mmap(NULL, sizeof(VrminVkSync), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m != MAP_FAILED) {
+        g_vk_sync = (VrminVkSync *)m;
+        ip_log("[imp] vk sync mapped: %s\n", path);
+    }
+}
+
+static void apply_vk_source(const VrminSourceFile *f) {
+    id texs[2] = { nil, nil };
+    for (int e = 0; e < 2; e++) {
+        const VrminSourcePacket *p = &f->p[e];
+        if (!(f->mask & (1u << e))) continue;
+        if (p->magic != 0x564B5256u || p->eye > 1) {
+            if (g_vk_sync && g_vk_sync->magic == VKSYNC_MAGIC) g_vk_sync->status = -1;
+            return;
+        }
+        texs[p->eye & 1] = lookup_vk_texture(p->ptr);
+        if (!texs[p->eye & 1]) {
+            for (int q = 0; q < 2; q++) if (texs[q]) [texs[q] release];
+            if (g_vk_sync && g_vk_sync->magic == VKSYNC_MAGIC) g_vk_sync->status = -1;
+            static int fail_logged = 0;
+            if (!fail_logged++) ip_log("[imp] vk source: could not resolve VkImage %llx; keeping CPU path\n",
+                                       (unsigned long long)p->ptr);
+            return;
+        }
+    }
+    int applied = 0;
+    pthread_mutex_lock(&g_src_lock);
+    for (int e = 0; e < 2; e++) {
+        const VrminSourcePacket *p = &f->p[e];
+        if (!(f->mask & (1u << e))) continue;
+        int eye = p->eye & 1;
+        id tex = texs[eye];
+        texs[eye] = nil;
+        if (set_source_texture_locked(eye, tex, p->sub, p->x, p->y, p->w, p->h, (int)p->flip, p->displayTime)) {
+            g_src_pose[eye] = p->poseId;
+            applied = 1;
+        }
+        memcpy(g_pat_q, p->q, sizeof g_pat_q);
+    }
+    if (applied) {
+        g_src_pose_pair = ((uint64_t)g_src_pose[0] << 32) | g_src_pose[1];
+        g_src_seq = f->seq;
+        __atomic_store_n(&g_frame_pending, 1, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&g_pair_cond);
+        if (g_vk_sync && g_vk_sync->magic == VKSYNC_MAGIC) {
+            g_vk_sync->seq = f->seq;
+            g_vk_sync->status = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_src_lock);
+    for (int q = 0; q < 2; q++) if (texs[q]) [texs[q] release];
+}
+
 static void source_poll_loop(void) {
-    uint32_t last_seq = 0;
+    uint32_t last_seq = 0, last_vk_seq = 0;
     while (1) {
         FILE *fp = fopen(g_source_path, "rb");
         if (fp) {
@@ -367,6 +534,12 @@ static void source_poll_loop(void) {
                     pthread_cond_broadcast(&g_pair_cond);
                 }
                 pthread_mutex_unlock(&g_src_lock);
+            } else if (n == 1 && f.magic == 0x564B5257u && f.seq != last_vk_seq) {
+                vk_sync_map_once();
+                if (g_vk_sync && g_vk_sync->magic == VKSYNC_MAGIC && g_vk_sync->token == wine_process_id()) {
+                    last_vk_seq = f.seq;
+                    apply_vk_source(&f);
+                }
             }
         }
         usleep(1000);
@@ -378,6 +551,12 @@ static void start_source_listener(void) {
     const char *wp = getenv("WINEPREFIX");
     if (!wp) return;
     snprintf(g_source_path, sizeof(g_source_path), "%s/drive_c/questvrbridge/vrmin_source.bin", wp);
+    {   /* a sync file left by a previous run must not be paired with an old VkImage handle */
+        char sp[1024];
+        struct stat st;
+        snprintf(sp, sizeof sp, "%s/drive_c/questvrbridge/vrmin_vk_sync.bin", wp);
+        if (stat(sp, &st) == 0) { g_vk_sync_stale = 1; g_vk_stale_dev = st.st_dev; g_vk_stale_ino = st.st_ino; }
+    }
     ip_log("[imp] source file %s pid=%d\n", g_source_path, getpid());
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{ source_poll_loop(); });
 }
@@ -1662,10 +1841,12 @@ static void capture_loop(void) {
                 uint64_t blitMs = g_last_blit_ms;
                 int jobSurf = pick;
                 __atomic_add_fetch(&g_enc_inflight, 1, __ATOMIC_RELAXED);
+                vk_sync_set_inflight();
                 dispatch_async(g_enc_queue, ^{
                     encode_and_send_for(jobPb, jobIo, seq, pair, blitMs);
                     __atomic_store_n(&g_surf_busy[jobSurf], 0, __ATOMIC_RELEASE);
                     __atomic_sub_fetch(&g_enc_inflight, 1, __ATOMIC_RELAXED);
+                    vk_sync_set_inflight();
                     /* Wake the capture loop at once so it can submit the next game frame and
                        keep two frames in the renderer's encoder instead of sleeping until the
                        next game tick. */
@@ -2433,7 +2614,7 @@ static void imp_init(void) {
             char path[1024];
             snprintf(path, sizeof(path), "%s/drive_c/questvrbridge/vrmin_direct.txt", wp);
             FILE *af = fopen(path, "wb");
-            if (af) { fprintf(af, "%llx\n%llx\n", (unsigned long long)(uintptr_t)&vrmin_set_sources2, (unsigned long long)(uintptr_t)&vrmin_wait_frame_slot); fclose(af); }
+            if (af) { fprintf(af, "%llx\n%llx\nvk\n", (unsigned long long)(uintptr_t)&vrmin_set_sources2, (unsigned long long)(uintptr_t)&vrmin_wait_frame_slot); fclose(af); }
         }
     }
     ip_log("[imp] LOADED imp-patch interposer v2(CreateTexture2D)\n");

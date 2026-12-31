@@ -61,8 +61,9 @@ cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 [ -f openxr/questvrbridge_openxr32.dll ] && cp openxr/questvrbridge_openxr32.dll openxr/questvrbridge_openxr32.json "$R/openxr/"
 # GPTK 3 engine (mac/gptk/build_engine.sh), optional: without it the app is built with DXMT only.
 # Its OpenXR runtime keeps the name the JSON points to.
-if [ -f gptk/lib/vrmin_openxr.dll ] && [ -f gptk/lib/vrmin_interposer.dylib ]; then
+if [ -f gptk/lib/vrmin_openxr.dll ] && [ -f gptk/lib/vrmin_openxr32.dll ] && [ -f gptk/lib/vrmin_interposer.dylib ]; then
   mkdir -p "$R/gptk" && cp gptk/lib/vrmin_openxr.dll "$R/gptk/questvrbridge_openxr.dll" && cp openxr/questvrbridge_openxr.json "$R/gptk/" \
+    && cp gptk/lib/vrmin_openxr32.dll "$R/gptk/questvrbridge_openxr32.dll" && cp openxr/questvrbridge_openxr32.json "$R/gptk/" \
     && cp gptk/lib/vrmin_interposer.dylib "$R/gptk/"
   # (only the GPTK 3 Wine loads this one: see entorno.sh)
   xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_gptk3.c -o "$R/arreglo_gptk3.dylib" 2> app/compilacion_arreglo_gptk3.log || falla app/compilacion_arreglo_gptk3.log

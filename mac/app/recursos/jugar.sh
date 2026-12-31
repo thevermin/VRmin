@@ -44,6 +44,7 @@ mkdir -p "$WINEPREFIX/drive_c/questvrbridge"
 # (with GPTK 3, the runtime is its own: the one built from mac/openxr with -DVRMIN_GPTK3, see mac/gptk/build_engine.sh)
 RT="$RES/openxr"; [ "${GPTK3_ACTIVO:-}" = 1 ] && RT="$RES/gptk"
 cp "$RT/questvrbridge_openxr.dll" "$RT/questvrbridge_openxr.json" "$WINEPREFIX/drive_c/questvrbridge/"
+[ -f "$RT/questvrbridge_openxr32.dll" ] && cp "$RT/questvrbridge_openxr32.dll" "$RT/questvrbridge_openxr32.json" "$WINEPREFIX/drive_c/questvrbridge/"
 # GPTK 3: games that need one swapchain per eye. The list lives in the data folder (juegos_por_ojo.txt, seeded from the
 # default bundled with the app); each launch copies it into the prefix, where the DLL reads it.
 if [ "$RT" = "$RES/gptk" ]; then
@@ -51,7 +52,6 @@ if [ "$RT" = "$RES/gptk" ]; then
   [ -f "$LISTA" ] || cp "$RES/juegos_por_ojo.txt" "$LISTA" 2>/dev/null || printf '%s\n' "# One game per line: the name the game reports, as in the log line xrCreateInstance de NAME" > "$LISTA"
   cp "$LISTA" "$WINEPREFIX/drive_c/questvrbridge/array_off_apps.txt"
 fi
-[ -f "$RES/openxr/questvrbridge_openxr32.dll" ] && cp "$RES/openxr/questvrbridge_openxr32.dll" "$RES/openxr/questvrbridge_openxr32.json" "$WINEPREFIX/drive_c/questvrbridge/"
 preparar_runtime "$RUNTIME" 2>&1 | tee -a "$LOG"
 # (SteamVR real: abierto antes que el juego y cerrado cuando el juego se cierra; con otro runtime, si quedó abierto de
 #  un juego anterior, se cierra)
