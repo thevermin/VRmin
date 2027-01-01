@@ -21,6 +21,6 @@ i686-w64-mingw32-gcc -O2 -msse2 -mfpmath=sse -DVRMIN_GPTK3 -shared -o "$OUT/vrmi
   "$SRC/questvrbridge_openxr.def" -I"$HDR/openxr/include" -I"$HDR/vulkan/include" \
   -ld3d11 -ldxgi -ldxguid -luuid -lws2_32 -lwinmm -static-libgcc -Wl,--kill-at -Wl,--enable-stdcall-fixup
 xcrun clang -arch x86_64 -mmacosx-version-min=14.2 -O2 -dynamiclib src/d3dmetal_imp_probe.m -o "$OUT/vrmin_interposer.dylib" \
-  -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo \
+  -framework Foundation -framework Metal -framework MetalFX -framework IOSurface -framework CoreVideo \
   -framework VideoToolbox -framework CoreMedia -framework Accelerate -lobjc
 echo "Listo: $(ls "$OUT" | tr '\n' ' ')"

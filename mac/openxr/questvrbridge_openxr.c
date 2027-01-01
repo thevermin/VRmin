@@ -2949,6 +2949,7 @@ typedef struct {
     uint32_t magic;
     uint32_t seq;
     uint32_t mask;              /* bit e: p[e] is valid (both eyes of a frame go out in one write) */
+    uint32_t fovk_milli;        /* 1000 = full FOV; from the GUI "Field of view" setting */
     VrminSourcePacket p[2];
 } VrminSourceFile;
 #pragma pack(pop)
@@ -3005,6 +3006,12 @@ static void vrmin_send_source(int eye_override, void *texture, uint32_t sub, uin
     g_src_mask |= 1u << (eye & 1);
 }
 
+static uint32_t vrmin_fovk_milli(void) {
+    float k = g_fovK;
+    if (!(k >= 0.5f && k <= 1.0f)) k = 1.0f;
+    return (uint32_t)(k * 1000.0f + 0.5f);
+}
+
 static void vrmin_source_commit(void) {
     if (!g_src_mask) return;
     VrminSourceFile f;
@@ -3012,6 +3019,7 @@ static void vrmin_source_commit(void) {
     f.magic = 0x564D5257u;
     f.seq = ++g_source_seq;
     f.mask = g_src_mask;
+    f.fovk_milli = vrmin_fovk_milli();
     memcpy(f.p, g_src_pend, sizeof f.p);
     g_src_mask = 0;
     FILE *fp = fopen("C:\\questvrbridge\\vrmin_source.bin", "wb");
@@ -4633,7 +4641,7 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
                                 prevStageW = ew0; prevStageH = eh0; prevStageFmt = sc0->dxgi;
                             }
                             typedef void (__attribute__((ms_abi)) *vrmin_direct_fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *,
-                        void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *, uint64_t);
+                        void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *, uint64_t, uint32_t);
                             typedef void (__attribute__((ms_abi)) *vrmin_wait_fn)(void);
                             static vrmin_direct_fn directFn = NULL;
                             static vrmin_wait_fn waitFn = NULL;
@@ -4697,7 +4705,7 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
                                 if (directFn) {
                                     directFn(prevSrc[0], prevSub[0], prevX[0], prevY[0], prevW[0], prevH[0], prevFlip[0], prevPid[0], prevQ[0],
                                              prevSrc[1], prevSub[1], prevX[1], prevY[1], prevW[1], prevH[1], prevFlip[1], prevPid[1], prevQ[1],
-                                             (uint64_t)info->displayTime);
+                                             (uint64_t)info->displayTime, vrmin_fovk_milli());
                                     prevSrc[0] = NULL; prevSrc[1] = NULL;   /* applied directly: no file packet next frame */
                                 }
                             }

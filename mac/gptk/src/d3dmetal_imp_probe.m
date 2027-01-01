@@ -4,6 +4,7 @@
 // Uses instruction-aligned saving for correct register state in trampoline.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #import <IOSurface/IOSurface.h>
 #import <CoreVideo/CoreVideo.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -40,6 +41,8 @@ static void ip_log(const char *fmt, ...) {
 }
 
 static void setup_capture(uint32_t w, uint32_t h);
+static int mfx_available(void);
+static void mfx_release_all(void);
 
 typedef struct {
     int valid, eye, fps, mbps;
@@ -174,6 +177,14 @@ static id g_rt_tex = NULL;
 static int g_verbatim_blit = 0;   /* this iteration copied a bound fmt73 rect verbatim (needs channel swap after) */
 static int g_blit_flip = 0;       /* packet flip of the verbatim-blitted eyes */
 static id<MTLTexture> g_tmp_tex = nil;  /* own texture for the scaled verbatim copy (no game writes) */
+/* MetalFX spatial upscale per eye: normalized BGRA input -> private BGRA output -> blit into SBS. */
+static int g_mfx_mode = -1;             /* -1 unknown, 0 off/unsupported, 1 MetalFX */
+static int g_mfx_env = -1;              /* -1 unknown, 0 VRMIN_METALFX=0, 1 enabled */
+static id<MTLTexture> g_mfx_in[2] = { nil, nil };
+static id<MTLTexture> g_mfx_out[2] = { nil, nil };
+static id<MTLFXSpatialScaler> g_mfx_scaler[2] = { nil, nil };
+static uint32_t g_mfx_in_w[2], g_mfx_in_h[2], g_mfx_out_w[2], g_mfx_out_h[2];
+static int g_mfx_logged_frames = 0;
 static id<MTLDevice> g_dev = nil;
 static id<MTLCommandQueue> g_q = nil;
 static CVMetalTextureCacheRef g_tex_cache = NULL;
@@ -202,6 +213,7 @@ typedef struct {
     uint32_t sub, x, y, w, h;
     int flip, explicit_rect;
     uint64_t displayTime;
+    float fovk;
 } SourceBinding;
 static SourceBinding g_src_bind[2];
 static uint32_t g_src_x[2], g_src_y[2], g_src_w[2], g_src_h[2], g_src_sub[2];
@@ -228,7 +240,7 @@ static void source_eye_crop(int eye, uint32_t *x, uint32_t *y, uint32_t *w, uint
 
 static int set_source_internal_locked(int eye, void *d3d11_texture, uint32_t sub,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                                int flip, uint64_t displayTime) {
+                                int flip, uint64_t displayTime, uint32_t fovk_milli) {
     if (!nal_mode_active() || (eye != 0 && eye != 1)) return 0;
     source_eye_crop(eye, &x, &y, &w, &h);
     id tex = d3d11_texture ? lookup_d3d11_map(d3d11_texture) : nil;
@@ -255,6 +267,7 @@ static int set_source_internal_locked(int eye, void *d3d11_texture, uint32_t sub
     b->flip = flip ? 1 : 0;
     b->explicit_rect = (w > 0 && h > 0) ? 1 : 0;
     b->displayTime = displayTime;
+    b->fovk = (fovk_milli >= 500 && fovk_milli <= 1000) ? (float)fovk_milli / 1000.0f : 1.0f;
     if (tex) [tex release];
     return 1;
 }
@@ -285,9 +298,9 @@ static int set_source_texture_locked(int eye, id tex, uint32_t sub,
 
 static void set_source_internal(int eye, void *d3d11_texture, uint32_t sub,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                                int flip, uint64_t displayTime) {
+                                int flip, uint64_t displayTime, uint32_t fovk_milli) {
     pthread_mutex_lock(&g_src_lock);
-    set_source_internal_locked(eye, d3d11_texture, sub, x, y, w, h, flip, displayTime);
+    set_source_internal_locked(eye, d3d11_texture, sub, x, y, w, h, flip, displayTime, fovk_milli);
     pthread_mutex_unlock(&g_src_lock);
 }
 
@@ -295,7 +308,7 @@ static void set_source_internal(int eye, void *d3d11_texture, uint32_t sub,
 void vrmin_set_source(int eye, void *d3d11_texture, uint32_t sub,
                       uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                       int flip, uint64_t displayTime) {
-    set_source_internal(eye, d3d11_texture, sub, x, y, w, h, flip, displayTime);
+    set_source_internal(eye, d3d11_texture, sub, x, y, w, h, flip, displayTime, 1000);
 }
 
 typedef struct __attribute__((packed)) {
@@ -312,6 +325,7 @@ typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint32_t seq;
     uint32_t mask;
+    uint32_t fovk_milli;        /* 1000 = full FOV, 900 = 90% (GUI "Field of view" setting) */
     VrminSourcePacket p[2];
 } VrminSourceFile;
 
@@ -361,12 +375,12 @@ static float g_pat_q[4] = { 0, 0, 0, 1 };   /* head orientation of the last fram
    ids land under one lock hold, so a capture snapshot can never mix halves of two commits. */
 __attribute__((ms_abi)) void vrmin_set_sources2(void *tex0, uint32_t sub0, uint32_t x0, uint32_t y0, uint32_t w0, uint32_t h0, int flip0, uint32_t pid0, const float *q0,
                         void *tex1, uint32_t sub1, uint32_t x1, uint32_t y1, uint32_t w1, uint32_t h1, int flip1, uint32_t pid1, const float *q1,
-                        uint64_t displayTime) {
+                        uint64_t displayTime, uint32_t fovk_milli) {
     pthread_mutex_lock(&g_src_lock);
     int applied = 0;
-    if (set_source_internal_locked(0, tex0, sub0, x0, y0, w0, h0, flip0, displayTime)) { g_src_pose[0] = pid0; applied = 1; }
+    if (set_source_internal_locked(0, tex0, sub0, x0, y0, w0, h0, flip0, displayTime, fovk_milli)) { g_src_pose[0] = pid0; applied = 1; }
     if (q0) memcpy(g_pat_q, q0, sizeof g_pat_q);
-    if (set_source_internal_locked(1, tex1, sub1, x1, y1, w1, h1, flip1, displayTime)) { g_src_pose[1] = pid1; applied = 1; }
+    if (set_source_internal_locked(1, tex1, sub1, x1, y1, w1, h1, flip1, displayTime, fovk_milli)) { g_src_pose[1] = pid1; applied = 1; }
     if (q1) memcpy(g_pat_q, q1, sizeof g_pat_q);
     if (applied) {
         g_src_pose_pair = ((uint64_t)g_src_pose[0] << 32) | g_src_pose[1];
@@ -521,7 +535,7 @@ static void source_poll_loop(void) {
                     const VrminSourcePacket *p = &f.p[e];
                     if (!(f.mask & (1u << e)) || p->magic != 0x564D5256u || p->eye > 1) continue;
                     if (set_source_internal_locked((int)p->eye, (void *)(uintptr_t)p->ptr, p->sub,
-                                                   p->x, p->y, p->w, p->h, (int)p->flip, p->displayTime)) {
+                                                   p->x, p->y, p->w, p->h, (int)p->flip, p->displayTime, f.fovk_milli)) {
                         g_src_pose[p->eye & 1] = p->poseId;
                         applied = 1;
                     }
@@ -1017,6 +1031,7 @@ static void query_config_from_bridge(void) {
 
 static void setup_capture(uint32_t w, uint32_t h) {
     reload_nal_config();
+    mfx_release_all();
     g_dev = MTLCreateSystemDefaultDevice();
     g_q = [g_dev newCommandQueue];
     CVReturn cache_err = CVMetalTextureCacheCreate(NULL, NULL, g_dev, NULL, &g_tex_cache);
@@ -1118,6 +1133,7 @@ static void setup_capture(uint32_t w, uint32_t h) {
         }
     }
     g_captured = 1;
+    mfx_available();
     ip_log("[imp] CAPTURED RT %ux%u -> SBS %ux%u\n", w, h, g_sbs_w, g_sbs_h);
 }
 
@@ -1309,24 +1325,42 @@ static id<MTLTexture> plain_view(id<MTLTexture> src) {
     return cached_view;
 }
 
+/* Target rectangle for an eye inside its full cell: full cell when fovk == 1, centered crop when < 1
+   (same placement as Foveator.eyeRects in the DXMT renderer). */
+static void target_rect(const SourceBinding *b, uint32_t *tx, uint32_t *ty, uint32_t *tw, uint32_t *th) {
+    float k = b ? b->fovk : 1.0f;
+    if (!(k >= 0.5f && k <= 1.0f)) k = 1.0f;
+    uint32_t w = (uint32_t)((float)g_eye_w * k + 0.5f);
+    uint32_t h = (uint32_t)((float)g_eye_h * k + 0.5f);
+    if (w < 16) w = 16;
+    if (h < 16) h = 16;
+    if (w > (uint32_t)g_eye_w) w = (uint32_t)g_eye_w;
+    if (h > (uint32_t)g_eye_h) h = (uint32_t)g_eye_h;
+    *tw = w; *th = h;
+    *tx = ((uint32_t)g_eye_w - w) / 2;
+    *ty = ((uint32_t)g_eye_h - h) / 2;
+}
+
 static void render_scale_eye_cb(id<MTLTexture> src, id<MTLTexture> dst, int eye, const SourceBinding *b, id<MTLCommandBuffer> ext) {
     id<MTLRenderPipelineState> pipe = ([src arrayLength] > 1) ? g_scale_pipe : g_scale_pipe2;
     if (!pipe) { ip_log("[imp] scale copy no pipeline array=%lu\n", (unsigned long)[src arrayLength]); return; }
-    uint32_t tw = (uint32_t)[src width], th = (uint32_t)[src height];
+    uint32_t iw = (uint32_t)[src width], ih = (uint32_t)[src height];
     uint32_t sx = b ? b->x : g_src_x[eye];
     uint32_t sy = b ? b->y : g_src_y[eye];
     uint32_t sw = b ? b->w : g_src_w[eye];
     uint32_t sh = b ? b->h : g_src_h[eye];
-    if (!tw || !th || !sw || !sh || sx >= tw || sy >= th) {
-        ip_log("[imp] scale eye=%d bad rect %u,%u,%ux%u src=%ux%u\n", eye, sx, sy, sw, sh, tw, th);
+    if (!iw || !ih || !sw || !sh || sx >= iw || sy >= ih) {
+        ip_log("[imp] scale eye=%d bad rect %u,%u,%ux%u src=%ux%u\n", eye, sx, sy, sw, sh, iw, ih);
         return;
     }
-    if (sx + sw > tw) sw = tw - sx;
-    if (sy + sh > th) sh = th - sy;
+    if (sx + sw > iw) sw = iw - sx;
+    if (sy + sh > ih) sh = ih - sy;
+    uint32_t tx, ty, ow, oh;
+    target_rect(b, &tx, &ty, &ow, &oh);
     ScaleParams p;
     memset(&p, 0, sizeof(p));
-    p.x = (float)sx / (float)tw; p.y = (float)sy / (float)th;
-    p.z = (float)sw / (float)tw; p.w = (float)sh / (float)th;
+    p.x = (float)sx / (float)iw; p.y = (float)sy / (float)ih;
+    p.z = (float)sw / (float)iw; p.w = (float)sh / (float)ih;
     p.flip = b ? (uint32_t)b->flip : 0;
     uint32_t slice = ([src arrayLength] > 1) ? (b ? b->sub : (g_src_sbs ? (uint32_t)eye : 0)) : 0;
     @autoreleasepool {
@@ -1337,7 +1371,7 @@ static void render_scale_eye_cb(id<MTLTexture> src, id<MTLTexture> dst, int eye,
         id<MTLCommandBuffer> cb = ext ?: [g_q commandBuffer];
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
         [enc setRenderPipelineState:pipe];
-        MTLViewport vp = { (double)(eye * g_eye_w), 0.0, (double)g_eye_w, (double)g_eye_h, 0.0, 1.0 };
+        MTLViewport vp = { (double)(eye * g_eye_w + (int)tx), (double)ty, (double)ow, (double)oh, 0.0, 1.0 };
         [enc setViewport:vp];
         [enc setVertexBytes:&p length:sizeof(p) atIndex:0];
         if ([src arrayLength] > 1) [enc setFragmentBytes:&slice length:sizeof(slice) atIndex:0];
@@ -1354,11 +1388,162 @@ static void render_scale_eye_cb(id<MTLTexture> src, id<MTLTexture> dst, int eye,
                 ip_log("[imp] SCALE eye=%d rect=%u,%u,%ux%u src=%lux%lu dst=%lux%lu pipe2=%d vp=%.0f,%.0f status=%ld\n",
                        eye, sx, sy, sw, sh, (unsigned long)[src width], (unsigned long)[src height],
                        (unsigned long)[dst width], (unsigned long)[dst height], pipe == g_scale_pipe2,
-                       (double)(eye * g_eye_w), (double)g_eye_w, (long)cb.status);
+                       (double)(eye * g_eye_w + (int)tx), (double)ow, (long)cb.status);
             }
         }
     }
 }
+static int mfx_env_enabled(void) {
+    if (g_mfx_env < 0) {
+        const char *v = getenv("VRMIN_METALFX");
+        g_mfx_env = !(v && v[0] == '0' && v[1] == 0);
+    }
+    return g_mfx_env;
+}
+
+static int mfx_available(void) {
+    if (g_mfx_mode < 0) {
+        if (!mfx_env_enabled()) {
+            g_mfx_mode = 0;
+            ip_log("[imp] MetalFX off (VRMIN_METALFX=0)\n");
+        } else if (!g_dev) {
+            g_mfx_mode = 0;
+        } else {
+            BOOL sup = [MTLFXSpatialScalerDescriptor supportsDevice:g_dev];
+            g_mfx_mode = sup ? 1 : 0;
+            ip_log("[imp] MetalFX %s\n", sup ? "available" : "not supported by device");
+        }
+    }
+    return g_mfx_mode == 1;
+}
+
+static void mfx_release_eye(int eye) {
+    [g_mfx_scaler[eye] release]; g_mfx_scaler[eye] = nil;
+    [g_mfx_in[eye] release]; g_mfx_in[eye] = nil;
+    [g_mfx_out[eye] release]; g_mfx_out[eye] = nil;
+    g_mfx_in_w[eye] = g_mfx_in_h[eye] = g_mfx_out_w[eye] = g_mfx_out_h[eye] = 0;
+}
+
+static void mfx_release_all(void) {
+    mfx_release_eye(0);
+    mfx_release_eye(1);
+    g_mfx_mode = -1;
+    g_mfx_logged_frames = 0;
+}
+
+static int mfx_ensure(int eye, uint32_t sw, uint32_t sh, uint32_t ow, uint32_t oh) {
+    if (!mfx_available()) return 0;
+    if (g_mfx_scaler[eye] && g_mfx_in_w[eye] == sw && g_mfx_in_h[eye] == sh &&
+        g_mfx_out_w[eye] == ow && g_mfx_out_h[eye] == oh) return 1;
+    @autoreleasepool {
+        mfx_release_eye(eye);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:sw height:sh mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> inTex = [g_dev newTextureWithDescriptor:td];
+        MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
+        d.inputWidth = sw; d.inputHeight = sh;
+        d.outputWidth = ow; d.outputHeight = oh;
+        d.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+        d.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        id<MTLFXSpatialScaler> sc = [d newSpatialScalerWithDevice:g_dev];
+        [d release];
+        if (!inTex || !sc) {
+            [inTex release]; [sc release];
+            ip_log("[imp] MetalFX unavailable for %ux%u -> %ux%u; using shader\n", sw, sh, ow, oh);
+            g_mfx_mode = 0;
+            return 0;
+        }
+        MTLTextureDescriptor *od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:ow height:oh mipmapped:NO];
+        od.usage = sc.outputTextureUsage | MTLTextureUsageShaderRead;
+        od.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> outTex = [g_dev newTextureWithDescriptor:od];
+        if (!outTex) {
+            [inTex release]; [sc release];
+            ip_log("[imp] MetalFX output texture failed %ux%u; using shader\n", ow, oh);
+            g_mfx_mode = 0;
+            return 0;
+        }
+        g_mfx_in[eye] = inTex; g_mfx_out[eye] = outTex; g_mfx_scaler[eye] = sc;
+        g_mfx_in_w[eye] = sw; g_mfx_in_h[eye] = sh; g_mfx_out_w[eye] = ow; g_mfx_out_h[eye] = oh;
+        ip_log("[imp] MetalFX scaler eye=%d %ux%u -> %ux%u BGRA8Unorm\n", eye, sw, sh, ow, oh);
+    }
+    return 1;
+}
+
+/* Normalize the source eye (rect, slice, flip, plain non-sRGB) into a private BGRA8Unorm texture. */
+static int mfx_prepare_input(id<MTLTexture> src, const SourceBinding *b, id<MTLTexture> inTex,
+                             uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, id<MTLCommandBuffer> cb) {
+    uint32_t tw = (uint32_t)[src width], th = (uint32_t)[src height];
+    id<MTLRenderPipelineState> pipe = ([src arrayLength] > 1) ? g_scale_pipe : g_scale_pipe2;
+    if (!pipe) return 0;
+    if ([src arrayLength] == 1 && [src pixelFormat] == MTLPixelFormatBGRA8Unorm && (!b || !b->flip)) {
+        id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+        [be copyFromTexture:src sourceSlice:0 sourceLevel:0
+               sourceOrigin:MTLOriginMake(sx, sy, 0) sourceSize:MTLSizeMake(sw, sh, 1)
+                toTexture:inTex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [be endEncoding];
+        return 1;
+    }
+    ScaleParams p;
+    memset(&p, 0, sizeof(p));
+    p.x = (float)sx / (float)tw; p.y = (float)sy / (float)th;
+    p.z = (float)sw / (float)tw; p.w = (float)sh / (float)th;
+    p.flip = b ? (uint32_t)b->flip : 0;
+    uint32_t slice = ([src arrayLength] > 1) ? (b ? b->sub : 0) : 0;
+    @autoreleasepool {
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
+        rp.colorAttachments[0].texture = inTex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:pipe];
+        MTLViewport vp = { 0.0, 0.0, (double)sw, (double)sh, 0.0, 1.0 };
+        [enc setViewport:vp];
+        [enc setVertexBytes:&p length:sizeof(p) atIndex:0];
+        if ([src arrayLength] > 1) [enc setFragmentBytes:&slice length:sizeof(slice) atIndex:0];
+        [enc setFragmentTexture:(plain_view(src) ?: src) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        [rp release];
+    }
+    return 1;
+}
+
+static int mfx_try_eye(id<MTLTexture> src, const SourceBinding *b, int eye, id<MTLTexture> dst, id<MTLCommandBuffer> cb) {
+    if (!src || !b || !cb || eye < 0 || eye > 1) return 0;
+    uint32_t tw = (uint32_t)[src width], th = (uint32_t)[src height];
+    uint32_t sx = b->x, sy = b->y, sw = b->w, sh = b->h;
+    if (!tw || !th || !sw || !sh || sx >= tw || sy >= th) return 0;
+    if (sx + sw > tw) sw = tw - sx;
+    if (sy + sh > th) sh = th - sy;
+    uint32_t tx, ty, ow, oh;
+    target_rect(b, &tx, &ty, &ow, &oh);
+    if (!ow || !oh || !(ow > sw + 8 || oh > sh + 8)) return 0;
+    if (!mfx_ensure(eye, sw, sh, ow, oh)) return 0;
+    if (!mfx_prepare_input(src, b, g_mfx_in[eye], sx, sy, sw, sh, cb)) return 0;
+    id<MTLFXSpatialScaler> sc = g_mfx_scaler[eye];
+    sc.colorTexture = g_mfx_in[eye];
+    sc.inputContentWidth = sw;
+    sc.inputContentHeight = sh;
+    sc.outputTexture = g_mfx_out[eye];
+    [sc encodeToCommandBuffer:cb];
+    id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+    [be copyFromTexture:g_mfx_out[eye] sourceSlice:0 sourceLevel:0
+           sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(ow, oh, 1)
+            toTexture:dst destinationSlice:0 destinationLevel:0
+      destinationOrigin:MTLOriginMake(eye * g_eye_w + (int)tx, (int)ty, 0)];
+    [be endEncoding];
+    if (g_mfx_logged_frames < 8) {
+        g_mfx_logged_frames++;
+        ip_log("[imp] MetalFX eye=%d rect=%u,%u,%ux%u -> %ux%u at %u,%u\n", eye, sx, sy, sw, sh, ow, oh, tx, ty);
+    }
+    return 1;
+}
+
 static void render_scale_eye(id<MTLTexture> src, id<MTLTexture> dst, int eye, const SourceBinding *b) {
     render_scale_eye_cb(src, dst, eye, b, nil);
 }
@@ -1419,14 +1604,16 @@ static void blit_eye(id<MTLCommandBuffer> ext_cb, int eye) {
                 uint32_t sw = sb.w ? sb.w : (uint32_t)g_eye_w;
                 uint32_t sh = sb.h ? sb.h : (uint32_t)g_eye_h;
                 uint32_t slice = ([src arrayLength] > 1) ? sb.sub : 0;
-                if (sw == (uint32_t)g_eye_w && sh == (uint32_t)g_eye_h) {
+                uint32_t tx, ty, ow, oh;
+                target_rect(&sb, &tx, &ty, &ow, &oh);
+                if (sw == ow && sh == oh) {
                     id<MTLCommandBuffer> cb = ext_cb ?: [g_q commandBuffer];
                     id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
                     [be copyFromTexture:src sourceSlice:slice sourceLevel:0
                            sourceOrigin:MTLOriginMake(sb.x, sb.y, 0)
                              sourceSize:MTLSizeMake(sw, sh, 1)
                             toTexture:dst destinationSlice:0 destinationLevel:0
-                  destinationOrigin:MTLOriginMake(eye * g_eye_w, 0, 0)];
+                  destinationOrigin:MTLOriginMake(eye * g_eye_w + (int)tx, (int)ty, 0)];
                     [be endEncoding];
                     if (!ext_cb) {
                         [cb commit]; [cb waitUntilCompleted];
@@ -1458,12 +1645,22 @@ static void blit_eye(id<MTLCommandBuffer> ext_cb, int eye) {
                             if (cb.status != MTLCommandBufferStatusCompleted)
                                 ip_log("[imp] temp copy eye=%d GPU status=%ld\n", eye, (long)cb.status);
                         }
-                        SourceBinding tb = sb; tb.x = 0; tb.y = 0;
+                        SourceBinding tb = sb; tb.x = 0; tb.y = 0; tb.w = sw; tb.h = sh;
+                        if (mfx_try_eye(g_tmp_tex, &tb, eye, dst, ext_cb)) {
+                            CFRelease(cvr);
+                            [bound_tex release];
+                            return;
+                        }
                         render_scale_eye_cb(g_tmp_tex, dst, eye, &tb, ext_cb);
                     } else {
                         render_scale_eye_cb(src, dst, eye, &sb, ext_cb);
                     }
                 }
+                CFRelease(cvr);
+                [bound_tex release];
+                return;
+            }
+            if (mfx_try_eye(src, &sb, eye, dst, ext_cb)) {
                 CFRelease(cvr);
                 [bound_tex release];
                 return;
@@ -1731,6 +1928,27 @@ static void composite_quads(void) {
    GPU-drawn grid, a red marker in the top-left corner of each eye, a yellow
    grid and a colour gradient, to see where geometry, flip and stretch go wrong. */
 
+static void clear_sbs_black(id<MTLCommandBuffer> cb) {
+    if (!g_sbs_pb || !g_tex_cache || !cb) return;
+    @autoreleasepool {
+        CVMetalTextureRef cvr = NULL;
+        if (CVMetalTextureCacheCreateTextureFromImage(NULL, g_tex_cache, g_sbs_pb, NULL,
+                MTLPixelFormatBGRA8Unorm, g_sbs_w, g_sbs_h, 0, &cvr) != kCVReturnSuccess || !cvr) return;
+        id<MTLTexture> dst = (id<MTLTexture>)CVMetalTextureGetTexture(cvr);
+        if (dst) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
+            rp.colorAttachments[0].texture = dst;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            [enc endEncoding];
+            [rp release];
+        }
+        CFRelease(cvr);
+    }
+}
+
 static __thread int g_tl_capture = 0;   /* set on the capture loop's thread: its own command buffers are not the game's */
 static void capture_loop(void) {
     g_tl_capture = 1;
@@ -1822,6 +2040,9 @@ static void capture_loop(void) {
             pthread_mutex_unlock(&g_src_lock);
             @autoreleasepool {
                 id<MTLCommandBuffer> blitCb = [g_q commandBuffer];
+                uint32_t ctx, cty, ctw, cth;
+                target_rect(g_snap_bind[0].tex ? &g_snap_bind[0] : NULL, &ctx, &cty, &ctw, &cth);
+                if (ctw < (uint32_t)g_eye_w || cth < (uint32_t)g_eye_h) clear_sbs_black(blitCb);
                 blit_eye(blitCb, 0);
                 blit_eye(blitCb, 1);
                 [blitCb commit];
