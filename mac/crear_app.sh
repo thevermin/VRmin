@@ -37,7 +37,7 @@ echo "2/3 Compilando el renderizador..."
 RED=$(mktemp -d); C="$(cd ../comun && pwd)"
 ( cd "$RED" && xcrun clang -c -O2 -w -target arm64-apple-macos$MIN_MACOS -I"$C" -I"$C/mbedtls/include" -I"$C/mbedtls/library" \
     '-DMBEDTLS_CONFIG_FILE="red_mbedtls.h"' "$C/red.c" "$C"/mbedtls/library/*.c && xcrun ar rcs libred.a *.o ) 2> renderer/compilacion.log || falla renderer/compilacion.log
-swc renderer/compilacion.log -O -import-objc-header ../comun/red.h renderer/main.swift "$RED/libred.a" -o "$R/QuestRenderer" || falla renderer/compilacion.log
+swc renderer/compilacion.log -O -import-objc-header ../comun/red.h renderer/main.swift renderer/nal_link.swift "$RED/libred.a" -o "$R/QuestRenderer" || falla renderer/compilacion.log
 rm -rf "$RED"
 echo "3/3 Copiando archivos..."
 xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_errores.c -o "$R/arreglo_errores.dylib" 2> app/compilacion_arreglo.log || falla app/compilacion_arreglo.log
@@ -61,8 +61,10 @@ cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 [ -f openxr/questvrbridge_openxr32.dll ] && cp openxr/questvrbridge_openxr32.dll openxr/questvrbridge_openxr32.json "$R/openxr/"
 # GPTK 3 engine (mac/gptk/build_engine.sh), optional: without it the app is built with DXMT only.
 # Its OpenXR runtime keeps the name the JSON points to.
-if [ -f gptk/lib/vrmin_openxr.dll ]; then
-  mkdir -p "$R/gptk" && cp gptk/lib/vrmin_openxr.dll "$R/gptk/questvrbridge_openxr.dll" && cp openxr/questvrbridge_openxr.json "$R/gptk/"
+if [ -f gptk/lib/vrmin_openxr.dll ] && [ -f gptk/lib/vrmin_openxr32.dll ] && [ -f gptk/lib/vrmin_interposer.dylib ]; then
+  mkdir -p "$R/gptk" && cp gptk/lib/vrmin_openxr.dll "$R/gptk/questvrbridge_openxr.dll" && cp openxr/questvrbridge_openxr.json "$R/gptk/" \
+    && cp gptk/lib/vrmin_openxr32.dll "$R/gptk/questvrbridge_openxr32.dll" && cp openxr/questvrbridge_openxr32.json "$R/gptk/" \
+    && cp gptk/lib/vrmin_interposer.dylib "$R/gptk/"
   # (only the GPTK 3 Wine loads this one: see entorno.sh)
   xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_gptk3.c -o "$R/arreglo_gptk3.dylib" 2> app/compilacion_arreglo_gptk3.log || falla app/compilacion_arreglo_gptk3.log
 else
@@ -111,6 +113,7 @@ if [ $PAQUETE = 1 ]; then
   # Sin cuenta de desarrollador de Apple: quien la baje la abre con clic derecho → Abrir.
   codesign --force --sign - "$R/arreglo_errores.dylib" || { echo "Falló la firma"; exit 1; }
   [ -f "$R/arreglo_gptk3.dylib" ] && codesign --force --sign - "$R/arreglo_gptk3.dylib"
+  [ -f "$R/gptk/vrmin_interposer.dylib" ] && codesign --force --sign - "$R/gptk/vrmin_interposer.dylib"
   if [ "$VRMIN_ADHOC" = 1 ]; then
     # (GitHub Actions: firma «ad hoc», solo para probar que compila)
     codesign --force --sign - "$R/QuestRenderer" && codesign --force --deep --sign - "$NUEVA" || { echo "Falló la firma"; exit 1; }

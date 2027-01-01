@@ -2103,6 +2103,7 @@ func gptk3Active() -> Bool {
 }
 /// The engine this renderer was started for (the app restarts the renderer when the engine changes).
 let engineGPTK3 = gptk3Active()
+let NAL_PORT = UInt16(env["VRMIN_NAL_PORT"] ?? "") ?? 9003   // pre-encoded frames from the GPTK 3 interposer
 
 // MARK: - Estado compartido
 struct EyeView { var proj: simd_float4x4; var view: simd_float4x4 }
@@ -2347,7 +2348,7 @@ final class Encoder {
         return r == noErr
     }
 
-    func encode(_ pb: CVPixelBuffer, frameNo: Int64, poseId: UInt32, forceKey: Bool, start: UInt64) {
+    func encode(_ pb: CVPixelBuffer, frameNo: Int64, poseId: UInt32, forceKey: Bool, start: UInt64, onDone: (() -> Void)? = nil) {
         let props: CFDictionary? = forceKey
             ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
         let pts = CMTime(value: frameNo, timescale: CMTimeScale(FPS))
@@ -2358,10 +2359,11 @@ final class Encoder {
             if forceKey { shared.requestKey() }
             shared.endFrame()
             Perf.shared.addDrop()
+            onDone?()
             return
         }
         defer { sessionLock.unlock() }
-        guard let session else { shared.endFrame(); return }
+        guard let session else { shared.endFrame(); onDone?(); return }
         let st = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: props, infoFlagsOut: nil
@@ -2370,6 +2372,7 @@ final class Encoder {
             self?.note(ok: status == noErr && sb != nil, dropped: flags.contains(.frameDropped))
             guard status == noErr, let sb = sb, let res = Encoder.toAnnexB(sb) else {
                 if forceKey { shared.requestKey() }
+                onDone?()
                 return
             }
             Perf.shared.addEnc(Double(DispatchTime.now().uptimeNanoseconds - encT) / 1e6)
@@ -2384,11 +2387,13 @@ final class Encoder {
             payload.append(Data(bytes: &msBE, count: 2))
             payload.append(annexB)
             link.send(payload)
+            onDone?()
         }
         if st != noErr {
             if forceKey { shared.requestKey() }
             note(ok: false, dropped: false)
             shared.endFrame()
+            onDone?()
         }
     }
 
@@ -3332,6 +3337,16 @@ final class GameLink {
         if fv.lastGpuMs > 0 { Perf.shared.addMacGpu(fv.lastGpuMs) }
         let fn = shared.nextFrameNo(), key = shared.takeKey(), enc = encoder
         hold(pb, poseId); encodeQueue.async { enc.encode(pb, frameNo: fn, poseId: poseId, forceKey: key, start: start) }
+    }
+    /// Frame already composited into an SBS surface by the GPTK 3 interposer: encode it like a
+    /// shared-memory frame (async queue, in-flight depth two, held for keepalive/Modo Centinela).
+    func handleSurfaceFrame(_ pb: CVPixelBuffer, poseId: UInt32, onDone: @escaping () -> Void) {
+        shared.markGameFrame()
+        hold(pb, poseId)
+        guard shared.beginFrame() else { Perf.shared.addDrop(); onDone(); return }
+        let fn = shared.nextFrameNo(), key = shared.takeKey(), enc = encoder
+        let start = DispatchTime.now().uptimeNanoseconds
+        encodeQueue.async { enc.encode(pb, frameNo: fn, poseId: poseId, forceKey: key, start: start, onDone: onDone) }
     }
     private var vigiaSkip = 0
     private var vigiaPool: CVPixelBufferPool?, vigiaPoolW = 0, vigiaPoolH = 0
@@ -7856,6 +7871,10 @@ renderer.lobby = Lobby(device: renderer.device, shared: shared)
 
 let game = GameLink(encoder: encoder, shared: shared)
 game.start(port: GAME_PORT)
+if gptk3Active() {
+    writeNalConfig()
+    SurfaceSink(shared: shared, game: game).start()
+}
 
 // Sonido: por defecto va solo al Quest. VR_AUDIO=0 lo apaga; VR_AUDIO_MAC=1 lo deja sonar también en la Mac.
 var audioTap: AnyObject? = nil

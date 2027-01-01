@@ -1016,6 +1016,12 @@ typedef struct Session {
     VkInstance vkInst; VkPhysicalDevice vkPhys; VkDevice vkDev; VkQueue vkQueue;
     VkCommandPool vkPool; VkCommandBuffer vkCb[STAGES]; VkFence vkFence[STAGES];
     VkBuffer vkBuf[STAGES]; VkDeviceMemory vkBufMem[STAGES]; void *vkMap[STAGES];
+#ifdef VRMIN_GPTK3
+    /* Vulkan GPU path: staging VkImages blitted by the interposer, no CPU readback */
+    VkImage vkStageImg[STAGES]; VkDeviceMemory vkStageMem[STAGES]; VkFormat vkStageFmt;
+    int vkGpuFrame[STAGES]; float stQ[STAGES][4]; uint64_t stTime[STAGES];
+    int vkGpuState; int vkGpuCheck;
+#endif
     int vkWarned;
     /* (la espera de la GPU y el paso a la memoria compartida los hace un hilo aparte: el juego no se frena) */
     HANDLE vkThread, vkEv; volatile LONG vkPend[STAGES]; volatile LONG vkStop; int vkRp;
@@ -1413,7 +1419,7 @@ static struct {
     PFN_vkAllocateCommandBuffers AllocateCommandBuffers; PFN_vkFreeCommandBuffers FreeCommandBuffers;
     PFN_vkResetCommandBuffer ResetCommandBuffer;
     PFN_vkBeginCommandBuffer BeginCommandBuffer; PFN_vkEndCommandBuffer EndCommandBuffer;
-    PFN_vkCmdPipelineBarrier CmdPipelineBarrier; PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer;
+    PFN_vkCmdPipelineBarrier CmdPipelineBarrier; PFN_vkCmdCopyImage CmdCopyImage; PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer;
     PFN_vkQueueSubmit QueueSubmit; PFN_vkQueueWaitIdle QueueWaitIdle;
     PFN_vkCreateFence CreateFence; PFN_vkDestroyFence DestroyFence;
     PFN_vkWaitForFences WaitForFences; PFN_vkResetFences ResetFences;
@@ -1444,7 +1450,11 @@ static int vk_load(VkInstance inst, VkDevice dev) {
     VKD(CreateBuffer); VKD(DestroyBuffer); VKD(GetBufferMemoryRequirements); VKD(BindBufferMemory);
     VKD(AllocateMemory); VKD(FreeMemory); VKD(MapMemory); VKD(UnmapMemory);
     VKD(CreateCommandPool); VKD(DestroyCommandPool); VKD(AllocateCommandBuffers); VKD(FreeCommandBuffers); VKD(ResetCommandBuffer);
-    VKD(BeginCommandBuffer); VKD(EndCommandBuffer); VKD(CmdPipelineBarrier); VKD(CmdCopyImageToBuffer);
+    VKD(BeginCommandBuffer); VKD(EndCommandBuffer); VKD(CmdPipelineBarrier);
+#ifdef VRMIN_GPTK3
+    VKD(CmdCopyImage);
+#endif
+    VKD(CmdCopyImageToBuffer);
     VKD(QueueSubmit); VKD(QueueWaitIdle); VKD(CreateFence); VKD(DestroyFence); VKD(WaitForFences); VKD(ResetFences);
 #undef VKI
 #undef VKD
@@ -1573,6 +1583,48 @@ static int vk_initial_layout(Session *s, VkImage img, VkImageAspectFlags aspect,
     return ok;
 }
 
+#ifdef VRMIN_GPTK3
+static void vk_gpu_free_stages(Session *s) {
+    for (int k = 0; k < STAGES; k++) {
+        if (s->vkStageImg[k]) { vk.DestroyImage(s->vkDev, s->vkStageImg[k], NULL); s->vkStageImg[k] = VK_NULL_HANDLE; }
+        if (s->vkStageMem[k]) { vk.FreeMemory(s->vkDev, s->vkStageMem[k], NULL); s->vkStageMem[k] = VK_NULL_HANDLE; }
+    }
+    s->vkStageFmt = VK_FORMAT_UNDEFINED;
+    s->stW = s->stH = 0;
+}
+
+static int vk_gpu_alloc_stages(Session *s, uint32_t ew, uint32_t eh, VkFormat fmt) {
+    VkImageCreateInfo ic = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ic.imageType = VK_IMAGE_TYPE_2D; ic.format = fmt;
+    ic.extent.width = ew * 2; ic.extent.height = eh; ic.extent.depth = 1;
+    ic.mipLevels = 1; ic.arrayLayers = 1; ic.samples = VK_SAMPLE_COUNT_1_BIT;
+    ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ic.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ic.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    for (int k = 0; k < STAGES; k++) {
+        VkMemoryRequirements mr;
+        VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        int ok = vk.CreateImage(s->vkDev, &ic, NULL, &s->vkStageImg[k]) == VK_SUCCESS;
+        if (ok) {
+            vk.GetImageMemoryRequirements(s->vkDev, s->vkStageImg[k], &mr);
+            int mt = vk_memtype(s, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            ma.allocationSize = mr.size; ma.memoryTypeIndex = (uint32_t)mt;
+            ok = mt >= 0 && vk.AllocateMemory(s->vkDev, &ma, NULL, &s->vkStageMem[k]) == VK_SUCCESS
+                 && vk.BindImageMemory(s->vkDev, s->vkStageImg[k], s->vkStageMem[k], 0) == VK_SUCCESS
+                 && vk_initial_layout(s, s->vkStageImg[k], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 1);
+        }
+        if (!ok) {
+            logmsg("Vulkan: no se pudo crear la imagen de paso en la GPU");
+            vk_gpu_free_stages(s);
+            return 0;
+        }
+    }
+    s->vkStageFmt = fmt;
+    s->stW = ew; s->stH = eh;
+    return 1;
+}
+#endif
+
 static void vk_free_quad_slot(Session *s, int j) {
     for (int k = 0; k < STAGES; k++) {
         if (s->vkQMap[k][j]) vk.UnmapMemory(s->vkDev, s->vkQMem[k][j]);
@@ -1598,6 +1650,9 @@ static void vk_free_buffers(Session *s) {
         if (s->vkBufMem[k]) vk.FreeMemory(s->vkDev, s->vkBufMem[k], NULL);
         s->vkMap[k] = NULL; s->vkBuf[k] = VK_NULL_HANDLE; s->vkBufMem[k] = VK_NULL_HANDLE; s->stValid[k] = 0;
     }
+#ifdef VRMIN_GPTK3
+    vk_gpu_free_stages(s);
+#endif
     vk_free_quad(s);
 }
 
@@ -2664,6 +2719,38 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrS
     return XR_ERROR_GRAPHICS_DEVICE_INVALID;
 #else
     if (s->gl) return gl_create_swapchain(s, ci, out);
+#ifdef VRMIN_GPTK3
+    /* VRmin: en D3DMetal el render estéreo instanciado sobre texturas array dibuja los dos ojos
+     * en la capa 0 y deja la 1 sin tocar (verificado con volcados). En DXMT el array funciona.
+     * No todos los juegos usan esa ruta: unos renderizan multipaso por capa y el array les va bien
+     * (rechazarles rompe el nivel). Por eso el rechazo es por comportamiento detectado, no universal:
+     * en readback se marca en array_broken_apps.txt a la app cuya capa 1 sale gris con la 0 viva,
+     * y solo a esa se le rechaza arraySize>1 en los arranques siguientes (fallback: un swapchain por ojo). */
+    if (ci->arraySize > 1) {
+        static int d3dm3 = -1;
+        static char brokenList[2048];
+        if (d3dm3 < 0) {
+            const char *b = getenv("VRMIN_BACKEND");
+            d3dm3 = (b && strcmp(b, "d3dmetal") == 0);
+            FILE *bf = fopen("C:\\questvrbridge\\array_broken_apps.txt", "r");
+            if (bf) { size_t nr = fread(brokenList, 1, sizeof(brokenList) - 1, bf); brokenList[nr] = 0; fclose(bf); }
+        }
+        if (d3dm3 && g_appName[0]) {
+            const char *p = brokenList;
+            while (*p) {
+                const char *eol = strchr(p, '\n');
+                size_t len = eol ? (size_t)(eol - p) : strlen(p);
+                while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+                if (len == strlen(g_appName) && strncmp(p, g_appName, len) == 0) {
+                    logmsg("OpenXR (D3DMetal): swapchain arraySize=%u rechazado para %s (capa 1 sin renderizar detectada antes); la app usa un swapchain por ojo", ci->arraySize, g_appName);
+                    return XR_ERROR_FEATURE_UNSUPPORTED;
+                }
+                if (!eol) break;
+                p = eol + 1;
+            }
+        }
+    }
+#endif
     int isDepth;
     DXGI_FORMAT tl = typeless_of(ci->format, &isDepth);
     if (tl == DXGI_FORMAT_UNKNOWN) { logmsg("Formato de swapchain no soportado: %lld", (long long)ci->format); return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED; }
@@ -2682,7 +2769,15 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrS
     D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
     d.Width = ci->width; d.Height = ci->height;
     d.MipLevels = sc->mips; d.ArraySize = sc->arraySize;
+    /* VRmin: en D3DMetal las texturas array sin tipo dejan la capa 1 en gris al renderizar
+     * (verificado con volcados: las tres rutas de lectura coinciden, la capa 1 ya es gris en GPU).
+     * Con el formato tipado que pide el juego la capa 1 debería salir en color.
+     * Solo para arraySize>1: el resto de rutas queda como estaba. */
+#ifdef VRMIN_GPTK3
+    d.Format = sc->arraySize > 1 ? (DXGI_FORMAT)ci->format : tl;
+#else
     d.Format = tl;
+#endif
     d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT;
     d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -2839,14 +2934,113 @@ static int g_force_swapchain_copy = -1;
 /* Para OpenComposite de VRmin (mac/opencomposite): la imagen recién pedida de esta swapchain no se copia; se lee directo
  * de la textura del juego (texture, su subrecurso y el recorte x, y, w, h) al cerrar el cuadro. Devuelve 1 si se puede
  * (si no, OpenComposite la copia como siempre). Con texture NULL, se vuelve a usar la imagen de la swapchain. */
+#ifdef VRMIN_GPTK3
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t magic;
+    uint32_t eye;
+    uint64_t ptr;
+    uint32_t sub, x, y, w, h, flip;
+    uint64_t displayTime;
+    uint32_t poseId;
+    float q[4];                 /* head orientation of the frame (x, y, z, w) */
+} VrminSourcePacket;
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t mask;              /* bit e: p[e] is valid (both eyes of a frame go out in one write) */
+    uint32_t fovk_milli;        /* 1000 = full FOV; from the GUI "Field of view" setting */
+    VrminSourcePacket p[2];
+} VrminSourceFile;
+#pragma pack(pop)
+
+static uint32_t g_source_seq = 0;
+static int g_source_mode = -1;
+static uint32_t g_src_pid = 0;   /* pose id the game rendered this eye with (set by the caller) */
+static float g_src_q[4] = { 0, 0, 0, 1 };
+static uint32_t pose_track_for_layer(const XrCompositionLayerProjection *pl, XrTime displayTime, Track *out) {
+    /* Same stamp rule as the shared-memory readback: the exact displayTime hit wins, otherwise the
+       latest pose. No orientation matching: picking an older entry by orientation makes the stamp
+       lag the rendered pose by a varying amount, which the headset reprojects as judder. */
+    uint32_t id = g_track.id;
+    int hit = -1;
+    EnterCriticalSection(&g_lock);
+    for (int hh = 0; hh < POSE_HIST; hh++) if (g_poseHist[hh].time == displayTime) { hit = hh; break; }
+    if (hit >= 0) { id = g_poseHist[hit].id; *out = g_poseTrack[hit]; }
+    else *out = g_track;
+    LeaveCriticalSection(&g_lock);
+    return id;
+}
+
+static VrminSourcePacket g_src_pend[2];
+static uint32_t g_src_mask = 0;
+/* VRMIN_SOURCE (set by the app per game): oc = OpenComposite games (images taken from the submitted swapchain copies,
+   upright: flip 0, the direct image source is off); xr = OpenXR games (layers as submitted, flipped on the Mac: flip 1).
+   Unset: both paths as before. One source per frame; mixing them alternates two different textures. */
+static int vrmin_source_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *s = getenv("VRMIN_SOURCE");
+        mode = (s && strcmp(s, "oc") == 0) ? 1 : (s && strcmp(s, "xr") == 0) ? 2 : 0;
+    }
+    return mode;
+}
+
+/* Direct apply in the interposer (same process, Mach-O dylib): one locked batch call at freeze
+   time replaces the vrmin_source.bin file poll. The address comes from vrmin_direct.txt, which
+   the interposer publishes at load; missing file means the file packet path below is used. */
+static void vrmin_send_source(int eye_override, void *texture, uint32_t sub, uint32_t x, uint32_t y, uint32_t w, uint32_t hh, int flip) {
+    if (g_source_mode < 0) {
+        const char *b = getenv("VRMIN_BACKEND");
+        g_source_mode = (b && strcmp(b, "d3dmetal") == 0) ? 1 : 0;
+    }
+    if (!g_source_mode || !texture) return;
+    uint32_t eye = eye_override >= 0 ? (uint32_t)eye_override : ((sub == 0 || sub == 1) ? sub : (x > 0 ? 1u : 0u));
+    VrminSourcePacket *p = &g_src_pend[eye & 1];
+    p->magic = 0x564D5256u;
+    p->eye = eye & 1;
+    p->ptr = (uint64_t)(uintptr_t)texture;
+    p->sub = sub; p->x = x; p->y = y; p->w = w; p->h = hh; p->flip = flip ? 1 : 0; p->poseId = g_src_pid;
+    memcpy(p->q, g_src_q, sizeof p->q);
+    p->displayTime = (uint64_t)timeGetTime();
+    g_src_mask |= 1u << (eye & 1);
+}
+
+static uint32_t vrmin_fovk_milli(void) {
+    float k = g_fovK;
+    if (!(k >= 0.5f && k <= 1.0f)) k = 1.0f;
+    return (uint32_t)(k * 1000.0f + 0.5f);
+}
+
+static void vrmin_source_commit(void) {
+    if (!g_src_mask) return;
+    VrminSourceFile f;
+    memset(&f, 0, sizeof f);
+    f.magic = 0x564D5257u;
+    f.seq = ++g_source_seq;
+    f.mask = g_src_mask;
+    f.fovk_milli = vrmin_fovk_milli();
+    memcpy(f.p, g_src_pend, sizeof f.p);
+    g_src_mask = 0;
+    FILE *fp = fopen("C:\\questvrbridge\\vrmin_source.bin", "wb");
+    if (!fp) return;
+    fwrite(&f, sizeof f, 1, fp);
+    fclose(fp);
+}
+#endif
+
 __declspec(dllexport) int __cdecl vrmin_image_source(XrSwapchain h, void *texture, uint32_t sub, uint32_t x, uint32_t y, uint32_t w, uint32_t hh) {
     Swapchain *sc = (Swapchain *)h;
     if (!sc || !sc->img[0] || !sc->count) return 0;   /* (solo D3D11) */
     if (sc->src) { ID3D11Texture2D_Release(sc->src); sc->src = NULL; }
 #ifdef VRMIN_GPTK3
     if (g_force_swapchain_copy < 0) {
-        const char *nal = getenv("VRMIN_GPTK_NAL");
-        g_force_swapchain_copy = nal && strcmp(nal, "1") == 0;
+        const char *b = getenv("VRMIN_BACKEND");
+        g_force_swapchain_copy = b && strcmp(b, "d3dmetal") == 0;
+    }
+    if (vrmin_source_mode() == 0) {
+        vrmin_send_source(-1, texture, sub, x, y, w, hh, 1);
+        vrmin_source_commit();
     }
     if (g_force_swapchain_copy) return 0;
 #endif
@@ -2901,6 +3095,174 @@ static int copy_eyes(Session *s, const XrCompositionLayerProjection *pl, ID3D11T
     return 1;
 }
 
+#ifdef VRMIN_GPTK3
+/* VRMIN2: publish floating panels (menu/HUD quads) for the macOS interposer.
+   Only the small quad textures and their clip-space corners go here; the eye
+   frame itself is never written to this file. Shared memory file:
+   C:\questvrbridge\vrmin_quads.bin (two 8 MiB buffers, seqlock in header). */
+#define V2Q_MAGIC 0x44415551u
+#define V2Q_BUF (8u * 1024u * 1024u)
+typedef struct { uint32_t magic, seq, nq, used, buf, pad[11]; } V2QHdr;
+static HANDLE g_v2q_file = INVALID_HANDLE_VALUE, g_v2q_map = NULL;
+static V2QHdr *g_v2q = NULL;
+static uint32_t g_v2q_seq = 0, g_v2q_last_nq = 0;
+static int g_v2q_wrote = 0;
+static void v2q_publish(const uint8_t *data, size_t len, uint32_t nq) {
+    if (!g_v2q) {
+        g_v2q_file = CreateFileA("C:\\questvrbridge\\vrmin_quads.bin",
+            GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (g_v2q_file == INVALID_HANDLE_VALUE) return;
+        LARGE_INTEGER sz; sz.QuadPart = 64 + 2 * (LONGLONG)V2Q_BUF;
+        if (!SetFilePointerEx(g_v2q_file, sz, NULL, FILE_BEGIN) || !SetEndOfFile(g_v2q_file)) return;
+        g_v2q_map = CreateFileMappingA(g_v2q_file, NULL, PAGE_READWRITE, 0, 64 + 2 * V2Q_BUF, NULL);
+        if (!g_v2q_map) return;
+        g_v2q = (V2QHdr *)MapViewOfFile(g_v2q_map, FILE_MAP_ALL_ACCESS, 0, 0, 64 + 2 * V2Q_BUF);
+        if (!g_v2q) return;
+        g_v2q->magic = V2Q_MAGIC;
+    }
+    if (!nq && !g_v2q_last_nq && g_v2q_wrote) return;
+    g_v2q_wrote = 1;
+    if (len > V2Q_BUF) { len = 0; nq = 0; }
+    uint32_t seq = ++g_v2q_seq;
+    uint32_t buf = seq & 1u;
+    if (len) memcpy((uint8_t *)g_v2q + 64 + (size_t)buf * V2Q_BUF, data, len);
+    MemoryBarrier();
+    g_v2q->nq = nq; g_v2q->used = (uint32_t)len; g_v2q->buf = buf;
+    MemoryBarrier();
+    g_v2q->seq = seq;
+    g_v2q_last_nq = nq;
+}
+#endif
+
+#ifdef VRMIN_GPTK3
+#define VRMIN_VKSYNC_MAGIC 0x53564B56u
+typedef struct {
+    uint32_t magic;
+    volatile LONG status;       /* 0 unknown, 1 active, -1 unavailable */
+    volatile LONG inflight;
+    uint32_t seq;
+    uint32_t token;             /* VRMIN_INSTANCE, set by the interposer in this process */
+    uint32_t pad[11];
+} VrminVkSync;
+static HANDLE g_vkSyncFile = INVALID_HANDLE_VALUE, g_vkSyncMap = NULL;
+static VrminVkSync *g_vkSync = NULL;
+static int g_vkInterposerCached = -1;
+static uint32_t g_vkSourceSeq = 0;
+
+static int vk_interposer_has_vulkan(void) {
+    if (g_vkInterposerCached >= 0) return g_vkInterposerCached;
+    g_vkInterposerCached = 0;
+    HANDLE hf = CreateFileA("C:\\questvrbridge\\vrmin_direct.txt", GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        char buf[256] = { 0 };
+        DWORD rd = 0;
+        if (ReadFile(hf, buf, sizeof(buf) - 1, &rd, NULL) && rd) {
+            const char *p = buf;
+            for (int line = 0; line < 3 && p; line++) {
+                if (strncmp(p, "vk", 2) == 0) g_vkInterposerCached = 1;
+                p = strchr(p, '\n');
+                if (p) p++;
+            }
+        }
+        CloseHandle(hf);
+    }
+    return g_vkInterposerCached;
+}
+
+static int vk_sync_init(void) {
+    if (g_vkSync) return 1;
+    DeleteFileA("C:\\questvrbridge\\vrmin_source.bin");
+    DeleteFileA("C:\\questvrbridge\\vrmin_vk_sync.bin");   /* new inode marks a fresh session */
+    g_vkSyncFile = CreateFileA("C:\\questvrbridge\\vrmin_vk_sync.bin",
+        GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_vkSyncFile == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER sz; sz.QuadPart = sizeof(VrminVkSync);
+    if (!SetFilePointerEx(g_vkSyncFile, sz, NULL, FILE_BEGIN) || !SetEndOfFile(g_vkSyncFile)) return 0;
+    g_vkSyncMap = CreateFileMappingA(g_vkSyncFile, NULL, PAGE_READWRITE, 0, sizeof(VrminVkSync), NULL);
+    if (!g_vkSyncMap) return 0;
+    g_vkSync = (VrminVkSync *)MapViewOfFile(g_vkSyncMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(VrminVkSync));
+    if (!g_vkSync) return 0;
+    g_vkSync->magic = VRMIN_VKSYNC_MAGIC;
+    g_vkSync->status = 0;
+    g_vkSync->inflight = 0;
+    g_vkSync->seq = 0;
+    g_vkSync->token = (uint32_t)GetCurrentProcessId();
+    MemoryBarrier();
+    return 1;
+}
+
+static int vk_gpu_usable(Session *s) {
+    if (s->vkGpuState < 0) return 0;
+    if (s->vkGpuState == 1) {
+        if (g_vkSync && g_vkSync->magic == VRMIN_VKSYNC_MAGIC) {
+            if (g_vkSync->status < 0) {
+                s->vkGpuState = -1;
+                logmsg("Vulkan: el interposer no pudo abrir la imagen en Metal; sigo con la memoria compartida");
+                return 0;
+            }
+            if (g_vkSync->status == 0 && ++s->vkGpuCheck > 180) {
+                s->vkGpuState = -1;
+                logmsg("Vulkan: el interposer no confirmó el camino GPU; sigo con la memoria compartida");
+                return 0;
+            }
+        }
+        return 1;
+    }
+    const char *lib = getenv("VRMIN_VULKAN_LIB");
+    if (lib && *lib) {
+        s->vkGpuState = -1;
+        logmsg("Vulkan: con %s no hay camino GPU por el interposer; sigo con la memoria compartida", lib);
+        return 0;
+    }
+    if (!vk_interposer_has_vulkan()) {
+        s->vkGpuState = -1;
+        logmsg("Vulkan: el interposer no trae el camino GPU; sigo con la memoria compartida");
+        return 0;
+    }
+    if (!vk_sync_init()) {
+        s->vkGpuState = -1;
+        logmsg("Vulkan: no se pudo crear el estado compartido del camino GPU; sigo con la memoria compartida");
+        return 0;
+    }
+    s->vkGpuState = 1;
+    s->vkGpuCheck = 0;
+    logmsg("Vulkan: camino GPU por el interposer activo (sin lectura por CPU)");
+    return 1;
+}
+
+static void vk_gpu_wait_slot(void) {
+    if (!g_vkSync || g_vkSync->magic != VRMIN_VKSYNC_MAGIC) return;
+    int64_t t0 = now_ns();
+    while (g_vkSync->inflight >= 2 && now_ns() - t0 < 1000000000LL) Sleep(1);
+}
+
+static void quad_eyes(Session *s, int k, int qn, const XrCompositionLayerProjection *pl, uint32_t id);
+/* VRMIN2 NAL mode (D3D11): the eye frame never leaves the GPU and is never
+   read back. vrmin_send_source() (called by the caller) hands the eye texture
+   pointers to the interposer, which blits them into the SBS frame. Only the
+   floating panels (menu/HUD) go through the CPU: they are small, and they are
+   published to vrmin_quads.bin for the interposer to composite on the GPU. No
+   shared-memory frame slots, no frame notifications, no cuadros_*.bin. */
+static void readback(Session *s, const XrCompositionLayerProjection *pl, const XrCompositionLayerQuad *const *qls, int nq, XrTime displayTime) {
+    static uint8_t *qbuf = NULL;
+    if (!qbuf) qbuf = (uint8_t *)malloc(V2Q_BUF);
+    if (!qbuf) return;
+    uint32_t id = 0;
+    EnterCriticalSection(&g_lock);
+    id = g_track.id;
+    for (int hh = 0; hh < POSE_HIST; hh++) if (g_poseHist[hh].time == displayTime) { id = g_poseHist[hh].id; break; }
+    LeaveCriticalSection(&g_lock);
+    int qn = d3d_quads_copy(s, 0, pl, qls, nq);
+    if (qn) quad_eyes(s, 0, qn, pl, id);
+    size_t used = 0;
+    uint32_t n = d3d_quads_write(s, 0, qbuf, V2Q_BUF, &used);
+    v2q_publish(qbuf, used, n);
+    InterlockedIncrement(&g_statSent);
+}
+#else
 static void readback(Session *s, const XrCompositionLayerProjection *pl, const XrCompositionLayerQuad *const *qls, int nq, XrTime displayTime) {
     Swapchain *sc0 = (Swapchain *)pl->views[0].subImage.swapchain;
     if (!sc0 || sc0->dxgi == DXGI_FORMAT_UNKNOWN) return;
@@ -3118,6 +3480,8 @@ static void readback(Session *s, const XrCompositionLayerProjection *pl, const X
 
 /* Memoria de lectura (visible desde la CPU) para el panel flotante j, de al menos w×h (solo crece: los paneles
  * cambian de tamaño seguido y rehacerla en cada cuadro trababa todo) */
+#endif
+
 static int vk_quad_buffers(Session *s, int j, uint32_t w, uint32_t h) {
     size_t need = (size_t)w * h * 4;
     if (s->vkQBuf[0][j] && s->vkQCap[j] >= need) return 1;
@@ -3533,11 +3897,70 @@ static void vk_send_stage(Session *s, int r) {
     else shm_notify(ss, s->stPose[r], fmt_code(s->stFmt), s->stW, s->stH);
 }
 
+#ifdef VRMIN_GPTK3
+static void vk_gpu_source_write(const VrminSourceFile *f) {
+    FILE *fp = fopen("C:\\questvrbridge\\vrmin_source.bin", "wb");
+    if (!fp) return;
+    fwrite(f, 1, sizeof *f, fp);
+    fclose(fp);
+}
+
+/* Vulkan GPU path: the staging VkImage is ready on the GPU; publish the quads and hand the image
+   handle to the macOS interposer, which blits it into the SBS IOSurface (no CPU readback/SHM). */
+static void vk_gpu_send_stage(Session *s, int r) {
+    int64_t c0 = now_ns();
+    if (vk.WaitForFences(s->vkDev, 1, &s->vkFence[r], VK_TRUE, 1000000000ULL) != VK_SUCCESS) {
+        InterlockedIncrement(&g_mapFail);
+        return;
+    }
+    g_sumMap += (now_ns() - c0) / 1e6;
+    static uint8_t *qbuf = NULL;
+    if (!qbuf) qbuf = (uint8_t *)malloc(V2Q_BUF);
+    uint32_t nq = 0;
+    size_t used = 0;
+    if (qbuf) {
+        for (int j = 0; j < NQ; j++) if (s->vkQ[r][j].on && s->vkQMap[r][j]) {
+            size_t px = (size_t)s->vkQ[r][j].w * s->vkQ[r][j].h * 4;
+            if (used + sizeof(QuadHdr) + px > V2Q_BUF) break;
+            QuadHdr *qh = (QuadHdr *)(qbuf + used);
+            vk_quad_header(s, r, j, qh);
+            memcpy(qbuf + used + sizeof(QuadHdr), s->vkQMap[r][j], px);
+            used += sizeof(QuadHdr) + px;
+            nq++;
+        }
+        v2q_publish(qbuf, used, nq);
+    }
+    VrminSourceFile f;
+    memset(&f, 0, sizeof f);
+    f.magic = 0x564B5257u;
+    f.seq = ++g_vkSourceSeq;
+    f.mask = 3;
+    for (int e = 0; e < 2; e++) {
+        VrminSourcePacket *p = &f.p[e];
+        p->magic = 0x564B5256u;
+        p->eye = (uint32_t)e;
+        p->ptr = (uint64_t)s->vkStageImg[r];
+        p->sub = 0;
+        p->x = (uint32_t)e * s->stW; p->y = 0; p->w = s->stW; p->h = s->stH;
+        p->flip = s->stFlip[r] ? 1 : 0;
+        p->displayTime = s->stTime[r];
+        p->poseId = s->stPose[r];
+        memcpy(p->q, s->stQ[r], sizeof p->q);
+    }
+    vk_gpu_source_write(&f);
+    InterlockedIncrement(&g_statSent);
+}
+#endif
+
 static DWORD WINAPI vk_reader(void *arg) {
     Session *s = (Session *)arg;
     while (!s->vkStop) {
         WaitForSingleObject(s->vkEv, 100);
         while (!s->vkStop && s->vkPend[s->vkRp]) {
+#ifdef VRMIN_GPTK3
+            if (s->vkGpuFrame[s->vkRp]) vk_gpu_send_stage(s, s->vkRp);
+            else
+#endif
             vk_send_stage(s, s->vkRp);
             MemoryBarrier();
             InterlockedExchange(&s->vkPend[s->vkRp], 0);
@@ -3671,46 +4094,86 @@ static void vk_readback(Session *s, const XrCompositionLayerProjection *pl, cons
     uint32_t ew = (uint32_t)(rw < 0 ? -rw : rw);
     uint32_t eh = (uint32_t)(rh < 0 ? -rh : rh);
     if (!ew || !eh || ew > 2560 || eh > 2560) { InterlockedIncrement(&g_skipFmt); return; }
-    if (!shm_active()) {   /* (con Vulkan, los cuadros van solo por la memoria compartida) */
-        if (g_shmMode < 0 && !s->vkWarned) { s->vkWarned = 1; logmsg("Vulkan: sin memoria compartida con la Mac no se pueden mandar los cuadros"); }
-        InterlockedIncrement(&g_statBusy); return;
-    }
-
-    if (!s->vkBuf[0] || s->stW != ew || s->stH != eh || s->stFmt != sc0->dxgi) {
-        vk.QueueWaitIdle(s->vkQueue);
-        vk_free_buffers(s);
-        VkBufferCreateInfo bc = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        bc.size = (VkDeviceSize)ew * 2 * eh * 4; bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT; bc.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        for (int k = 0; k < STAGES; k++) {
-            VkMemoryRequirements mr;
-            VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-            int ok = vk.CreateBuffer(s->vkDev, &bc, NULL, &s->vkBuf[k]) == VK_SUCCESS;
-            if (ok) {
-                vk.GetBufferMemoryRequirements(s->vkDev, s->vkBuf[k], &mr);
-                int mt = vk_memtype(s, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-                ma.allocationSize = mr.size; ma.memoryTypeIndex = (uint32_t)mt;
-                ok = mt >= 0 && vk.AllocateMemory(s->vkDev, &ma, NULL, &s->vkBufMem[k]) == VK_SUCCESS
-                     && vk.BindBufferMemory(s->vkDev, s->vkBuf[k], s->vkBufMem[k], 0) == VK_SUCCESS
-                     && vk.MapMemory(s->vkDev, s->vkBufMem[k], 0, VK_WHOLE_SIZE, 0, &s->vkMap[k]) == VK_SUCCESS;
+#ifdef VRMIN_GPTK3
+    int useGpu = 0;
+    int64_t gpuC0 = 0;
+    useGpu = vk_gpu_usable(s);
+    if (useGpu) {
+        if (!s->vkStageImg[0] || s->stW != ew || s->stH != eh || s->vkStageFmt != (VkFormat)sc0->format) {
+            for (int q = 0; q < STAGES; q++) vk_stage_idle(s, q, 2000);
+            vk.QueueWaitIdle(s->vkQueue);
+            vk_gpu_free_stages(s);
+            if (vk_gpu_alloc_stages(s, ew, eh, (VkFormat)sc0->format)) {
+                s->stFmt = sc0->dxgi;
+                logmsg("Imagen del juego (Vulkan, GPU): %ux%u por ojo (%s)%s", ew, eh, fmt_code(sc0->dxgi) ? "RGBA" : "BGRA", flip ? ", dada vuelta (se corrige)" : "");
+            } else {
+                s->vkGpuState = -1;
+                useGpu = 0;
             }
-            if (!ok) { logmsg("Vulkan: no se pudo crear la memoria de lectura"); vk_free_buffers(s); return; }
         }
-        s->stW = ew; s->stH = eh; s->stFmt = sc0->dxgi;
-        logmsg("Imagen del juego (Vulkan): %ux%u por ojo (%s)%s", ew, eh, fmt_code(sc0->dxgi) ? "RGBA" : "BGRA", flip ? ", dada vuelta (se corrige)" : "");
     }
+#endif
 
-    /* 1) Copiar los dos ojos a la memoria de lectura actual */
+#ifdef VRMIN_GPTK3
+    if (!useGpu) {
+#endif
+        if (!shm_active()) {   /* (con Vulkan, los cuadros van solo por la memoria compartida) */
+            if (g_shmMode < 0 && !s->vkWarned) { s->vkWarned = 1; logmsg("Vulkan: sin memoria compartida con la Mac no se pueden mandar los cuadros"); }
+            InterlockedIncrement(&g_statBusy); return;
+        }
+
+        if (!s->vkBuf[0] || s->stW != ew || s->stH != eh || s->stFmt != sc0->dxgi) {
+            vk.QueueWaitIdle(s->vkQueue);
+            vk_free_buffers(s);
+            VkBufferCreateInfo bc = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bc.size = (VkDeviceSize)ew * 2 * eh * 4; bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT; bc.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            for (int k = 0; k < STAGES; k++) {
+                VkMemoryRequirements mr;
+                VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                int ok = vk.CreateBuffer(s->vkDev, &bc, NULL, &s->vkBuf[k]) == VK_SUCCESS;
+                if (ok) {
+                    vk.GetBufferMemoryRequirements(s->vkDev, s->vkBuf[k], &mr);
+                    int mt = vk_memtype(s, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                    ma.allocationSize = mr.size; ma.memoryTypeIndex = (uint32_t)mt;
+                    ok = mt >= 0 && vk.AllocateMemory(s->vkDev, &ma, NULL, &s->vkBufMem[k]) == VK_SUCCESS
+                         && vk.BindBufferMemory(s->vkDev, s->vkBuf[k], s->vkBufMem[k], 0) == VK_SUCCESS
+                         && vk.MapMemory(s->vkDev, s->vkBufMem[k], 0, VK_WHOLE_SIZE, 0, &s->vkMap[k]) == VK_SUCCESS;
+                }
+                if (!ok) { logmsg("Vulkan: no se pudo crear la memoria de lectura"); vk_free_buffers(s); return; }
+            }
+            s->stW = ew; s->stH = eh; s->stFmt = sc0->dxgi;
+            logmsg("Imagen del juego (Vulkan): %ux%u por ojo (%s)%s", ew, eh, fmt_code(sc0->dxgi) ? "RGBA" : "BGRA", flip ? ", dada vuelta (se corrige)" : "");
+        }
+#ifdef VRMIN_GPTK3
+    }
+#endif
+
+    /* 1) Copiar los dos ojos a la memoria de lectura (o a la imagen de paso en la GPU con GPTK 3) */
+#ifdef VRMIN_GPTK3
+    if (useGpu) vk_gpu_wait_slot();
+    gpuC0 = now_ns();
+#endif
     g_inside = "xrEndFrame: copiando ojos en la GPU (Vulkan)";
     int k = s->stNext;
     if (!vk_stage_idle(s, k, 30)) { InterlockedIncrement(&g_statBusy); return; }   /* (el hilo de lectura todavía la usa) */
     vk.WaitForFences(s->vkDev, 1, &s->vkFence[k], VK_TRUE, 1000000000ULL);
     VkImage imgs[2]; uint32_t layers[2]; VkBufferImageCopy reg[2];
+    int sx[2], sy[2], sw[2], sh[2];
     int deJuego = diferido;   /* (los dos ojos se copian desde la imagen del juego) */
+#ifdef VRMIN_GPTK3
+    DXGI_FORMAT wantFmt = useGpu ? sc0->dxgi : s->stFmt;
+#else
+    DXGI_FORMAT wantFmt = s->stFmt;
+#endif
     for (int e = 0; e < 2; e++) {
         const XrSwapchainSubImage *si = &pl->views[e].subImage;
         Swapchain *sc = (Swapchain *)si->swapchain;
-        if (!sc || !sc->vimg[0] || sc->dxgi != s->stFmt) { InterlockedIncrement(&g_skipFmt); return; }
+        if (!sc || !sc->vimg[0] || sc->dxgi != wantFmt
+#ifdef VRMIN_GPTK3
+            || (useGpu && (VkFormat)sc->format != s->vkStageFmt)
+#endif
+            ) { InterlockedIncrement(&g_skipFmt); return; }
         int x = si->imageRect.offset.x, y = si->imageRect.offset.y;
         int w = si->imageRect.extent.width, h = si->imageRect.extent.height;
         if (w < 0) { x += w; w = -w; }
@@ -3728,6 +4191,7 @@ static void vk_readback(Session *s, const XrCompositionLayerProjection *pl, cons
             if (si->imageArrayIndex == 0 && oc_src_for(imgs[e], &src, &sl)) { imgs[e] = src; layers[e] = sl; }
             else deJuego = 0;
         }
+        sx[e] = x; sy[e] = y; sw[e] = w; sh[e] = h;
         memset(&reg[e], 0, sizeof reg[e]);
         reg[e].bufferOffset = (VkDeviceSize)e * ew * 4;
         reg[e].bufferRowLength = ew * 2; reg[e].bufferImageHeight = eh;
@@ -3742,7 +4206,7 @@ static void vk_readback(Session *s, const XrCompositionLayerProjection *pl, cons
     /* (la imagen del juego ya está lista para copiar —así la deja para OpenComposite— y queda igual) */
     const VkImageLayout eyeL = deJuego ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     int nb = (imgs[1] == imgs[0] && layers[1] == layers[0]) ? 1 : 2;   /* (los dos ojos en la misma imagen y capa: un solo cambio) */
-    VkImageMemoryBarrier toSrc[2 + NQ], back[2 + NQ];
+    VkImageMemoryBarrier toSrc[2 + NQ + 1], back[2 + NQ + 1];
     for (int e = 0; e < nb; e++) {
         VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -3786,24 +4250,69 @@ static void vk_readback(Session *s, const XrCompositionLayerProjection *pl, cons
         nbq++;
         quad_meta(s, k, j, pl, ql, qs, qw, qh, qflip, &tk);
     }
+#ifdef VRMIN_GPTK3
+    if (useGpu) {
+        VkImageMemoryBarrier sb = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        sb.srcQueueFamilyIndex = sb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        sb.image = s->vkStageImg[k];
+        sb.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        sb.subresourceRange.levelCount = 1; sb.subresourceRange.baseArrayLayer = 0; sb.subresourceRange.layerCount = 1;
+        sb.srcAccessMask = 0; sb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        sb.oldLayout = sb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toSrc[nbq] = sb;
+        back[nbq] = sb;
+        back[nbq].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        back[nbq].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        nbq++;
+    }
+#endif
     VkCommandBuffer cb = s->vkCb[k];
     vk.ResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk.BeginCommandBuffer(cb, &bi);
     vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, (uint32_t)nbq, toSrc);
+#ifdef VRMIN_GPTK3
+    if (useGpu) {
+        VkImageCopy ireg[2];
+        for (int e = 0; e < 2; e++) {
+            memset(&ireg[e], 0, sizeof ireg[e]);
+            ireg[e].srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            ireg[e].srcSubresource.baseArrayLayer = layers[e]; ireg[e].srcSubresource.layerCount = 1;
+            ireg[e].srcOffset.x = sx[e]; ireg[e].srcOffset.y = sy[e];
+            ireg[e].dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            ireg[e].dstSubresource.baseArrayLayer = 0; ireg[e].dstSubresource.layerCount = 1;
+            ireg[e].dstOffset.x = (int32_t)(e * ew); ireg[e].dstOffset.y = 0;
+            ireg[e].extent.width = (uint32_t)sw[e]; ireg[e].extent.height = (uint32_t)sh[e]; ireg[e].extent.depth = 1;
+            vk.CmdCopyImage(cb, imgs[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->vkStageImg[k],
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ireg[e]);
+        }
+    } else
+#endif
     for (int e = 0; e < 2; e++) vk.CmdCopyImageToBuffer(cb, imgs[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->vkBuf[k], 1, &reg[e]);
     for (int j = 0; j < qn; j++) vk.CmdCopyImageToBuffer(cb, qimg[j], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->vkQBuf[k][j], 1, &qreg[j]);
     VkBufferMemoryBarrier hb[1 + NQ];
-    for (int q = 0; q < 1 + qn; q++) {
+    int hbN = 0;
+#ifdef VRMIN_GPTK3
+    if (!useGpu) {
+#endif
         VkBufferMemoryBarrier x = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
         x.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; x.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
         x.srcQueueFamilyIndex = x.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        x.buffer = q ? s->vkQBuf[k][q - 1] : s->vkBuf[k]; x.size = VK_WHOLE_SIZE;
-        hb[q] = x;
+        x.buffer = s->vkBuf[k]; x.size = VK_WHOLE_SIZE;
+        hb[hbN++] = x;
+#ifdef VRMIN_GPTK3
+    }
+#endif
+    for (int j = 0; j < qn; j++) {
+        VkBufferMemoryBarrier x = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        x.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; x.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        x.srcQueueFamilyIndex = x.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        x.buffer = s->vkQBuf[k][j]; x.size = VK_WHOLE_SIZE;
+        hb[hbN++] = x;
     }
     vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-                          0, NULL, (uint32_t)(1 + qn), hb, (uint32_t)nbq, back);
+                          0, NULL, (uint32_t)hbN, hb, (uint32_t)nbq, back);
     vk.EndCommandBuffer(cb);
     vk.ResetFences(s->vkDev, 1, &s->vkFence[k]);
     VkSubmitInfo sub = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -3819,7 +4328,22 @@ static void vk_readback(Session *s, const XrCompositionLayerProjection *pl, cons
     /* los paneles se proyectan con los ojos de la pose que se le informa al visor (la de la imagen): si no, temblaban
      * igual que antes la imagen */
     if (qn) quad_eyes(s, k, qn, pl, id);
-    s->stValid[k] = 1; s->stFlip[k] = flip;
+#ifdef VRMIN_GPTK3
+    s->vkGpuFrame[k] = useGpu;
+    if (useGpu) {
+        s->stTime[k] = (uint64_t)displayTime;
+        XrQuaternionf o;
+        EnterCriticalSection(&g_lock);
+        o = g_track.eye[0].orientation;
+        for (int hh = 0; hh < POSE_HIST; hh++) if (g_poseHist[hh].time == displayTime) { o = g_poseTrack[hh].eye[0].orientation; break; }
+        LeaveCriticalSection(&g_lock);
+        s->stQ[k][0] = o.x; s->stQ[k][1] = o.y; s->stQ[k][2] = o.z; s->stQ[k][3] = o.w;
+        s->stValid[k] = 0;
+        g_sumCopy += (now_ns() - gpuC0) / 1e6; g_nCopy++;
+    } else
+#endif
+    s->stValid[k] = 1;
+    s->stFlip[k] = flip;
     s->stNext = (k + 1) % STAGES;
 
     /* 2) Leer la copia y pasarla a la memoria compartida: apenas la GPU termina este mismo cuadro (no el anterior:
@@ -4079,6 +4603,116 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
 #ifdef _WIN32
                 else if (s->gl) gl_readback(s, pl, info->displayTime);
                 else {
+#ifdef VRMIN_GPTK3
+                    static void *prevSrc[2]; static UINT prevSub[2]; static uint32_t prevPid[2];
+                    static uint32_t prevX[2], prevY[2], prevW[2], prevH[2];
+                    static int prevFlip[2];
+                    static float prevQ[2][4];
+                    {
+                        /* The packet flip flag means "texture rows are upside down" (the same signal the
+                           shared-memory readback uses): a negative imageRect height. The interposer
+                           inverts iff this flag is set, in both its shader and verbatim paths. */
+                        for (int e = 0; e < 2; e++)
+                            if (prevSrc[e]) { g_src_pid = prevPid[e]; memcpy(g_src_q, prevQ[e], sizeof g_src_q); vrmin_send_source(e, prevSrc[e], prevSub[e], prevX[e], prevY[e], prevW[e], prevH[e], prevFlip[e]); }
+                        vrmin_source_commit();
+                    }
+                    {
+                        /* Freeze this frame's pixels into our own staging texture (the same copy the
+                           shared-memory readback makes) and hand the interposer that texture with this
+                           frame's pose: the game cannot overwrite it afterwards. */
+                        static ID3D11Texture2D *prevStage[3];
+                        static int prevStageW = 0, prevStageH = 0, prevStageNext = 0;
+                        static DXGI_FORMAT prevStageFmt = DXGI_FORMAT_UNKNOWN;
+                        Swapchain *sc0 = (Swapchain *)pl->views[0].subImage.swapchain;
+                        int ew0 = pl->views[0].subImage.imageRect.extent.width;
+                        int eh0 = pl->views[0].subImage.imageRect.extent.height;
+                        if (ew0 < 0) ew0 = -ew0;
+                        if (eh0 < 0) eh0 = -eh0;
+                        int frozen = 0;
+                        if (sc0 && ew0 > 0 && eh0 > 0 && ew0 <= 4096 && eh0 <= 4096) {
+                            if (!prevStage[0] || prevStageW != ew0 || prevStageH != eh0 || prevStageFmt != sc0->dxgi) {
+                                for (int k = 0; k < 3; k++) { if (prevStage[k]) ID3D11Texture2D_Release(prevStage[k]); prevStage[k] = NULL; }
+                                D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
+                                d.Width = ew0 * 2; d.Height = eh0; d.MipLevels = 1; d.ArraySize = 1;
+                                d.Format = sc0->dxgi; d.SampleDesc.Count = 1;
+                                d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                                for (int k = 0; k < 3; k++)
+                                    ID3D11Device_CreateTexture2D(s->dev, &d, NULL, &prevStage[k]);
+                                prevStageW = ew0; prevStageH = eh0; prevStageFmt = sc0->dxgi;
+                            }
+                            typedef void (__attribute__((ms_abi)) *vrmin_direct_fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *,
+                        void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *, uint64_t, uint32_t);
+                            typedef void (__attribute__((ms_abi)) *vrmin_wait_fn)(void);
+                            static vrmin_direct_fn directFn = NULL;
+                            static vrmin_wait_fn waitFn = NULL;
+                            static int directTried = 0;
+                            if (!directTried) {
+                                directTried = 1;
+#ifdef _WIN64
+                                HANDLE hf = CreateFileA("C:\\questvrbridge\\vrmin_direct.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                                if (hf != INVALID_HANDLE_VALUE) {
+                                    char abuf[128] = { 0 }; DWORD rd = 0;
+                                    if (ReadFile(hf, abuf, sizeof(abuf) - 1, &rd, NULL) && rd) {
+                                        directFn = (vrmin_direct_fn)(void *)(uintptr_t)strtoull(abuf, NULL, 16);
+                                        const char *nl = strchr(abuf, '\n');
+                                        if (nl) waitFn = (vrmin_wait_fn)(void *)(uintptr_t)strtoull(nl + 1, NULL, 16);
+                                    }
+                                    CloseHandle(hf);
+                                }
+#endif
+                                logmsg("[vrmin] direct source apply fn=%p", (void *)directFn);
+                            }
+                            /* Natural backpressure like the shared-memory slot wait: wait for a free
+                               pipeline slot before freezing the next frame. */
+                            if (waitFn) waitFn();
+                            int k = prevStageNext; prevStageNext = (k + 1) % 3;
+                            if (prevStage[k] && copy_eyes(s, pl, prevStage[k], ew0, eh0, sc0->dxgi)) {
+                                ID3D11DeviceContext_Flush(s->ctx);
+                                /* Wait for the D3D11 copy into staging to finish on the GPU before the
+                                   interposer reads it: the interposer blits on its own Metal queue and
+                                   must not read the previous contents of the staging slot. */
+                                {
+                                    static ID3D11Query *copyQ = NULL;
+                                    if (!copyQ) {
+                                        D3D11_QUERY_DESC qd; qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
+                                        ID3D11Device_CreateQuery(s->dev, &qd, &copyQ);
+                                    }
+                                    if (copyQ) {
+                                        ID3D11DeviceContext_End(s->ctx, (ID3D11Asynchronous *)copyQ);
+                                        ID3D11DeviceContext_Flush(s->ctx);
+                                        for (int spin = 0; spin < 200000; spin++) {
+                                            BOOL done = FALSE;
+                                            HRESULT hr = ID3D11DeviceContext_GetData(s->ctx, (ID3D11Asynchronous *)copyQ, &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                                            if (hr == S_OK && done) break;
+                                            if (hr != S_OK && hr != S_FALSE) break;
+                                            Sleep(0);
+                                        }
+                                    }
+                                }
+                                frozen = 1;
+                                int flipAll = pl->views[0].subImage.imageRect.extent.height < 0;
+                                for (uint32_t e = 0; e < 2 && e < pl->viewCount; e++) {
+                                    prevSrc[e] = (void *)prevStage[k]; prevSub[e] = 0;
+                                    prevFlip[e] = flipAll;
+                                    { uint32_t pidNow = 0; Track trk; memset(&trk, 0, sizeof trk);
+                                      pidNow = pose_track_for_layer(pl, info->displayTime, &trk); prevPid[e] = pidNow;
+                                      prevQ[e][0] = trk.eye[0].orientation.x; prevQ[e][1] = trk.eye[0].orientation.y;
+                                      prevQ[e][2] = trk.eye[0].orientation.z; prevQ[e][3] = trk.eye[0].orientation.w;
+                                    }
+                                    prevX[e] = e * (uint32_t)ew0; prevY[e] = 0;
+                                    prevW[e] = (uint32_t)ew0; prevH[e] = (uint32_t)eh0;
+                                }
+                                if (directFn) {
+                                    directFn(prevSrc[0], prevSub[0], prevX[0], prevY[0], prevW[0], prevH[0], prevFlip[0], prevPid[0], prevQ[0],
+                                             prevSrc[1], prevSub[1], prevX[1], prevY[1], prevW[1], prevH[1], prevFlip[1], prevPid[1], prevQ[1],
+                                             (uint64_t)info->displayTime, vrmin_fovk_milli());
+                                    prevSrc[0] = NULL; prevSrc[1] = NULL;   /* applied directly: no file packet next frame */
+                                }
+                            }
+                        }
+                        if (!frozen) { prevSrc[0] = NULL; prevSrc[1] = NULL; }
+                    }
+#endif
                     d3d_remember_views(pl);
                     EnterCriticalSection(&g_gpuLock);
                     readback(s, pl, qls, nq, info->displayTime);
@@ -5032,6 +5666,7 @@ static void install_d3d11_hook(void) {
     else
         logmsg("No se pudo interceptar GetProcAddress en UnityPlayer.dll (%s)", up ? "sin import" : "módulo no encontrado");
 }
+
 #endif
 
 /* ------------------------------------------------------------------ */
