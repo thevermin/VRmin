@@ -2723,11 +2723,36 @@ final class GameProfiles {
                 g.vive ?? (GameProfiles.viveByDefault.contains(key) ? true : a.vive ?? false))
     }
     func hasOwn(_ key: String) -> Bool { lock.lock(); defer { lock.unlock() }; return !key.isEmpty && data[key] != nil }
-    /// El juego que se abrió: por la carpeta de Steam (si se encuentra) o por el nombre que da el juego
+    /// The game that opened: by its Steam / game folder (the same key the app and the headset use in
+    /// perfiles_juegos.json), or by the name the runtime reports if no folder is found.
     func begin(app: String) {
-        // (SteamVR real se abre antes que el juego: sus ajustes son los del juego que abrió jugar.sh, de lanzando.txt)
-        let key = (app == "SteamVR" ? GameProfiles.launchingFolder() : nil) ?? GameProfiles.steamFolder() ?? app
-        lock.lock(); current = key; autoN = 0; autoFps = 0; autoGame = 0; autoSince = Date().timeIntervalSince1970; lock.unlock()
+        // Real SteamVR opens before the game: its settings belong to the game jugar.sh is opening (lanzando.txt).
+        // For other games, lanzando.txt also works for non-Steam games or direct launches; steamFolder()
+        // recognises library paths with either backslashes or forward slashes.
+        let launch = GameProfiles.launchingFolder()
+        let steam = GameProfiles.steamFolder()
+        let key = (app == "SteamVR" ? (launch ?? steam) : (steam ?? launch)) ?? app
+        lock.lock()
+        reload()
+        // Games already saved under the runtime application name: carry their settings over to the folder key
+        // without overwriting values already chosen for that folder.
+        if key != app, let legacy = data[app] {
+            var p = data[key] ?? P()
+            if p.scale == nil { p.scale = legacy.scale }
+            if p.auto == nil { p.auto = legacy.auto }
+            if p.fovk == nil { p.fovk = legacy.fovk }
+            if p.index == nil { p.index = legacy.index }
+            if p.vive == nil { p.vive = legacy.vive }
+            if p.eye == nil { p.eye = legacy.eye }
+            if p.fps == nil { p.fps = legacy.fps }
+            if p.mbps == nil { p.mbps = legacy.mbps }
+            if p.fov == nil { p.fov = legacy.fov }
+            data[key] = p
+            save()
+            print("[game] Settings for \"\(app)\" moved to \"\(key)\"")
+        }
+        current = key; autoN = 0; autoFps = 0; autoGame = 0; autoSince = Date().timeIntervalSince1970
+        lock.unlock()
         let e = effective(key)
         lock.lock(); _activeK = e.fovk; lock.unlock()
         print("[juego] Ajustes de «\(key)»: escala \(Int(e.scale * 100)) %\(e.auto ? " (automática)" : ""), campo de visión \(Int(e.fovk * 100)) %\(e.index ? ", controles de Index" : "")\(e.vive ? ", controles de Vive" : "")")
@@ -2844,9 +2869,11 @@ final class GameProfiles {
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit()
         for l in out.split(separator: "\n") {
-            guard let r = l.range(of: "steamapps\\common\\") else { continue }
-            let rest = l[r.upperBound...]
-            if let e = rest.firstIndex(of: "\\") { return String(rest[..<e]) }
+            for (mark, sep) in [("steamapps\\common\\", "\\"), ("steamapps/common/", "/")] {
+                guard let r = l.range(of: mark, options: .caseInsensitive), let sc = sep.first else { continue }
+                let rest = l[r.upperBound...]
+                if let e = rest.firstIndex(of: sc) { return String(rest[..<e]) }
+            }
         }
         return nil
     }
