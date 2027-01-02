@@ -32,7 +32,7 @@ python3 "$here/tests/poses.py" poses.dat > poses.log & poses=$!
 sleep 1
 HOME="$W/home" "$H/svr_host" --libdir lib "$svr/bin/linuxarm64/vrserver" --keepalive > server.out 2>&1 & server=$!
 sleep 8
-for app in "" 546560; do echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app HOME="$W/home" "$H/svr_game" --libdir lib "$here/tests/actions.json" 1 4 > game.out 2>&1 & g=$!
+for app in "" 546560; do echo "=== game, as app $app."; SteamAppId=$app SteamGameId=$app HOME="$W/home" "$H/svr_game" --libdir lib "$here/tests/actions.json" 1 4 > game.out 2>&1 & g=$!
   sleep 12; ps -o pid,rss,pcpu,args -p $server -p $g; sample $server 1 2>/dev/null | head -60 > sample.txt; kill $g 2>/dev/null; grep -v "\[dl\]\|klepton. DT" game.out | head -c 9000; done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -4
 kill -INT $server $poses 2>/dev/null; sleep 3; kill -9 $server 2>/dev/null
