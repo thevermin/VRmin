@@ -12,7 +12,7 @@ jobs:
   mac:
     runs-on: ${{ matrix.os }}
     strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: SVR_TESTS=1 bash burrow/alyx/build.sh "$RUNNER_TEMP/svr/alyx" "$RUNNER_TEMP/out" > build.log 2>&1 || { grep -vE "^(cd .* && )?clang" build.log | tail -60; exit 1; }

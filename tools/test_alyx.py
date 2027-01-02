@@ -173,6 +173,8 @@ class Alyx(unittest.TestCase):
     def test_steamvr(self):
         with self.assertRaises(RuntimeError):
             self.steamvr(broken=True)
+        with patch.object(self.a, "wanted", side_effect=KeyError("x")), self.assertRaises(RuntimeError):   # (and doesn't wait forever)
+            self.steamvr()
         self.assertFalse((self.a.BASE / "steamvr").exists())
         place = self.steamvr()
         self.assertEqual({str(p.relative_to(place)) for p in place.rglob("*") if p.is_file()},

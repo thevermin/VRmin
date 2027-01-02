@@ -217,7 +217,7 @@ def get_steamvr():
                         tar.extract(item, new, filter="data")
             while unzstd.stdout.read(1 << 20):
                 pass
-        except (OSError, tarfile.TarError) as error:
+        except Exception as error:   # (whatever it is: with nobody reading, the download would wait forever)
             failed.append(error)
             unzstd.kill()
 
@@ -235,13 +235,15 @@ def get_steamvr():
                     last = now
                     event(tr("Bajando SteamVR", "Downloading SteamVR") + f" · {now * 5} %")
         unzstd.stdin.close()
+    except BrokenPipeError:   # (unpacking failed: the reason is in «failed»)
+        pass
     except BaseException:
         unzstd.kill()
         raise
     finally:
         worker.join()
     if unzstd.wait() or failed or digest.hexdigest() != STEAMVR[1] or not arm64(new / "bin/linuxarm64/vrserver"):
-        raise RuntimeError(tr("SteamVR no se bajó entero.", "SteamVR didn't download whole."))
+        raise RuntimeError(tr("SteamVR no se bajó entero.", "SteamVR didn't download whole.") + (f" {failed[0]}" if failed else ""))
     (new / "version.txt").write_text(STEAMVR[1])
     shutil.rmtree(place, ignore_errors=True)
     new.rename(place)

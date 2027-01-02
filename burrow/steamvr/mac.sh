@@ -4,7 +4,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$1"; cd "$1"; W="$PWD"; bin="$2"; game="$W/alyx/VeRantyx/NativeARM/build/host/svr_game"
 mkdir -p app; cp "$here/../../mac/app/recursos/"*.py app/; rm -rf app/alyx; cp -R "$bin" app/alyx
-QVB_DATA="$W/datos" /usr/bin/python3 - <<'P' || exit 1
+QVB_DATA="$W/datos" python3 - <<'P' || exit 1
 import sys; sys.path.insert(0, "app"); import alyx
 alyx.BASE.mkdir(parents=True, exist_ok=True)
 print(alyx.set_up_steamvr(alyx.get_steamvr(), alyx.get_libraries()))
@@ -17,8 +17,10 @@ HOME="$mine/home" "$bin/svr_host" --libdir "$mine/lib" "$svr/bin/linuxarm64/vrse
 ok=1
 for app in "" 546560; do
   echo "=== game, as app $app."
-  SteamAppId=$app SteamGameId=$app "$game" --libdir "$mine/lib" "$here/tests/actions.json" 1 2 > game.out 2>&1 & g=$!
-  for i in $(seq 40); do kill -0 $g 2>/dev/null || break; sleep 1; done; kill $g 2>/dev/null
+  SteamAppId=$app SteamGameId=$app "$game" --libdir "$mine/lib" "$here/tests/actions.json" 1 5 > game.out 2>&1 & g=$!
+  [ -n "$app" ] && { sleep 8; "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --no-first-run --user-data-dir="$W/chrome" --virtual-time-budget=20000 \
+    --dump-dom http://127.0.0.1:27062/dashboard/controllerbinding.html 2>/dev/null | sed -E 's/<(style|script)[^>]*>[^<]*<[^>]*>//g; s/<[^>]+>/|/g; s/[|]+/|/g' | tail -c 1500; echo; }
+  for i in $(seq 60); do kill -0 $g 2>/dev/null || break; sleep 1; done; kill $g 2>/dev/null
   ps -o pid,rss,pcpu -p $server; grep -v "\[dl\]\|klepton. DT" game.out | head -c 5000; grep -q "^game: bye" game.out || ok=0
 done
 echo "=== web"; curl -s -m 5 -o /dev/null -w "%{http_code}\n" http://127.0.0.1:27062/dashboard/controllerbinding.html; lsof -nP -iTCP:27062 -sTCP:LISTEN
