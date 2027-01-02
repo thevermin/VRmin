@@ -19,3 +19,7 @@ mac/test/gpu_name.inc
 *.jks
 *.keystore
 quest-app/keystore/
+
+# Internal tuning notes / presets (not for commit)
+NAL-PRESET.md
+NAL-PIPELINE.md
