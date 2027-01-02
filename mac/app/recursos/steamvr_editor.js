@@ -3,7 +3,7 @@
 // connection to the server; this answers the rest: nothing, but for the few things it reads.
 (() => {
   const nothing = new Proxy(function () {}, {
-    get: (_, name) => name === Symbol.toPrimitive ? () => 0 : name === 'then' ? undefined : nothing,
+    get: (_, name) => name === Symbol.toPrimitive ? () => 0 : name === 'then' ? undefined : Function.prototype[name] && name !== 'name' ? Function.prototype[name] : nothing,
     apply: () => undefined,
   })
   const over = known => new Proxy(known, { get: (o, name) => name in o ? o[name] : nothing })
