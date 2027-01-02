@@ -3,7 +3,7 @@ name: Alyx ARM64
 on:
   push:
     branches: [lab, main]
-    paths: ['burrow/alyx/**', '.github/workflows/alyx.yml']
+    paths: ['burrow/alyx/**', 'burrow/steamvr/*', '.github/workflows/alyx.yml']
   workflow_dispatch:
 permissions: { contents: read }
 jobs:

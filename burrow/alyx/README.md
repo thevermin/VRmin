@@ -2,7 +2,7 @@
 
 In September 2026 Valve made an ARM64 version of Alyx for the Steam Frame. Its programs are for Linux, but the processor is
 the Mac's, so nothing has to be translated: they are loaded in a Mac process that answers what they ask of Linux, Vulkan
-goes to Metal through MoltenVK, and OpenVR is answered by the loader itself, without SteamVR.
+goes to Metal through MoltenVK, and the loader itself answers OpenVR, but for the controllers.
 
 - **The loader** is [VeRantyx](https://github.com/armax9/VeRantyx)'s native runtime, on [Klepton](https://github.com/shinyquagsire23/Klepton)
   (both MIT), at the commit in `COMMIT`. `build.sh` builds it, and `bin/` is what it leaves.
@@ -14,5 +14,7 @@ goes to Metal through MoltenVK, and OpenVR is answered by the loader itself, wit
 The saves are the same ones as the Windows version's, so Steam Cloud keeps them as always. Before a session, a copy of them
 is left in `alyx/partidas` in VRmin's data folder if they changed (the newest three stay).
 
-Status: it opens and can be played with a headset on an M2 with 8 GB, where the frame rate still has to improve. Without
-SteamVR there is no way to change the controls or to open its menu; running Valve's own ARM64 SteamVR is being looked into.
+Its controllers go through Valve's own ARM64 SteamVR (`../steamvr`).
+
+Status: it opens and can be played with a headset on an M2 with 8 GB, where the frame rate still has to improve. The
+controllers through SteamVR are tested with a made-up game on GitHub's Macs, and not yet with Alyx and a headset.

@@ -663,6 +663,8 @@ struct GameDetail: View {
         } else if isAlyx, let step = m.alyxStep {
             HStack(spacing: 12) {
                 Button { m.stopAlyx() } label: { Label(L("CERRAR"), systemImage: "xmark") }.buttonStyle(BigButton())
+                Button { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:27062/dashboard/controllerbinding.html")!) } label: { Label(L("Controles"), systemImage: "gamecontroller") }
+                    .buttonStyle(Pill()).fixedSize().help(L("El editor de controles de SteamVR, en tu navegador. Abrilo con el juego ya abierto: lo que cambies vale al instante."))
                 Text(step).font(.callout).foregroundStyle(Theme.text2)
             }
         } else if open {
@@ -686,7 +688,7 @@ struct GameDetail: View {
     private var alyxButton: some View {
         HStack(spacing: 10) {
             Button { m.playAlyx() } label: { Label(L("Versión ARM64"), systemImage: "cpu") }.buttonStyle(Pill()).fixedSize()
-                .help(L("El Alyx que Valve hizo para Steam Frame, sin Windows en el medio. Todavía sin SteamVR: no se pueden cambiar los controles ni abrir su menú. La primera vez baja 180 MB y prepara los gráficos."))
+                .help(L("El Alyx que Valve hizo para Steam Frame, sin Windows en el medio. Usa el SteamVR de Steam Frame para los controles, sin su menú en el visor. La primera vez baja 830 MB y prepara los gráficos."))
             if let error = m.alyxError { Text(error).font(.callout).foregroundStyle(Theme.text2) }
         }
     }

@@ -1,0 +1,6 @@
+{ "app_key": "vrmin.test", "controller_type": "oculus_touch", "name": "Test", "description": "", "category": "steamvr_input", "options": {}, "simulated_actions": [],
+  "bindings": { "/actions/main": { "chords": [],
+    "poses": [ { "output": "/actions/main/in/hand", "path": "/user/hand/left/pose/raw" } ],
+    "haptics": [ { "output": "/actions/main/out/buzz", "path": "/user/hand/right/output/haptic" } ],
+    "sources": [ { "path": "/user/hand/right/input/trigger", "mode": "trigger", "inputs": { "click": { "output": "/actions/main/in/fire" } } },
+                 { "path": "/user/hand/left/input/joystick", "mode": "joystick", "inputs": { "position": { "output": "/actions/main/in/move" } } } ] } } }

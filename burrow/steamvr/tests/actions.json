@@ -1,0 +1,4 @@
+{ "default_bindings": [ { "controller_type": "oculus_touch", "binding_url": "touch.json" } ],
+  "action_sets": [ { "name": "/actions/main", "usage": "leftright" } ],
+  "actions": [ { "name": "/actions/main/in/fire", "type": "boolean" }, { "name": "/actions/main/in/move", "type": "vector2" },
+               { "name": "/actions/main/in/hand", "type": "pose" }, { "name": "/actions/main/out/buzz", "type": "vibration" } ] }

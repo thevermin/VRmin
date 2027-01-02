@@ -52,7 +52,7 @@ xcrun clang -bundle -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2
   mic/BlackHole.c -framework CoreAudio -framework CoreFoundation -framework Accelerate -o "$D/MacOS/VRminMic" 2> app/compilacion_mic.log || falla app/compilacion_mic.log
 cp mic/Info.plist "$D/Info.plist"
 cp app/recursos/*.sh app/recursos/*.py app/recursos/*.json "$R/"
-cp app/recursos/juegos_por_ojo.txt "$R/"
+cp app/recursos/juegos_por_ojo.txt app/recursos/steamvr_editor.js "$R/"
 cp app/recursos/LICENCIAS_DE_TERCEROS.md "$R/"
 mkdir -p "$R/steam" && cp app/recursos/steam/steamwebhelper.exe app/recursos/steam/ocultar_steam.exe "$R/steam/"
 mkdir -p "$R/piezas" "$R/lanzadores" && cp -R wine/piezas/x86_64-windows wine/piezas/i386-windows "$R/piezas/" && cp app/recursos/lanzadores/* "$R/lanzadores/"

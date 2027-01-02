@@ -1,4 +1,5 @@
 """alyx.py (Half-Life: Alyx ARM64) without the game: a made-up copy of it and programs that only pretend."""
+import hashlib
 import importlib.util
 import io
 import json
@@ -15,6 +16,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 ELF = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(40)
 ACF = '"AppState"\n{\n"StateFlags" "4"\n"installdir" "Half-Life Alyx"\n"InstalledDepots"\n{\n"546561"\n{\n"manifest" "%s"\n}\n}\n}'
+SERVER = """#!/usr/bin/env python3
+import json, os, sys, time
+open(%r, "w").write(json.dumps([sys.argv[1:], dict(os.environ)]))
+time.sleep(60)
+"""
 GAME = """#!/usr/bin/env python3
 import json, os, sys, time
 open(os.environ["ALYX_PREWARM_PROGRESS"], "w").write(json.dumps({"state": 1, "done": 50, "total": 100}))
@@ -49,6 +55,11 @@ class Alyx(unittest.TestCase):
         self.seen = t / "visto.json"
         (ours / "alyx_host").write_text(GAME % str(self.seen))
         (ours / "puente").write_text(BRIDGE)
+        self.served = t / "servidor.json"
+        (ours / "svr_host").write_text(SERVER % str(self.served))
+        (ours / "unzstd").write_text("#!/bin/sh\nexec cat\n")
+        (ours / "unzstd").chmod(0o755)
+        (a.RES / "steamvr_editor.js").write_text("x")
         (ours / "prepare_native_ui.py").write_text("def prepare(game, root): (root / 'menu').write_text('x')")
         (ours / "vr_fidelity_levels_override.csv").write_text("x")
         for name in ("install_cache.py", "manage_cache.py", "merge_recordings.py"):
@@ -93,7 +104,6 @@ class Alyx(unittest.TestCase):
         for f in ("hlvr/maps/a1.vpk", "core/pak01_dir.vpk", "bin/win64/engine2.dll", "bin/linuxsteamrtarm64/libengine2.so", "hlvr/cfg/video.txt",
                   "hlvr/save/s0/uno.sav", "hlvr/vr_fidelity_levels_override.csv"):
             self.assertTrue((root / f).is_file(), f)
-        self.assertEqual(json.loads((runtime / "openvr/openvrpaths.vrpath").read_text())["runtime"], [str(runtime / "openvr")])
         # Playing writes on our side, but for the saves, which are the same ones
         (root / "hlvr/cfg/video.txt").write_text("bajo")
         self.assertEqual((self.game / "game/hlvr/cfg/video.txt").read_text(), "hlvr/cfg/video.txt")
@@ -141,11 +151,52 @@ class Alyx(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.a.unpack_deb(deb[:80], place)
 
+    def steamvr(self, broken=False):
+        """Valve's package, with a plain tar in the place of Zstandard."""
+        a, file = self.a, io.BytesIO()
+        with tarfile.open(fileobj=file, mode="w") as tar:
+            for name in ("bin/linuxarm64/vrserver", "bin/linuxarm64/vrclient.so", "bin/linuxarm64/vrcompositor", "bin/linux64/vrserver",
+                         "drivers/oculus/resources/input/touch_profile.json", "drivers/cv/bin/linuxarm64/driver_cv.so",
+                         "resources/webinterface/dashboard/controllerbinding.html", "resources/rendermodels/vr_glove/x.obj",
+                         "resources/rendermodels/oculus_quest2_controller_left/x.json"):
+                info = tarfile.TarInfo("opt/steamvr/" + name)
+                info.size = 64 if name.endswith("vrserver") or name.endswith(".so") else 6
+                tar.addfile(info, io.BytesIO((ELF + bytes(64))[:64] if info.size == 64 else b"<head>"))
+        data = file.getvalue()
+        answer = io.BytesIO(data[:-2000] if broken else data)
+        answer.headers = {"Content-Length": str(len(data))}
+        with patch.object(a, "STEAMVR", ("x", hashlib.sha256(data).hexdigest())), patch.object(a, "open_url", return_value=answer):
+            place = a.get_steamvr()
+            with patch.object(a, "open_url", side_effect=AssertionError):   # (only once)
+                self.assertEqual(a.get_steamvr(), place)
+        return place
+
+    def test_steamvr(self):
+        with self.assertRaises(RuntimeError):
+            self.steamvr(broken=True)
+        with patch.object(self.a, "wanted", side_effect=KeyError("x")), self.assertRaises(RuntimeError):   # (and doesn't wait forever)
+            self.steamvr()
+        self.assertFalse((self.a.BASE / "steamvr").exists())
+        place = self.steamvr()
+        self.assertEqual({str(p.relative_to(place)) for p in place.rglob("*") if p.is_file()},
+                         {"bin/linuxarm64/vrserver", "bin/linuxarm64/vrclient.so", "drivers/oculus/resources/input/touch_profile.json", "version.txt",
+                          "resources/webinterface/dashboard/controllerbinding.html", "resources/rendermodels/oculus_quest2_controller_left/x.json"})
+        page = place / "resources/webinterface/dashboard/controllerbinding.html"
+        page.write_text("<html><head><title>x")
+        mine = self.a.set_up_steamvr(place, self.libraries)
+        settings = mine / "config/steamvr.vrsettings"
+        settings.write_text(json.dumps({"steamvr": {"forcedDriver": "otro", "mine": 1}, "input": {"x": 2}}))
+        self.a.set_up_steamvr(place, self.libraries)   # (what the player changed stays)
+        self.assertEqual(page.read_text(), '<html><head><script src="vrmin.js"></script><title>x')
+        now = json.loads(settings.read_text())
+        self.assertEqual((now["steamvr"]["forcedDriver"], now["steamvr"]["mine"], now["input"]), ("vrmin", 1, {"x": 2}))
+        self.assertEqual({p.name for p in (mine / "lib").iterdir()}, {"vrserver", "vrclient.so", "libz.so", "libz.so.1", "libz.so.1.3.1"})
+
     def play(self, then):
         a = self.a
-        runtime = a.build(self.game, self.depot, self.libraries)
+        runtime, steamvr = a.build(self.game, self.depot, self.libraries), self.steamvr()
         said = []
-        with patch.object(a, "prepare", return_value=(self.game, runtime)), patch.object(a, "event", side_effect=said.append), \
+        with patch.object(a, "prepare", return_value=(self.game, runtime, steamvr, self.libraries)), patch.object(a, "event", side_effect=said.append), \
                 patch.object(a, "show_progress", side_effect=lambda f, last, real=a.show_progress: (real(f, last), then())[0]), \
                 open(os.devnull, "wb") as log:
             try:
@@ -164,6 +215,11 @@ class Alyx(unittest.TestCase):
         self.assertEqual(arguments[-2:], ["-language", "spanish"])
         self.assertEqual((env["VERANTYX_OUTPUT_EYE_WIDTH"], env["VERANTYX_OUTPUT_EYE_HEIGHT"], env["VERANTYX_DISPLAY_HZ"]), ("1440", "1400", "72"))
         self.assertTrue(any("50 %" in s for s in said), said)
+        arguments, server = json.loads(self.served.read_text())
+        self.assertTrue(arguments[2].endswith("steamvr/bin/linuxarm64/vrserver"), arguments)
+        self.assertTrue(env["VRMIN_STEAMVR"].endswith("steamvr/bin/linuxarm64/vrclient.so"))
+        self.assertEqual((env["VRMIN_SVR_TMP"], env["VR_PATHREG_OVERRIDE"]), (server["VRMIN_SVR_TMP"], server["VR_PATHREG_OVERRIDE"]))
+        self.assertTrue(server["VRMIN_POSES"].endswith("cuadros.dat"))
 
     def test_main(self):
         a = self.a

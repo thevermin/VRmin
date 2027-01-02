@@ -1,0 +1,23 @@
+name: SteamVR ARM64
+# Valve's ARM64 SteamVR with VRmin's driver and a made-up game, on Linux and on the Mac (burrow/steamvr). It is downloaded
+# from Valve for each run, and nothing of it is kept.
+on:
+  push:
+    branches: [lab, main]
+    paths: ['burrow/steamvr/**', 'burrow/alyx/build.sh', 'burrow/alyx/COMMIT', 'mac/app/recursos/steamvr_editor.js', '.github/workflows/steamvr-arm64.yml']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  linux:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash burrow/steamvr/linux.sh "$RUNNER_TEMP/svr"
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: SVR_TESTS=1 bash burrow/alyx/build.sh "$RUNNER_TEMP/svr/alyx" "$RUNNER_TEMP/out" > build.log 2>&1 || { grep -vE "^(cd .* && )?clang" build.log | tail -60; exit 1; }
+      - run: bash burrow/steamvr/mac.sh "$RUNNER_TEMP/svr" "$RUNNER_TEMP/out"

@@ -1,8 +1,8 @@
-"""VRmin Lab: Half-Life: Alyx for Linux ARM64, natively on the Mac (burrow/alyx): no Windows, no translation, no SteamVR.
+"""VRmin Lab: Half-Life: Alyx for Linux ARM64, natively on the Mac (burrow/alyx): no Windows and no translation.
 
 Valve made this version for the Steam Frame. The content is the one of the Alyx installed from VRmin's Library; only its
-ARM64 programs are missing (about 180 MB), and Steam for Mac downloads them with the owner's account. "prepare" gets what
-is missing, and "play" does that and opens the game. Everything goes to the "alyx" folder of VRmin's data. Of the game's
+ARM64 programs are missing (about 180 MB), and Steam for Mac downloads them with the owner's account. Its controllers go
+through the Steam Frame's own SteamVR (burrow/steamvr), from Valve's package server. "prepare" gets what is missing, and "play" does that and opens the game. Everything goes to the "alyx" folder of VRmin's data. Of the game's
 own folder only its saves are written: they are the same for both versions, so VRmin's Steam keeps them in Steam Cloud as
 always, and a copy is kept from before each session that changed them.
 """
@@ -20,6 +20,7 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 import ssl
@@ -37,6 +38,9 @@ MIRROR = "https://deb.debian.org/debian/"
 PACKAGES = ("libstdc++6 libgcc-s1 libogg0 libatomic1 libpcre2-8-0 libffi8 libmount1 libblkid1 libselinux1 libglib2.0-0t64 "
             "libpng16-16t64 libssl3t64 libudev1 libexpat1 libzstd1 libuuid1 libbz2-1.0 libdrm2 libbrotli1 libfribidi0 "
             "libpango-1.0-0 libfontconfig1 zlib1g libicu76").split()
+# The Steam Frame's SteamVR, as Valve publishes it (647 MB; 173 MB of it are used)
+STEAMVR = ("https://steamdeck-packages.steamos.cloud/archlinux-deckard-hotfixes/deckard-steamvr-rel-r27305959%2B11117191-1-aarch64.pkg.tar.zst",
+           "a4244a0f2f6883c44d60ad4a599923032a51cbcebe0b42895a9bebdf53b29661")
 # Quest 3, for the game's first start if the headset isn't on yet (tangents: left, right, down and up of each eye)
 TANGENTS = "-1.376382 0.839100 -1.428148 0.965689 -0.839100 1.376382 -1.428148 0.965689"
 
@@ -130,10 +134,14 @@ def get_depot():
     raise RuntimeError(tr("Steam no dejó los programas ARM64 donde siempre.", "Steam didn't leave the ARM64 programs where it always does."))
 
 
-def fetch(url):
+def open_url(url):
     certificates = "/etc/ssl/cert.pem"
     context = ssl.create_default_context(cafile=certificates if os.path.exists(certificates) else None)
-    with urllib.request.urlopen(url, context=context, timeout=90) as answer:
+    return urllib.request.urlopen(url, context=context, timeout=90)
+
+
+def fetch(url):
+    with open_url(url) as answer:
         return answer.read()
 
 
@@ -173,6 +181,105 @@ def get_libraries():
         unpack_deb(data, place)
     (place / "listo").write_text("\n".join(f"{n} {found[n]['Version']}" for n in PACKAGES))
     return libraries
+
+
+def wanted(name):
+    """Of SteamVR, what its server uses: the program, what it knows of each controller, and its page to change them."""
+    if re.match(r"bin/linuxarm64/(vrserver|vrclient\.so|libsteam_api\.so)$", name):
+        return True
+    if name.startswith("resources/"):
+        if name.startswith("resources/rendermodels/"):
+            return name.startswith("resources/rendermodels/oculus_quest")
+        return not name.startswith(("resources/anims/", "resources/backgrounds/", "resources/reflections/"))
+    return bool(re.match(r"drivers/[^/]+/(driver\.vrdrivermanifest$|resources/(input|localization|icons|settings)/)", name))
+
+
+def get_steamvr():
+    """SteamVR for ARM64, from Valve. It goes from the network to its folder, without a copy of the whole package."""
+    place = BASE / "steamvr"
+    version = place / "version.txt"
+    if version.is_file() and version.read_text() == STEAMVR[1]:
+        return place
+    event(tr("Bajando SteamVR", "Downloading SteamVR"))
+    new = BASE / "steamvr.new"
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(parents=True)
+    unzstd = sp.Popen([RES / "alyx/unzstd"], stdin=sp.PIPE, stdout=sp.PIPE)
+    failed = []
+
+    def unpack():
+        try:
+            with tarfile.open(fileobj=unzstd.stdout, mode="r|") as tar:
+                for item in tar:
+                    name = item.name.partition("opt/steamvr/")[2]
+                    if item.isfile() and name and wanted(name):
+                        item.name = name
+                        tar.extract(item, new, filter="data")
+            while unzstd.stdout.read(1 << 20):
+                pass
+        except Exception as error:   # (whatever it is: with nobody reading, the download would wait forever)
+            failed.append(error)
+            unzstd.kill()
+
+    worker = threading.Thread(target=unpack)
+    worker.start()
+    digest, done, last = hashlib.sha256(), 0, -1
+    try:
+        with open_url(STEAMVR[0]) as answer:
+            size = int(answer.headers.get("Content-Length") or 0)
+            while data := answer.read(1 << 20):
+                digest.update(data)
+                unzstd.stdin.write(data)
+                done += len(data)
+                if size and (now := 20 * done // size) != last:
+                    last = now
+                    event(tr("Bajando SteamVR", "Downloading SteamVR") + f" · {now * 5} %")
+        unzstd.stdin.close()
+    except BrokenPipeError:   # (unpacking failed: the reason is in «failed»)
+        pass
+    except BaseException:
+        unzstd.kill()
+        raise
+    finally:
+        worker.join()
+    if unzstd.wait() or failed or digest.hexdigest() != STEAMVR[1] or not arm64(new / "bin/linuxarm64/vrserver"):
+        raise RuntimeError(tr("SteamVR no se bajó entero.", "SteamVR didn't download whole.") + (f" {failed[0]}" if failed else ""))
+    (new / "version.txt").write_text(STEAMVR[1])
+    shutil.rmtree(place, ignore_errors=True)
+    new.rename(place)
+    return place
+
+
+def set_up_steamvr(steamvr, libraries):
+    """BASE/steamvr-mio: what is ours and stays when SteamVR changes: its settings, the player's bindings, VRmin's driver."""
+    mine = BASE / "steamvr-mio"
+    page = steamvr / "resources/webinterface/dashboard/controllerbinding.html"   # (so that it opens in any browser)
+    shutil.copyfile(RES / "steamvr_editor.js", page.with_name("vrmin.js"))
+    text = page.read_text()
+    if "vrmin.js" not in text:
+        page.write_text(text.replace("<head>", '<head><script src="vrmin.js"></script>', 1))
+    for folder in ("config", "log", "home", "vrmin/bin/linuxarm64"):
+        (mine / folder).mkdir(parents=True, exist_ok=True)
+    (mine / "vrmin/driver.vrdrivermanifest").write_text(json.dumps(
+        {"alwaysActivate": True, "name": "vrmin", "directory": "", "resourceOnly": False, "hmd_presence": ["*.*"]}))
+    (mine / "vrmin/bin/linuxarm64/driver_vrmin.so").touch()   # (the real one is inside svr_host)
+    (mine / "openvrpaths.vrpath").write_text(json.dumps(
+        {"config": [str(mine / "config")], "log": [str(mine / "log")], "runtime": [str(steamvr)], "version": 1, "jsonid": "vrpathreg",
+         "external_drivers": [str(mine / "vrmin")]}))
+    file = mine / "config/steamvr.vrsettings"
+    try:
+        settings = json.loads(file.read_text())
+    except (OSError, ValueError):
+        settings = {}
+    # (only its server: VRmin takes the image from the game, and there are no other programs for Linux here)
+    settings.setdefault("steamvr", {}).update(
+        forcedDriver="vrmin", activateMultipleDrivers=False, enableHomeApp=False, startMonitorFromAppLaunch=False,
+        startCompositorFromAppLaunch=False, startDashboardFromAppLaunch=False)
+    file.write_text(json.dumps(settings, indent=1))
+    shutil.rmtree(mine / "lib", ignore_errors=True)
+    link_libraries(mine / "lib", (steamvr / "bin/linuxarm64", libraries))
+    (mine / "lib/vrserver").symlink_to(steamvr / "bin/linuxarm64/vrserver")
+    return mine
 
 
 def link(source, target, skip=()):
@@ -224,7 +331,7 @@ def back_up(game):
 def build(game, depot, libraries):
     """BASE/runtime: our programs, and a folder with the shape of the game made of links to the real one."""
     ours = RES / "alyx"
-    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "puente", "vr_fidelity_levels_override.csv")]])
+    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "vr_fidelity_levels_override.csv")]])
     runtime = BASE / "runtime"
     try:
         if (runtime / "version.json").read_text() == stamp:
@@ -235,16 +342,9 @@ def build(game, depot, libraries):
     new = BASE / "runtime.new"
     shutil.rmtree(new, ignore_errors=True)
     shutil.copytree(ours, new)
-    for program in ("alyx_host", "puente"):
+    for program in ("alyx_host", "svr_host", "puente"):
         (new / program).chmod(0o755)
     link_libraries(new / "guest-lib", (depot / BINS[0], depot / BINS[1], libraries))
-    vr = new / "openvr"
-    for folder in ("bin/linuxarm64", "config", "logs"):
-        (vr / folder).mkdir(parents=True)
-    (vr / "bin/linuxarm64/vrclient.so").touch()   # (the real one is inside alyx_host)
-    final = runtime / "openvr"
-    (vr / "openvrpaths.vrpath").write_text(json.dumps({"config": [str(final / "config")], "log": [str(final / "logs")],
-                                                       "runtime": [str(final)], "version": 1, "jsonid": "vrpathreg", "external_drivers": None}))
     root = new / "native-game"
     link(game / "game", root / "game", ("bin", "hlvr"))
     link(game / "game/bin", root / "game/bin", ("linuxsteamrtarm64",))
@@ -286,7 +386,8 @@ def prepare():
     sp.run(["/bin/bash", RES / "cerrar.sh"], env=dict(os.environ, VRMIN_VOILE_SIGUE="1"), stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     v.HOME.mkdir(parents=True, exist_ok=True)
     v.open_steam()   # (the game asks it whose it is, as on Linux)
-    return game, build(game, get_depot(), get_libraries())
+    libraries = get_libraries()
+    return game, build(game, get_depot(), libraries), get_steamvr(), libraries
 
 
 # ---- playing ----
@@ -309,7 +410,7 @@ def environment(runtime, session, eye, fps):
     for folder in ("workers", "tmp", "xdg"):
         (here / "cache" / folder).mkdir(parents=True, exist_ok=True)
     return dict(
-        clean, KL_MVK_DIR=str(runtime / "moltenvk-game"), VR_PATHREG_OVERRIDE=str(runtime / "openvr/openvrpaths.vrpath"),
+        clean, KL_MVK_DIR=str(runtime / "moltenvk-game"),
         VERANTYX_SHADER_DIR=str(runtime), VERANTYX_SETTINGS_FILE=str(runtime / "native-vr-settings.txt"),
         VERANTYX_SHARED_FRAME=str(BASE / "cuadros.dat"), VERANTYX_NATIVE_QUIT_FILE=str(session / "salir"),
         VERANTYX_NATIVE_GAME_DIR=str(runtime / "native-game/game/hlvr"), VERANTYX_NATIVE_EXPOSURE_EV="-1",
@@ -340,7 +441,8 @@ def wait_for(file, process, seconds):
 
 
 def play(log, arguments):
-    game, runtime = prepare()
+    game, runtime, steamvr, libraries = prepare()
+    vr = set_up_steamvr(steamvr, libraries)
     here = runtime / "preparation"
     back_up(game)
     merge_recordings(runtime)
@@ -348,7 +450,7 @@ def play(log, arguments):
         session = Path(tmp)
         (BASE / "cuadros.dat").unlink(missing_ok=True)
         bridge = sp.Popen([runtime / "puente", BASE / "cuadros.dat", session], stdout=log, stderr=log, stdin=sp.DEVNULL)
-        host = None
+        host = server = None
         try:
             if not wait_for(session / "pantalla", bridge, 40):
                 raise RuntimeError(tr("El servidor de VRmin no respondió: encendelo desde VRmin Host.", "VRmin's server didn't answer: turn it on in VRmin Host."))
@@ -358,12 +460,15 @@ def play(log, arguments):
                 event(tr("Esperando al visor", "Waiting for the headset"))
             if not wait_for(session / "visor", bridge, 5 if tangents.is_file() else 90) and not tangents.is_file():
                 tangents.write_text(TANGENTS + "\n")
+            shared = dict(VR_PATHREG_OVERRIDE=str(vr / "openvrpaths.vrpath"), VRMIN_SVR_TMP=str(session))
+            server = sp.Popen([runtime / "svr_host", "--libdir", vr / "lib", steamvr / "bin/linuxarm64/vrserver", "--keepalive"], cwd=steamvr,
+                              env=dict(os.environ, **shared, HOME=str(vr / "home"), VRMIN_POSES=str(BASE / "cuadros.dat")), stdout=log, stderr=log, stdin=sp.DEVNULL)
             sp.run([sys.executable, here / "manage_cache.py", "verify"], stdout=log, stderr=log, check=True)
             event(tr("Preparando los gráficos", "Preparing the graphics"))
             host = sp.Popen([runtime / "alyx_host", "--libdir", runtime / "guest-lib", "--game", runtime / "native-game", "--", "-vr", "-steam", "-novid",
                              "-net_no_parallel_build", "-noasserts", "-nopassiveasserts", "-vulkan", "-nowindow", "+vr_fidelity_level_auto", "1",
                              *textures(memory()), "+map", "startup", *arguments],
-                            cwd=runtime / "native-game", env=environment(runtime, session, (width, height), fps), stdout=log, stderr=log, stdin=sp.DEVNULL)
+                            cwd=runtime / "native-game", env=dict(environment(runtime, session, (width, height), fps), **shared, VRMIN_STEAMVR=str(steamvr / "bin/linuxarm64/vrclient.so")), stdout=log, stderr=log, stdin=sp.DEVNULL)
             last = None
             while host.poll() is None:
                 if bridge.poll() is not None:
@@ -374,6 +479,9 @@ def play(log, arguments):
                 raise RuntimeError(f"Alyx · {host.returncode}")
         finally:
             stop(host, session / "salir")
+            if server:   # (each change of the controllers is saved as it is made)
+                server.kill()
+                server.wait()
             bridge.terminate()
             bridge.wait()
             merge_recordings(runtime)
