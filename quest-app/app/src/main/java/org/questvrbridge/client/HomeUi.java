@@ -396,7 +396,12 @@ final class HomeUi {
     }
 
     /** ¿Llueve a esta hora en el Estudio, o en el Tren? (las mismas horas que ESTUDIO_LIGHT y TREN_LIGHT) */
-    static boolean raining(int env, int minute) { return env==Panos.TRAIN ? minute>=14*60 && minute<16*60+48 || minute>=42 && minute<2*60+48 : env==Panos.STUDIO && (minute>=9*60+36 && minute<13*60+12 || minute>=19*60+15 && minute<23*60+36); }
+    static boolean raining(int env, int minute) { return env==Panos.TRAIN ? minute>=11*60 && minute<13*60+48 || minute>=22*60 || minute<24 : env==Panos.STUDIO && (minute>=9*60+36 && minute<13*60+12 || minute>=19*60+15 && minute<23*60+36); }
+    /** Lo que dice al lado de la hora: si llueve, o si nieva en Aurora (las horas de nieve.h) */
+    static String weather(int env, int minute) {
+        if(raining(env,minute)) return I18n.english()?" · rain":" · lluvia";
+        return env==Panos.AURORA && (minute>=5*60 && minute<7*60 || minute>=22*60) ? I18n.english()?" · snow":" · nieve" : "";
+    }
     /** Lo que muestra el centro de control. */
     static final class Control {
         String status, connection;
@@ -673,7 +678,7 @@ final class HomeUi {
                 time.setProgress(value);
                 time.setEnabled(!d.automatic);
                 highlight.run();
-                clock.setText(hourLabel(value)+(raining(d.environment,value)?(I18n.english()?" · rain":" · lluvia"):""));
+                clock.setText(hourLabel(value)+weather(d.environment,value));
             };
             refresh.run();
             time.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -681,7 +686,7 @@ final class HomeUi {
                     if(!user || d.automatic) return;
                     d.minute=value;
                     highlight.run();
-                    clock.setText(hourLabel(value)+(raining(d.environment,value)?(I18n.english()?" · rain":" · lluvia"):""));
+                    clock.setText(hourLabel(value)+weather(d.environment,value));
                     d.previewLight.accept(value);
                 }
                 public void onStartTrackingTouch(SeekBar s){}

@@ -10,8 +10,8 @@ float span(float h,float a,float b,float c,float d) { return smoothstep(a,b,h)*(
 vec3 path(float s,float from,float to,float top) { float a=radians(mix(from,to,s)), e=radians(top)*sin(3.14159265*s); return vec3(sin(a)*cos(e),sin(e),cos(a)*cos(e)); }
 void lights() {
     float h=minute/60., late=h<4.?h+24.:h, s=(h-6.5)/13., m=(late<14.?late+24.:late)/11.-19./11.;
-    // Llueve a media tarde, y un rato después de la medianoche. Se nubla un poco antes, y abre para el atardecer y para la luna
-    float rain=span(h,13.9,14.5,16.2,16.9)+span(late,24.6,25.1,26.3,26.9), cloud=span(h,12.7,13.9,16.7,17.9)+span(late,23.6,24.5,26.8,27.9);
+    // Llueve al mediodía y a la noche, como en el Estudio. Se nubla un poco antes, y abre para el atardecer y para la luna
+    float rain=span(h,10.9,11.5,13.2,13.9)+span(late,21.9,22.5,23.9,24.5), cloud=span(h,9.7,10.9,13.7,14.9)+span(late,20.9,21.9,24.4,25.5);
     float up=sin(3.14159265*s), high=smoothstep(.05,.60,up), day=smoothstep(-.12,.35,up), low=exp(-pow(max(up,0.)*2.9,1.5))*smoothstep(-.24,.03,up), night=1.-smoothstep(-.42,-.12,up), moon=smoothstep(.6,1.,night)*(1.-cloud);
     vec3 S=path(s,-115.,30.,57.), M=path(clamp(m,0.,1.),48.,-62.,47.); sunWay=normalize(night>.5?M:S);
     // despejado: día, sol bajo, penumbra y noche. Nublado: día, anochecer y noche
