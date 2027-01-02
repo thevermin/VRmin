@@ -110,7 +110,7 @@ find "$R/python" -type f \( -name '*.so' -o -name '*.dylib' -o -path '*/bin/pyth
   || { echo "Falló la firma de Python"; exit 1; }
 "$R/python/bin/python3" -c 'import ssl, json, asyncio, uuid, urllib.request' || { echo ">>> El Python de la app no arranca"; rm -rf "$NUEVA"; exit 1; }
 mkdir -p "$R/opencomposite" && cp opencomposite/vrclient_x64.dll opencomposite/vrclient.dll opencomposite/README.md opencomposite/LICENSE-OpenComposite.txt "$R/opencomposite/"
-chmod +x "$R"/*.sh "$R/QuestRenderer"
+chmod +x "$R"/*.sh "$R/QuestRenderer" "$R/alyx/unzstd"
 # Ícono (a partir de app/AppIcon.png)
 iconTemp="$(mktemp -d)" || exit 1
 I="$iconTemp/AppIcon.iconset"; mkdir -p "$I" || exit 1
