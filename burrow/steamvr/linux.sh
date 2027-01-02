@@ -2,7 +2,7 @@
 # SteamVR with VRmin's driver and a made-up game, on ARM64 Linux: how it has to behave on the Mac too.  linux.sh <folder>
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; bash "$here/get.sh" "$1"; cd "$1"; svr="$PWD/steamvr"; bin="$svr/bin/linuxarm64"
-sudo apt-get install -y -qq --no-install-recommends strace libsdl2-2.0-0 libpulse0 libgl1 libegl1 >/dev/null 2>&1   # (its libraries have to exist, but none.sh answers)
+sudo apt-get install -y -qq --no-install-recommends gdb libsdl2-2.0-0 libpulse0 libgl1 libegl1 >/dev/null 2>&1   # (its libraries have to exist, but none.sh answers)
 [ -d openvr ] || git clone -q --depth 1 https://github.com/ValveSoftware/openvr openvr
 drv="$PWD/vrmin"; cp -R "$here/vrmin" "$drv"; mkdir -p "$drv/bin/linuxarm64"
 g++ -std=c++17 -O2 -Wall -fPIC -shared -I openvr/headers "$here/driver.cpp" -o "$drv/bin/linuxarm64/driver_vrmin.so" -lpthread || exit 1
@@ -19,6 +19,9 @@ sleep 1
 bash "$here/tests/none.sh" "$bin/vrserver" "$PWD/none.so" || exit 1
 LD_PRELOAD="$PWD/none.so" "$bin/vrserver" --keepalive > server.out 2>&1 & server=$!
 sleep 6
+if ! kill -0 $server; then
+  kill $poses; echo "=== it fell"; gdb -q -batch -ex "set env LD_PRELOAD=$PWD/none.so" -ex run -ex bt -ex "x/12i \$pc-32" -ex "info registers" "$bin/vrserver" 2>&1 | tail -70 | cut -c1-200; tail -5 home/log/vrserver.txt; exit 1
+fi
 for app in "" 546560; do echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app SteamOverlayGameId=$app timeout 25 ./game "$here/tests/actions.json" 1 4 2>&1 | head -40; done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -20; (ss -ltnp; ss -lxp) | grep -i "vr\|2706"
 ps -eo pid,rss,pcpu,args | grep vrserver | grep -v grep; find home/config -type f | head -40; du -sh "$svr"/* "$svr"/resources/* | sort -h | tail -30; cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
