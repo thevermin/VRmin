@@ -15695,10 +15695,10 @@ static void renderFrame(App &app) {
                 q.size = {p->fillSize[0] * animS, p->fillSize[1] * animS};
             }
             if (p->hud) {
-                // Indicador de rendimiento: sigue a la cabeza, arriba a la izquierda de la vista, mirando a tus ojos
+                // Indicador de rendimiento: sigue a la cabeza, un poco arriba y al medio, donde lo ven los dos ojos
                 // (el cartel de VRtice, abajo y al medio)
                 const bool script = p->id == GUION_ID, low = script || p->id == VRTICE_NOTE_ID;
-                const float off[3] = {low ? 0.f : -0.30f, script ? -0.38f : low ? -0.27f : 0.17f, -1.0f};
+                const float off[3] = {0.f, script ? -0.38f : low ? -0.27f : 0.16f, -1.0f};
                 if (script) {   // (fuera de la grabación, de la transmisión y de las capturas)
                     static XrCompositionLayerSecureContentFB hidden{XR_TYPE_COMPOSITION_LAYER_SECURE_CONTENT_FB};
                     hidden.next = q.next; hidden.flags = XR_COMPOSITION_LAYER_SECURE_CONTENT_EXCLUDE_LAYER_BIT_FB;

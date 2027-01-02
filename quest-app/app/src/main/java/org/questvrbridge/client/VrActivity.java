@@ -3491,7 +3491,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (on == (hud != null)) return;
 
         if (on) {
-            hud = createPanel(HUD_ID, 640, 270, 0.64f, false);   // (más alto: con los tiempos de la Mac)
+            hud = createPanel(HUD_ID, 960, 405, 0.86f, false);   // (más alto: con los tiempos de la Mac)
             if (hud == null) return;
             prefs().edit().putBoolean("performanceHud",true).apply();
             nativeSetHud(HUD_ID);
@@ -3501,13 +3501,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             root.setBackgroundColor(Color.TRANSPARENT);
             hudText = Ui.label(c, I18n.t("Midiendo…"), 16, Ui.TEXT, true);
             // Fit queue details and long game names inside the existing layer.
-            hudText.setMaxWidth(640);
-            hudText.setMaxHeight(190);
-            hudText.setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1, android.util.TypedValue.COMPLEX_UNIT_PX);
+            hudText.setMaxWidth(960);
+            hudText.setMaxHeight(285);
+            hudText.setAutoSizeTextTypeUniformWithConfiguration(18, 24, 1, android.util.TypedValue.COMPLEX_UNIT_PX);
             hudText.setLineSpacing(0, 1.1f);
-            hudText.setPadding(Ui.dp(c, 16), Ui.dp(c, 10), Ui.dp(c, 16), Ui.dp(c, 10));
-            hudText.setBackground(Ui.glass(c, 18, 200));
-            root.addView(hudText, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            hudText.setPadding(Ui.dp(c, 24), Ui.dp(c, 15), Ui.dp(c, 24), Ui.dp(c, 15));
+            hudText.setBackground(Ui.glass(c, 27, 200));
+            root.addView(hudText, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
             hud.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             show(hud, root);
             nativeStats();  // Reiniciar el intervalo al mostrar el indicador.
