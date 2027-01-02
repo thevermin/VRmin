@@ -3,8 +3,10 @@ name: SteamVR ARM64
 on: { push: { branches: [steamvr-arm64] } }
 permissions: { contents: read }
 jobs:
-  look:
+  linux:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - run: bash burrow/steamvr/look.sh "$RUNNER_TEMP/svr"
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq libsdl2-2.0-0 libpulse0 libgl1 libegl1 libx11-xcb1 strace >/dev/null
+      - run: bash burrow/steamvr/linux.sh "$RUNNER_TEMP/svr"
