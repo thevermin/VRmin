@@ -60,7 +60,7 @@ class Alyx(unittest.TestCase):
         self.served = t / "servidor.json"
         (ours / "svr_host").write_text(SERVER % str(self.served))
         (ours / "libalyxloading.dylib").touch()
-        (ours / "Half-Life Alyx").write_text("#!/bin/sh\nexec sleep 60\n")
+        (ours / "ventana").write_text("#!/bin/sh\nexec sleep 60\n")
         (ours / "unzstd").write_text("#!/bin/sh\nexec cat\n")
         (ours / "unzstd").chmod(0o755)
         (a.RES / "steamvr_editor.js").write_text("x")

@@ -1,5 +1,5 @@
 // The game's window on the Mac: what the left eye sees, like the one any VR game leaves on the desktop (this Alyx doesn't
-// open its own).   "Half-Life Alyx" <the file shared with puente.cpp>
+// open its own).   ventana <the file shared with puente.cpp>
 // 30 images a second, and none while the window can't be seen. Closing it doesn't close the game.
 import AppKit
 import IOSurface

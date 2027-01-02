@@ -6,7 +6,7 @@
 #   bridge to MoltenVR, whose place takes puente.cpp.
 # - svr_host: Valve's own ARM64 SteamVR server, loaded the same way, for the controllers (see ../steamvr).
 # - puente: between the game and VRmin Host.
-# - Half-Life Alyx: the window on the Mac with what you see (ventana.swift).
+# - ventana: the window on the Mac with what you see (ventana.swift).
 # - libMoltenVK.dylib (Khronos, Apache 2.0): Vulkan on Metal.
 # - libalyxloading.dylib: VeRantyx's own drawing of the loading room, with the files of your copy of the game.
 # - preparation/: rebuilds from your own copy of the game the list of shaders to prepare before playing.
@@ -71,7 +71,7 @@ xcrun clang -arch arm64 -O2 -w -mmacosx-version-min=14.2 -I"$work/zstd/build/sin
 xcrun clang++ -arch arm64 -std=c++17 -O2 -mmacosx-version-min=14.2 "$here/puente.cpp" -o "$out/puente"
 lipo -thin arm64 "$kl/vendor-moltenvk/out/macos/libMoltenVK.dylib" -output "$out/moltenvk-game/libMoltenVK.dylib"
 # The game's window on the Mac
-xcrun swiftc -O -target arm64-apple-macos14.2 "$here/ventana.swift" -o "$out/Half-Life Alyx"
+xcrun swiftc -O -target arm64-apple-macos14.2 "$here/ventana.swift" -o "$out/ventana"
 # The loading room of the game, which puente opens
 xcrun swiftc -emit-library -O -target arm64-apple-macos14.2 "$m/loading/LoadingScene.swift" -o "$out/libalyxloading.dylib"
 install_name_tool -id '@loader_path/libalyxloading.dylib' "$out/libalyxloading.dylib"
@@ -80,5 +80,5 @@ cp "$m/preparation/"{alyx.recipe,pipelines.py,install_cache.py,manage_cache.py,c
 cp "$m/preparation/gb/"*.py "$out/preparation/gb/"
 { for f in "VeRantyx:$src/LICENSE" "Klepton:$kl/LICENSE" "Fossilize:$fz/LICENSE" "Glovebox:$m/preparation/Glovebox-LICENSE" "OpenVR SDK:$native/vrruntime/openvr/LICENSE" "Zstandard:$work/zstd/LICENSE"; do
     echo "== ${f%%:*}"; echo; cat "${f#*:}"; echo; echo; done; echo "== Others"; echo; cat "$src/THIRD_PARTY_NOTICES.md"; } > "$out/LICENSES.txt"
-for f in "$out/moltenvk-game/libMoltenVK.dylib" "$out/libalyxloading.dylib" "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente" "$out/Half-Life Alyx"; do codesign --force --sign - "$f"; done
+for f in "$out/moltenvk-game/libMoltenVK.dylib" "$out/libalyxloading.dylib" "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente" "$out/ventana"; do codesign --force --sign - "$f"; done
 otool -L "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente"; ls -laR "$out"

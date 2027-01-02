@@ -331,7 +331,7 @@ def back_up(game):
 def build(game, depot, libraries):
     """BASE/runtime: our programs, and a folder with the shape of the game made of links to the real one."""
     ours = RES / "alyx"
-    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "Half-Life Alyx", "libalyxloading.dylib", "vr_fidelity_levels_override.csv")]])
+    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "ventana", "libalyxloading.dylib", "vr_fidelity_levels_override.csv")]])
     runtime = BASE / "runtime"
     try:
         if (runtime / "version.json").read_text() == stamp:
@@ -342,6 +342,7 @@ def build(game, depot, libraries):
     new = BASE / "runtime.new"
     shutil.rmtree(new, ignore_errors=True)
     shutil.copytree(ours, new)
+    (new / "ventana").rename(new / "Half-Life Alyx")   # (the name it has in the Dock)
     for program in ("alyx_host", "svr_host", "puente", "Half-Life Alyx"):
         (new / program).chmod(0o755)
     link_libraries(new / "guest-lib", (depot / BINS[0], depot / BINS[1], libraries))
