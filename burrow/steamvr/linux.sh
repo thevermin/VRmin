@@ -2,6 +2,7 @@
 # SteamVR with VRmin's driver and a made-up game, on ARM64 Linux: how it has to behave on the Mac too.  linux.sh <folder>
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; bash "$here/get.sh" "$1"; cd "$1"; svr="$PWD/steamvr"; bin="$svr/bin/linuxarm64"
+sudo apt-get install -y -qq --no-install-recommends strace libsdl2-2.0-0 libpulse0 libgl1 libegl1 >/dev/null 2>&1   # (its libraries have to exist, but none.sh answers)
 [ -d openvr ] || git clone -q --depth 1 https://github.com/ValveSoftware/openvr openvr
 drv="$PWD/vrmin"; cp -R "$here/vrmin" "$drv"; mkdir -p "$drv/bin/linuxarm64"
 g++ -std=c++17 -O2 -Wall -fPIC -shared -I openvr/headers "$here/driver.cpp" -o "$drv/bin/linuxarm64/driver_vrmin.so" -lpthread || exit 1
@@ -15,11 +16,10 @@ cat > home/config/steamvr.vrsettings <<S
 S
 python3 "$here/tests/poses.py" poses.dat > poses.log & poses=$!
 sleep 1
-strace -f -c -o strace.txt "$bin/vrserver" --keepalive > server.out 2>&1 & server=$!
+bash "$here/tests/none.sh" "$bin/vrserver" "$PWD/none.so" || exit 1
+LD_PRELOAD="$PWD/none.so" "$bin/vrserver" --keepalive > server.out 2>&1 & server=$!
 sleep 6
-for kind in 1; do echo "=== game, kind $kind"; timeout 25 ./game "$here/tests/actions.json" $kind 6 2>&1 | head -60; done
+for app in "" 546560; do echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app SteamOverlayGameId=$app timeout 25 ./game "$here/tests/actions.json" 1 4 2>&1 | head -40; done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -20; (ss -ltnp; ss -lxp) | grep -i "vr\|2706"
-ps -eo pid,ppid,rss,pcpu,args | grep -i "vr" | grep -v grep | head; ls -la /dev/shm /tmp | head -30
-cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
-kill -INT $server $poses 2>/dev/null; pkill -INT vrserver; sleep 3; cat strace.txt | head -70
-exit 0; echo "=== tls"; objdump -d "$bin/vrserver" | grep -A4 "tpidr_el0" | head -60; objdump -d "$bin/vrserver" | grep -c tpidr_el0
+ps -eo pid,rss,pcpu,args | grep vrserver | grep -v grep; find home/config -type f | head -40; du -sh "$svr"/* "$svr"/resources/* | sort -h | tail -30; cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
+kill -INT $server $poses 2>/dev/null; pkill -INT vrserver
