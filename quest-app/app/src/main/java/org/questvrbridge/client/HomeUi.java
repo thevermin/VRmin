@@ -395,8 +395,8 @@ final class HomeUi {
         Row(String icon, String name, boolean on, Runnable action) { this.icon = icon; this.name = name; this.on = on; this.action = action; }
     }
 
-    /** ¿Llueve a esta hora en el Estudio? (las mismas horas que ESTUDIO_LIGHT, en estudio_glsl.h) */
-    static boolean raining(int minute) { return minute>=9*60+36 && minute<13*60+12 || minute>=19*60+15 && minute<23*60+36; }
+    /** ¿Llueve a esta hora en el Estudio, o en el Tren? (las mismas horas que ESTUDIO_LIGHT y TREN_LIGHT) */
+    static boolean raining(int env, int minute) { return env==Panos.TRAIN ? minute>=14*60 && minute<16*60+48 || minute>=42 && minute<2*60+48 : env==Panos.STUDIO && (minute>=9*60+36 && minute<13*60+12 || minute>=19*60+15 && minute<23*60+36); }
     /** Lo que muestra el centro de control. */
     static final class Control {
         String status, connection;
@@ -406,7 +406,7 @@ final class HomeUi {
         String game; android.graphics.Bitmap gameArt; Runnable gameBack, gameQuit;   // (el juego abierto; null = ninguno)
         int minute; boolean automatic; java.util.function.BiConsumer<Integer,Boolean> changeLight; java.util.function.IntConsumer previewLight;
         boolean motion,cabin,quiet; Runnable changeOrbit;
-        boolean lamps; java.util.function.Consumer<Boolean> setLamps;   // (las lámparas del Estudio)
+        boolean lamps; java.util.function.Consumer<Boolean> setLamps, setMotion;   // (las lámparas del Estudio y del Tren; frenar el Tren)
         String envName; android.graphics.Bitmap envImage; boolean envIsRoom; int blend; java.util.function.IntConsumer setBlend; int environment; java.util.function.IntConsumer chooseEnv;
         int dim = 100; java.util.function.IntConsumer setDim;   // el brillo del lugar y del cuarto (para ver una película)
         int sound; java.util.function.IntConsumer setSound;   // el sonido del lugar
@@ -611,6 +611,13 @@ final class HomeUi {
             ll2.rightMargin = dp(c, 6);
             top.addView(lamps, ll2);
         }
+        if (!d.envIsRoom) {   // (girar el lugar 45° a tu alrededor; con los controles, el joystick derecho)
+            View turn = round(c, "rotate", 34, Color.argb(56, 255, 255, 255), Color.WHITE, false, v -> VrActivity.nativeTurnPlace());
+            turn.setContentDescription(I18n.english() ? "Turn the space" : "Girar el lugar");
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(dp(c, 34), dp(c, 34));
+            tl.rightMargin = dp(c, 6);
+            top.addView(turn, tl);
+        }
         View sw = round(c, "mountain", 34, Color.argb(56, 255, 255, 255), Color.WHITE, false, v -> spacePicker(c, e, d, 0));
         sw.setContentDescription(I18n.t("Cambiar de espacio"));
         top.addView(sw, new LinearLayout.LayoutParams(dp(c, 34), dp(c, 34)));
@@ -666,7 +673,7 @@ final class HomeUi {
                 time.setProgress(value);
                 time.setEnabled(!d.automatic);
                 highlight.run();
-                clock.setText(hourLabel(value)+(d.setLamps!=null && raining(value)?(I18n.english()?" · rain":" · lluvia"):""));
+                clock.setText(hourLabel(value)+(raining(d.environment,value)?(I18n.english()?" · rain":" · lluvia"):""));
             };
             refresh.run();
             time.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -674,7 +681,7 @@ final class HomeUi {
                     if(!user || d.automatic) return;
                     d.minute=value;
                     highlight.run();
-                    clock.setText(hourLabel(value)+(d.setLamps!=null && raining(value)?(I18n.english()?" · rain":" · lluvia"):""));
+                    clock.setText(hourLabel(value)+(raining(d.environment,value)?(I18n.english()?" · rain":" · lluvia"):""));
                     d.previewLight.accept(value);
                 }
                 public void onStartTrackingTouch(SeekBar s){}
@@ -696,7 +703,16 @@ final class HomeUi {
             LinearLayout.LayoutParams timeLayout=new LinearLayout.LayoutParams(-1,dp(c,44));
             timeLayout.topMargin=dp(c,8);
             e.addView(time,timeLayout);
-            e.addView(auto,new LinearLayout.LayoutParams(-1,dp(c,42)));
+            if(d.setMotion==null) e.addView(auto,new LinearLayout.LayoutParams(-1,dp(c,42)));
+            else {   // el Tren: al lado, frenar en medio del campo o seguir viaje
+                LinearLayout row=new LinearLayout(c);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(auto,new LinearLayout.LayoutParams(0,dp(c,42),1f));
+                View go=round(c,d.motion?"pause":"play",34,Color.argb(56,255,255,255),Color.WHITE,false,v->d.setMotion.accept(!d.motion));
+                go.setContentDescription(d.motion?(I18n.english()?"Stop the train":"Frenar el tren"):(I18n.english()?"Start the train":"Arrancar el tren"));
+                row.addView(go,new LinearLayout.LayoutParams(dp(c,34),dp(c,34)));
+                e.addView(row,new LinearLayout.LayoutParams(-1,dp(c,42)));
+            }
             for(int hour:presets) {
                 TextView pick=text(c,String.format(java.util.Locale.ROOT,"%02d",hour),14,true,false);
                 pick.setGravity(Gravity.CENTER);
@@ -776,7 +792,7 @@ final class HomeUi {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(round(c, "back", 32, Color.argb(36, 255, 255, 255), Color.WHITE, false, v -> back.run()), new LinearLayout.LayoutParams(dp(c, 32), dp(c, 32)));
-        TextView t = text(c, I18n.t("Pantalla virtual de la Mac"), 16, true, false);
+        TextView t = text(c, I18n.host("Pantalla virtual de la Mac"), 16, true, false);
         t.setPadding(dp(c, 10), 0, 0, 0);
         head.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(head, new LinearLayout.LayoutParams(-1, -2));

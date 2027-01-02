@@ -1,0 +1,51 @@
+name: SteamVR en Voile
+# Repetido en varias Macs: los problemas entre procesos aparecen una vez cada tantos arranques
+on:
+  push:
+    branches: [lab]
+    paths: ['mac/wine/voile/**', 'mac/steamvr/**', 'mac/app/recursos/vrchat.py', 'mac/app/recursos/ajustes_steamvr.py', '.github/workflows/voile.yml']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  voile:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { vez: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: |
+          brew install -q meson ninja pkg-config
+          pip3 install -q --break-system-packages mako pyyaml packaging
+      - uses: actions/cache@v4
+        id: servidor
+        with: { path: "${{ runner.temp }}/virgl_test_server", key: "servidor-${{ hashFiles('mac/wine/voile/compilar_servidor.sh') }}-5" }
+      - name: Compilar el servidor gráfico
+        if: steps.servidor.outputs.cache-hit != 'true'
+        run: bash mac/wine/voile/compilar_servidor.sh "$RUNNER_TEMP" "$RUNNER_TEMP/virgl_test_server"
+      - uses: actions/upload-artifact@v4
+        with: { name: "virgl_test_server${{ matrix.vez }}", path: "${{ runner.temp }}/virgl_test_server" }
+      - run: cp "$RUNNER_TEMP/virgl_test_server" mac/wine/voile/virgl_test_server
+      - name: Probar dentro del motor
+        run: QVB_DATA="$RUNNER_TEMP/datos" python3 mac/wine/voile/probar.py
+      - uses: actions/cache/restore@v4
+        id: steamvr
+        with: { path: "${{ runner.temp }}/SteamVR", key: steamvr-1 }
+      - name: Bajar SteamVR (sin cuenta)
+        if: steps.steamvr.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/steamcmd" && cd "$RUNNER_TEMP/steamcmd"
+          curl -sqL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz | tar zxf -
+          for i in 1 2 3 4; do perl -e 'alarm 200; exec @ARGV' ./steamcmd.sh +@sSteamCmdForcePlatformType windows +force_install_dir "$RUNNER_TEMP/SteamVR" +login anonymous +app_update 250820 +quit | tail -4 && [ -f "$RUNNER_TEMP/SteamVR/bin/win64/vrserver.exe" ] && break; done
+          du -sh "$RUNNER_TEMP/SteamVR"; rm -rf "$RUNNER_TEMP"/SteamVR/{content,tools,_CommonRedist,prism}; du -sh "$RUNNER_TEMP/SteamVR"
+      - uses: actions/cache/save@v4
+        if: steps.steamvr.outputs.cache-hit != 'true'
+        with: { path: "${{ runner.temp }}/SteamVR", key: steamvr-1 }
+      - name: SteamVR dentro del motor
+        run: |
+          mkdir -p "$RUNNER_TEMP/fotos"
+          trap 'for f in "$RUNNER_TEMP"/datos/servidor.log "$RUNNER_TEMP"/datos/voile/servidor.log "$RUNNER_TEMP"/datos/voile/VRChat/prefix/drive_c/questvrbridge/{openvr/logs,driver_vrmin.log}; do [ -e "$f" ] && cp -R "$f" "$RUNNER_TEMP/fotos/"; done; true' EXIT
+          VRMIN_FOTOS="$RUNNER_TEMP/fotos" QVB_DATA="$RUNNER_TEMP/datos" python3 mac/wine/voile/probar_steamvr.py "$RUNNER_TEMP/SteamVR"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "fotos${{ matrix.vez }}", path: "${{ runner.temp }}/fotos" }

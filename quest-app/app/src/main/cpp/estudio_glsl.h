@@ -56,7 +56,7 @@ void finish(vec3 c) {
     c=vec3(dot(c,vec3(.59719,.35458,.04823)),dot(c,vec3(.07600,.90834,.01566)),dot(c,vec3(.02840,.13383,.83777)));
     c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);
     c=vec3(dot(c,vec3(1.60475,-.53108,-.07367)),dot(c,vec3(-.10208,1.10813,-.00605)),dot(c,vec3(-.00327,-.07276,1.07602)));
-    c=sqrt(clamp(c,0.,1.));
+    c=soften(sqrt(clamp(c,0.,1.)));
     c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;
     c=clamp(c,0.,1.);
     color=vec4(linearOutput?c*c:c,1.);
@@ -84,6 +84,7 @@ vec4 plate(mediump sampler2D map,highp vec3 d,highp float z,highp float wide,hig
 // El jardín en capas (cada una con su distancia de verdad), y la lluvia que cae entre medio. De adelante para atrás: donde una
 // tapa del todo, lo de más atrás no se busca
 vec3 outside(highp vec3 d,float lod) {
+    lod+=1.4*suave;
     vec3 c=vec3(0.); float open=1.;
     if(d.z>=.12) {
         vec4 t=plate(garden3,d,6.5,22.,-2.1,lod*1.2,.022); c=open_(t.rgb); open=1.-t.a; if(open<.01) return c;
@@ -162,7 +163,7 @@ void main() {
     }
     vec3 c=t.rgb*t.rgb; c=c/(1.004-c)/max(t.a,.02);
     highp float wide=layer_==1?110.:layer_==2?48.:22., z=layer_==1?34.:layer_==2?15.:6.5, y=(1.-at.y)*wide*.5; vec3 d=normalize(vec3((at.x-.5)*wide,y-(layer_==1?12.9:layer_==2?7.4:3.5),z));
-    float s=dot(d,sunWay), lum=dot(c,vec3(.3,.6,.1)), lit=smoothstep(.02,.17,lum), fog=(layer_==1?.42:layer_==2?.15:.05); fog+=(1.-fog)*.35*exp(-max(0.,y-1.5)*(5.625/(wide*.5))); fog=min(1.,fog)*sky.x;
+    float s=dot(d,sunWay), lum=dot(c,vec3(.3,.6,.1)), lit=smoothstep(.02,.17,lum), fog=(layer_==1?.42:layer_==2?.15:.05); fog+=(1.-fog)*.35*exp(-max(0.,y-1.5)*(5.625/(wide*.5))); fog=mix(min(1.,fog),1.-(1.-min(1.,fog))*sqrt(1.-min(1.,fog))*.95,.6*suave)*sky.x;
     // la luz del cielo, el sol en las hojas de arriba, y el que las atraviesa cuando está atrás
     vec3 o=c*(leafSky+leafSun*lit*(.35+.45*smoothstep(1.,-.6,s))+leafSun*smoothstep(.03,.20,lum)*exp((s-1.)*5.)*.55+HUE*min(e,1.2)*16.);
     o=mix(o,air+warm*.42*exp((s-1.)*6.),fog)*t.a+HUE*e;
@@ -235,7 +236,7 @@ void main() {
     float sun=0.;   // el sol (o la luna) que entra, con la sombra de los árboles
     if(sunGlow.g>.004 && dot(n,sunWay)*(dot(n,d)>0.?-1.:1.)>0. && glazed(pos)) { sun=texture(sunMap,vec3(sunAt.xy,sunAt.z-.0022)); if(sun>0.) { highp float t=phase*180.; highp vec2 q=sunAt.xy*vec2(30.,24.)+vec2(.35*sin(t),.2*sin(t*1.7)); sun*=mix(1.,smoothstep(.22,.62,value(q)*.65+value(q*2.7)*.35),.35+.5*sky.w); } }
     if(mat>5.5 && mat<6.5) {   // lo que brilla: las pantallas de tela muestran la trama
-        float shade_=paint.a<7.?.80+.20*texture(materiaMap,vec3(cell*3.,2.)).a+.35*pow(max(0.,dot(n,-d)),2.):1.; finish(mix(t*(ext+.02)*.6,t*(paint.a<7.?vec3(1.15,.86,.60)*1.05*shade_:vec3(min(paint.a,9.)*.42)),cabin)); return;
+        float shade_=paint.a<7.?.80+.20*texture(materiaMap,vec3(cell*3.,2.),1.7*suave).a+.35*pow(max(0.,dot(n,-d)),2.):1.; finish(mix(t*(ext+.02)*.6,t*(paint.a<7.?vec3(1.15,.86,.60)*1.05*shade_:vec3(min(paint.a,9.)*.42)),cabin)); return;
     }
     if(mat>6.5 && mat<7.5) { finish(fire(cell)*mix(.30,1.,cabin)+env(boxed(pos,reflect(d,n)),2.)*.05); return; }
     if(dot(n,d)>0.) n=-n;
@@ -301,7 +302,7 @@ void main() {
             else { s=vec3(.58,.52,.41); s=mix(s,vec3(.42,.13,.045),smoothstep(.252,.247,length((p-vec2(.40,.60))*vec2(1.,1.2)))); s=mix(s,vec3(.075,.085,.095),smoothstep(.004,-.004,p.y-.30-.10*sin(p.x*5.+.6))*.95); s=mix(s,vec3(.52,.34,.09),smoothstep(.004,-.004,abs(p.y-.36-.10*sin(p.x*5.+.6))-.012)); }
             t=s; } }
     }
-    vec4 m=texture(materiaMap,vec3((turn?q.yx:q)*scale,layer)); vec2 slope=(m.rg-.5)*2.*deep; if(turn) slope=slope.yx;
+    vec4 m=texture(materiaMap,vec3((turn?q.yx:q)*scale,layer),1.7*suave); vec2 slope=(m.rg-.5)*2.*deep*(1.-.35*suave); if(turn) slope=slope.yx;
     float rough=m.b; if(mat>11.5 && mat<12.5) rough=.16+.12*m.b; else if(mat>14.5) rough=.30; else if(mat>9.5 && mat<10.5) rough=code<6.5?.50:.85; else if(mat>13.5 && mat<14.5) rough=code>.5?.25:.55; else if(mat>1.5 && mat<2.5 && code>.5) rough=.34; else if(mat>2.5 && mat<3.5 && code>19.5 && code<20.5) rough=m.b*.72;
     vec3 albedo=t*tone*m.a*1.62*(.35+.65*gap); slope+=edge; slope*=1.-smoothstep(.002,.012,w)*.7;
     highp vec3 n2=normalize(n+T*slope.x+Bt*slope.y); rough=clamp(rough+.2*length(fwidth(n2)),.06,1.); float nv=max(dot(n2,-d),.03); highp vec3 r=reflect(d,n2);

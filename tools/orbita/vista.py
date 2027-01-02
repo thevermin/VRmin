@@ -5,8 +5,9 @@ from PIL import Image
 import astc_encoder as A
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from astc import decode, context, SW
+from luz import LOOK
 cpp=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/cpp'
-G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'orbita_glsl.h').read_text(),re.S)); V='#version 300 es\n'
+G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'orbita_glsl.h').read_text(),re.S)); V='#version 300 es\n'; G['ORBITA_COMMON']=LOOK+G['ORBITA_COMMON']
 UNITS=dict(sunMap=0,cabinMap=1,planetMap=2,skyMap=3,moonMap=4,ringMap=5,envMap=6,materiaMap=7)
 FACES=[((0,0,-1),(0,-1,0),(1,0,0)),((0,0,1),(0,-1,0),(-1,0,0)),((1,0,0),(0,0,1),(0,1,0)),((1,0,0),(0,0,-1),(0,-1,0)),((1,0,0),(0,-1,0),(0,0,1)),((-1,0,0),(0,-1,0),(0,0,-1))]
 def unpack(b,w,h):

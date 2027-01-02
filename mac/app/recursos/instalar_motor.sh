@@ -198,24 +198,60 @@ W="$WINEDIR/lib/wine/x86_64-unix/winemetal.so"
 cp "$DXMT_DIR/x86_64-unix/winemetal.so" "$W.nuevo" && mv -f "$W.nuevo" "$W"
 rm -rf "$P/dxmt/vrmin-1" "$P/dxmt/vrmin-2"   # (los DXMT de VRmin 0.55 a 0.61)
 
-if [ ! -f "$WINEPREFIX/system.reg" ]; then
+# Piezas sueltas de Windows (mac/wine/piezas/README.md), encima de las de Wine; la original queda como .wine-original
+for f in "$RES"/piezas/*/*.dll; do
+  [ -f "$f" ] || continue
+  dst="$WINEDIR/lib/wine/$(basename "$(dirname "$f")")/$(basename "$f")"
+  [ -f "$dst" ] && [ ! -f "$dst.wine-original" ] && cp "$dst" "$dst.wine-original"
+  cp "$f" "$dst.nuevo" && mv -f "$dst.nuevo" "$dst"
+done
+
+source "$RES/comprobar_windows.sh"
+accion=verificar
+crear_windows() {
   paso "Creando el Windows de QuestVRBridge (1-2 minutos)" "Creating VRmin's Windows (1-2 minutes)"
-  R=0; WINEDEBUG=err+all,warn+module "$WINE" wineboot -i > "$P/logs/wineboot.log" 2>&1 || R=$?
+  R=0; WINEDEBUG=err+all,warn+module con_limite 420 "$WINE" wineboot -i > "$P/logs/wineboot.log" 2>&1 || R=$?
   esperar_wine 180
   # Un Windows bien creado tiene un registro de varios MB: si quedó casi vacío, wineboot falló aunque no lo diga
   if [ $R -ne 0 ] || [ "$(stat -f %z "$WINEPREFIX/system.reg" 2>/dev/null || echo 0)" -lt 100000 ]; then
     say "Falló la creación del Windows (código $R). Detalle en logs/wineboot.log:" "Creating the Windows failed (code $R). Details in logs/wineboot.log:"
     tail -40 "$P/logs/wineboot.log"
-    exit 1
+    return 1
   fi
-  echo "$MARCA_MOTOR" > "$WINEPREFIX/.wine_usado"
-elif [ "$(cat "$WINEPREFIX/.wine_usado" 2>/dev/null)" != "$MARCA_MOTOR" ]; then
-  paso "Actualizando el Windows al motor nuevo (se conservan Steam y los juegos)" "Updating the Windows to the new engine (Steam and games are kept)"
-  "$WINE" wineboot -u > "$P/logs/wineboot.log" 2>&1 || true
-  # (wineboot -u también abre lo que arranca con Windows, como Steam: no hace falta esperar a que lo cierren)
-  esperar_wine 30
-  echo "$MARCA_MOTOR" > "$WINEPREFIX/.wine_usado"
+}
+if [ ! -f "$WINEPREFIX/system.reg" ]; then
+  crear_windows || exit 1
+elif [ "${USADO%%+*}" != "${MARCA_MOTOR%%+*}" ]; then
+  accion=actualizar   # (solo si cambió Wine: si lo nuevo son las piezas de VRmin, ese Windows sigue igual y alcanza con probarlo)
 fi
+# El marcador de actualización mantiene este prefijo recuperable al reintentar.
+echo "gcenx-11-verificar" > "$WINEPREFIX/.wine_usado"
+validado=0
+validar_windows "$accion" && validado=1
+# (por si la pieza nueva de los programas de 32 bits es la que no anda en esta Mac: se vuelve a la de Wine)
+W32="$WINEDIR/lib/wine/x86_64-windows/wow64cpu.dll"
+if [ $validado = 0 ] && [ -f "$W32.wine-original" ]; then
+  mv -f "$W32.wine-original" "$W32"
+  validar_windows actualizar && validado=1
+fi
+if [ $validado = 0 ]; then
+  # Ni reparándolo anda. Sin Steam adentro no hay nada que perder: se aparta (no se borra) y se crea de nuevo
+  [ ! -f "$STEAMDIR/steam.exe" ] || exit 1
+  respaldo="$WINEPREFIX.roto-$(date +%Y%m%d-%H%M%S)"
+  say "El Windows de VRmin quedó mal creado: se guarda en $respaldo y se crea otro." "VRmin's Windows was left incomplete: it's kept at $respaldo and a new one is created."
+  "$WINESERVER" -k 2>/dev/null || true
+  esperar_wine 15
+  mv "$WINEPREFIX" "$respaldo"
+  crear_windows || exit 1
+  echo "gcenx-11-verificar" > "$WINEPREFIX/.wine_usado"
+  validar_windows verificar || exit 1
+fi
+esperar_wine 30
+# (winsqlite3 no existe en Wine 11.8: el Windows que ya estaba no la tiene en su carpeta)
+for a in x86_64:system32 i386:syswow64; do
+  f="$RES/piezas/${a%%:*}-windows/winsqlite3.dll"; d="$WINEPREFIX/drive_c/windows/${a##*:}"
+  if [ -f "$f" ] && [ -d "$d" ]; then cp "$f" "$d/"; fi
+done
 
 paso "Registrando el runtime OpenXR de QuestVRBridge" "Registering VRmin's OpenXR runtime"
 Q="$WINEPREFIX/drive_c/questvrbridge"
@@ -227,6 +263,8 @@ if [ -f "$RES/openxr/questvrbridge_openxr32.dll" ]; then
   cp "$RES/openxr/questvrbridge_openxr32.dll" "$RES/openxr/questvrbridge_openxr32.json" "$Q/"
   "$WINE" reg add 'HKLM\Software\Wow6432Node\Khronos\OpenXR\1' /v ActiveRuntime /t REG_SZ /d 'C:\questvrbridge\questvrbridge_openxr32.json' /f && touch "$Q/.runtime32"
 fi
+# (el registro quedó en el runtime de VRmin: que el próximo juego ponga el suyo. Con la marca vieja, un juego de SteamVR abría en los dos a la vez)
+rm -f "$Q/.runtime" "$Q/.steamxr32"
 esperar_wine 60
 
 paso "OpenComposite (para juegos de SteamVR/OpenVR)" "OpenComposite (for SteamVR/OpenVR games)"
@@ -254,4 +292,5 @@ else
 fi
 
 echo
+echo "$MARCA_MOTOR" > "$WINEPREFIX/.wine_usado"
 say "Motor listo." "Engine ready."

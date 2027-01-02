@@ -605,6 +605,91 @@ static void* vrmin_dlsym(void* handle, const char* name) {
 }
 DYLD_INTERPOSE(vrmin_dlsym, dlsym)
 
+// PeekMessage (¿hay teclas o clics?) cede el turno cada vez que no hay nada, y los juegos lo llaman en cada cuadro desde su
+// hilo principal. Wine lo hace con sched_yield, que en la Mac le baja la prioridad al hilo al mínimo hasta 10 ms si hay
+// otro esperando un procesador (swtch_pri, en xnu): con la Mac exigida el juego perdía ahí buena parte del cuadro.
+// Solo para esa llamada se cede sin perder la prioridad. Los demás (Sleep(0), SwitchToThread: los juegos los usan para
+// esperar a otro hilo) quedan igual.
+#include <sched.h>
+#include <mach/mach.h>
+#include <mach/mach_traps.h>
+#include <mach/thread_switch.h>
+static int vrmin_sched_yield(void) {
+  static void *de_peek, *de_otro;   // (win32u.so llama a NtYieldExecution desde un solo lugar: PeekMessage)
+  void* quien = __builtin_return_address(1);   // quién llamó a NtYieldExecution (ntdll.so guarda el marco)
+  if (quien != de_peek && quien != de_otro) {
+    Dl_info info;
+    if (dladdr(quien, &info) && info.dli_fname && strstr(info.dli_fname, "/win32u.so")) de_peek = quien;
+    else de_otro = quien;
+  }
+  if (quien == de_peek) { thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0); return 0; }
+  return sched_yield();
+}
+DYLD_INTERPOSE(vrmin_sched_yield, sched_yield)
+
+// Un programa de Windows y sus .dll se cargan compartidos: una sola copia en memoria para todos los procesos. Wine los
+// comparte solo si cada parte empieza en el archivo en un múltiplo de página; si no, la lee entera en cada proceso. El
+// navegador que usan el menú de SteamVR, Steam y la app de EA (libcef.dll) es así: 185 MB de código copiados en cada uno
+// de sus procesos. Acá, al leer una parte grande de un .exe o .dll, se guarda una vez tal cual en un archivo que sí empieza
+// en una página (VRMIN_DLL_CACHE) y se usa ese para todos. El .dll no se toca; si algo falla, se lee como siempre.
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+// ¿Es justo una parte (sección) de un .exe o .dll? (Wine lee así las que no pudo compartir)
+static int parte_de_pe(int fd, size_t n, off_t pos) {
+  unsigned char c[4096];
+  ssize_t hay = pread(fd, c, sizeof c, 0);
+  if (hay < 512 || c[0] != 'M' || c[1] != 'Z') return 0;
+  uint32_t pe; memcpy(&pe, c + 0x3c, 4);
+  if (pe > (size_t) hay - 24 || memcmp(c + pe, "PE\0\0", 4)) return 0;
+  uint16_t partes, opcional; memcpy(&partes, c + pe + 6, 2); memcpy(&opcional, c + pe + 20, 2);
+  for (size_t i = 0, s = pe + 24 + opcional; i < partes && s + 40 <= (size_t) hay; i++, s += 40) {
+    uint32_t tam, donde; memcpy(&tam, c + s + 16, 4); memcpy(&donde, c + s + 20, 4);
+    if ((off_t) (donde & ~0x1ffu) == pos) return n <= (((size_t) tam + (donde & 0x1ff) + 0x1ff) & ~(size_t) 0x1ff);
+  }
+  return 0;
+}
+static int guardar_parte(const char* archivo, int fd, size_t n, off_t pos) {
+  char nuevo[1100]; snprintf(nuevo, sizeof nuevo, "%s.XXXXXX", archivo);
+  int f = mkstemp(nuevo);
+  if (f < 0) return -1;
+  size_t tam = 1 << 20; char* b = malloc(tam);
+  size_t van = 0;
+  while (b && van < n) {
+    ssize_t k = pread(fd, b, n - van < tam ? n - van : tam, pos + (off_t) van);
+    if (k <= 0 || write(f, b, (size_t) k) != k) break;
+    van += (size_t) k;
+  }
+  free(b);
+  if (van == n && !rename(nuevo, archivo)) return f;
+  close(f); unlink(nuevo);
+  return -1;
+}
+static ssize_t vrmin_pread(int fd, void* a, size_t n, off_t pos) {
+  static const char* carpeta; static int visto;
+  struct stat st;
+  if (n < (4 << 20) || ((uintptr_t) a & 4095) || !(pos & 4095)) return pread(fd, a, n, pos);
+  if (!visto) { carpeta = getenv("VRMIN_DLL_CACHE"); visto = 1; }
+  if (!carpeta || !*carpeta || fstat(fd, &st) || pos + (off_t) n > st.st_size || !parte_de_pe(fd, n, pos))
+    return pread(fd, a, n, pos);
+  char archivo[1024];
+  // (otro archivo u otra versión es otro nombre)
+  if (snprintf(archivo, sizeof archivo, "%s/%llx-%llx-%llx-%llx-%llx-%zx", carpeta, (unsigned long long) st.st_dev,
+               (unsigned long long) st.st_ino, (unsigned long long) st.st_mtime, (unsigned long long) st.st_size,
+               (unsigned long long) pos, n) >= (int) sizeof archivo) return pread(fd, a, n, pos);
+  int f = open(archivo, O_RDWR);
+  if (f >= 0 && (fstat(f, &st) || st.st_size != (off_t) n)) { close(f); f = -1; }
+  if (f >= 0) futimes(f, NULL);   // (usado: los que llevan un mes sin usarse se borran, en abrir_steam.sh)
+  else f = guardar_parte(archivo, fd, n, pos);
+  if (f < 0) return pread(fd, a, n, pos);
+  void* p = mmap(a, n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE, f, 0);
+  close(f);
+  return p == a ? (ssize_t) n : pread(fd, a, n, pos);
+}
+DYLD_INTERPOSE(vrmin_pread, pread)
+
 __attribute__((constructor)) static void al_cargar(void) {
   llenar();
   if (getenv("VRMIN_DIAG")) fprintf(stderr, "[arreglo cargado]\n");

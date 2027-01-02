@@ -73,6 +73,8 @@ final class BuiltinDim {
     /// nuevo, por ejemplo al cambiar al ultrawide, la pantalla no parpadea).
     private var want = false
     func dim(_ on: Bool) {
+        // (sin el permiso de Accesibilidad no se apaga: hay que poder aceptarlo en la Mac. Al aceptarlo, ver pointer)
+        if on && !MouseBridge.shared.trusted { return }
         lock.lock(); want = on; lock.unlock()
         if on { apply(true); return }
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { [self] in
@@ -257,7 +259,7 @@ final class MouseBridge {
     private var winID: UInt32 = 0
     private var landing: (window: UInt32, point: CGPoint, until: Double)?
     private var bounds: CGRect { CGDisplayBounds(mainID == 0 ? CGMainDisplayID() : mainID) }
-    private var tap: CFMachPort?
+    private var tap: CFMachPort?, retrying = false
     private var pendX = 0.0, pendY = 0.0, flushing = false
     /// VRmin OS: el monitor virtual (0 = no hay). La Mac lo acomoda pegado a su pantalla como en el visor: entre esas
     /// dos el mouse pasa directo, como en una Mac con dos pantallas (pasando por el visor, el espacio entre las dos es
@@ -266,10 +268,38 @@ final class MouseBridge {
     /// (el visor avisa si hay una ventana entre las dos: ahí el mouse sale al visor, para pasar por ella)
     var direct = true
 
+    /// ¿Tiene el permiso de Accesibilidad? Sin él no se sabe adónde va el puntero, así que el visor no lo puede dibujar: va en
+    /// el video, y la pantalla de la Mac no se apaga (ahí es donde hay que aceptarlo). ready avisa cuando se sabe, y otra vez al
+    /// aceptarlo: no hace falta cerrar nada.
+    private var allowed = false, asked = false
+    var trusted: Bool { lock.lock(); defer { lock.unlock() }; return allowed }
+    var ready: (Bool) -> Void = { _ in }
+    func askPermission() {
+        lock.lock(); let first = !asked; asked = true; lock.unlock()
+        guard first, !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) else { return }
+        print("[mouse] Falta el permiso de Accesibilidad: macOS lo está pidiendo en la Mac")
+        // (desde macOS 27.3 el cartel no siempre sale, y la app se elige a mano de una lista: se abre esa lista)
+        if Self.macOS(27), let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(u) }
+    }
+    private static func macOS(_ major: Int, _ minor: Int = 0) -> Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0))
+    }
+    /// Cómo se da el permiso: el mismo cambió de nombre en macOS 27.0 y otra vez en 27.3 (ahí «Accesibilidad» es otra cosa)
+    private static var howTo: String {
+        if macOS(27, 3) {
+            return tr("Para usar el mouse en el visor: en la Mac, Ajustes del Sistema → Privacidad y seguridad → «System & App Protection Override» → + → VRmin Host, y elegí «Override System Protections» (con «Choose Apps» no alcanza). Si no anda enseguida, cerrá y abrí VRmin Host.",
+                      "To use the mouse in the headset: on your Mac, System Settings → Privacy & Security → System & App Protection Override → + → VRmin Host, then pick “Override System Protections” (“Choose Apps” isn't enough). If it doesn't work right away, quit and reopen VRmin Host.")
+        }
+        let name = macOS(27) ? "«Device Control and Data Access»" : "Accesibilidad"
+        return tr("Para usar el mouse en el visor: en la Mac, Ajustes del Sistema → Privacidad y seguridad → \(name) → activá VRmin Host",
+                  "To use the mouse in the headset: on your Mac, System Settings → Privacy & Security → \(macOS(27) ? "Device Control and Data Access" : "Accessibility") → turn on VRmin Host")
+    }
+
     func setActive(_ on: Bool, display: CGDirectDisplayID) {
         DispatchQueue.main.async { [self] in
             lock.lock(); active = on; mainID = display; let wasVR = inVR; lock.unlock()
-            if !on && wasVR { back(u: 0.5, v: 0.5) }
+            // (al visor también se le dice: si no, seguía creyendo que lo tenía)
+            if !on && wasVR { send("{\"type\":\"vmouse\",\"off\":true}"); back(u: 0.5, v: 0.5) }
             if on { ensureTap() }
         }
     }
@@ -279,7 +309,7 @@ final class MouseBridge {
     func resyncDesktop(_ display: CGDirectDisplayID) {
         DispatchQueue.main.async { [self] in
             lock.lock()
-            let here = active && mainID == display && !inVR && monID == 0 && winID == 0
+            let here = active && allowed && mainID == display && !inVR && monID == 0 && winID == 0
             lock.unlock()
             guard here, let point = CGEvent(source: nil)?.location else { return }
             let b = bounds
@@ -306,7 +336,13 @@ final class MouseBridge {
     }
 
     private func ensureTap() {
-        guard tap == nil else { return }
+        if let t = tap {
+            if !CGEvent.tapIsEnabled(tap: t) { CGEvent.tapEnable(tap: t, enable: true) }
+            if CGEvent.tapIsEnabled(tap: t) { return }
+            // (sacaron el permiso y quizá lo volvieron a dar: ese ya no sirve, hace falta uno nuevo)
+            CFMachPortInvalidate(t); tap = nil
+            lock.lock(); allowed = false; lock.unlock()
+        }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
                                     .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel, .keyDown, .keyUp]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
@@ -316,13 +352,26 @@ final class MouseBridge {
         }
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                         eventsOfInterest: mask, callback: cb, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            problem = tr("Para pasar el mouse al visor: Ajustes del Sistema → Privacidad y seguridad → Accesibilidad → activá VRmin Host",
-                         "To move the mouse into the headset: System Settings → Privacy & Security → Accessibility → turn on VRmin Host")
-            print("[mouse] No se pudo escuchar el mouse (falta el permiso de Accesibilidad)")
+            if problem.isEmpty {
+                problem = Self.howTo
+                print("[mouse] No se pudo escuchar el mouse (falta el permiso de Accesibilidad): el puntero va en el video y la pantalla de la Mac queda prendida")
+                askPermission()
+                ready(false)
+            }
+            // (mientras la Mac se vea en el visor, se prueba cada segundo: apenas lo aceptás, anda)
+            guard !retrying else { return }
+            retrying = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+                retrying = false
+                lock.lock(); let on = active; lock.unlock()
+                if on { ensureTap() }
+            }
             return
         }
         tap = t
         problem = ""
+        lock.lock(); allowed = true; lock.unlock()
+        ready(true)
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
         print("[mouse] Listo: el mouse puede pasar de la Mac al visor por los bordes")
@@ -1753,7 +1802,7 @@ final class Foveator {
     struct QuadVertex { var pos: SIMD4<Float>; var uv: SIMD2<Float>; var pad: SIMD2<Float> }
     /// (siempre: también agranda con MetalFX la imagen del juego dibujada más chica y la ubica si se recortó el campo de visión)
     static let shared: Foveator? = Foveator()
-    let dev: MTLDevice, queue: MTLCommandQueue, pipe: MTLRenderPipelineState, copyPipe: MTLRenderPipelineState, quadPipe: MTLRenderPipelineState, lut: MTLTexture
+    let dev: MTLDevice, queue: MTLCommandQueue, pipe: MTLRenderPipelineState, directPipe: MTLRenderPipelineState, copyPipe: MTLRenderPipelineState, quadPipe: MTLRenderPipelineState, lut: MTLTexture
     let cache: CVMetalTextureCache
     private var src: MTLTexture?
     init?() {
@@ -1808,6 +1857,31 @@ final class Foveator {
             float u = (float(eye) + clamp(sx, hx, 1.0 - hx)) * 0.5;
             return src.sample(smp, float2(u, sy), level(lod));
         }
+        // lo mismo, leyendo directo la imagen de cada ojo (sin la imagen completa ni sus copias reducidas)
+        // r: dónde va cada ojo dentro de su imagen completa (x, y, ancho, alto, en 0..1); lo de afuera es negro
+        fragment float4 fdirect(FO in [[stage_in]], texture2d<float> left [[texture(0)]], texture2d<float> right [[texture(1)]],
+                                texture2d<float, access::read> lut [[texture(2)]],
+                                constant float4 &p [[buffer(0)]], constant float4 *r [[buffer(1)]]) {
+            float2 g = in.pos.xy;
+            uint eye = g.x >= p.x ? 1u : 0u;
+            float ex = (g.x - float(eye) * p.x) / p.x, ey = g.y / p.y;
+            float dx, dy;
+            float sx = lutAt(lut, ex, eye, dx), sy = lutAt(lut, ey, 2u, dy);
+            float4 q = r[eye];
+            float2 uv = (float2(sx, sy) - q.xy) / q.zw;
+            if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);
+            // lo que tapa este punto en la imagen: donde es más de un píxel (el borde), el promedio de cuatro lecturas
+            float2 size = eye == 0u ? float2(left.get_width(), left.get_height()) : float2(right.get_width(), right.get_height());
+            float2 f = float2(dx / p.x, dy / p.y) / q.zw;
+            float2 o = 0.25 * f * saturate(f * size - 1.0);
+            constexpr sampler smp(filter::linear, address::clamp_to_edge);
+            float4 c = float4(0.0);
+            for (int i = 0; i < 4; i++) {
+                float2 at = uv + o * float2((i & 1) == 0 ? -1.0 : 1.0, (i & 2) == 0 ? -1.0 : 1.0);
+                c += eye == 0u ? left.sample(smp, at, level(0.0)) : right.sample(smp, at, level(0.0));
+            }
+            return float4(c.rgb * 0.25, 1.0);
+        }
         """
         do {
             let lib = try d.makeLibrary(source: code, options: nil)
@@ -1816,6 +1890,8 @@ final class Foveator {
             pd.fragmentFunction = lib.makeFunction(name: "ffov")
             pd.colorAttachments[0].pixelFormat = .bgra8Unorm
             pipe = try d.makeRenderPipelineState(descriptor: pd)
+            pd.fragmentFunction = lib.makeFunction(name: "fdirect")
+            directPipe = try d.makeRenderPipelineState(descriptor: pd)
             let cd = MTLRenderPipelineDescriptor()
             cd.vertexFunction = lib.makeFunction(name: "cvert")
             cd.fragmentFunction = lib.makeFunction(name: "fcopy")
@@ -1868,6 +1944,24 @@ final class Foveator {
         e.setFragmentTexture(lut, index: 1)
         var p = SIMD4<Float>(Float(W / 2), Float(H), Float(s.width / 2), Float(s.height))
         e.setFragmentBytes(&p, length: 16, index: 0)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        e.endEncoding()
+    }
+    /// De la imagen de cada ojo a la codificada, sin pasos intermedios (menos trabajo para la GPU, que es la del juego)
+    /// rects: dónde va cada ojo dentro de su imagen completa (0..1)
+    private func warpDirect(_ cb: MTLCommandBuffer, _ eyes: [MTLTexture], rects: [SIMD4<Float>], into dst: MTLTexture) {
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = dst
+        rp.colorAttachments[0].loadAction = .dontCare
+        rp.colorAttachments[0].storeAction = .store
+        guard let e = cb.makeRenderCommandEncoder(descriptor: rp) else { return }
+        e.setRenderPipelineState(directPipe)
+        e.setFragmentTexture(eyes[0], index: 0)
+        e.setFragmentTexture(eyes[1], index: 1)
+        e.setFragmentTexture(lut, index: 2)
+        var p = SIMD4<Float>(Float(W / 2), Float(H), Float(EYE), Float(SH)), r = rects
+        e.setFragmentBytes(&p, length: 16, index: 0)
+        e.setFragmentBytes(&r, length: 32, index: 1)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         e.endEncoding()
     }
@@ -1960,7 +2054,6 @@ final class Foveator {
     private func warpCore(ew: Int, eh: Int, store: MTLPixelFormat, view: MTLPixelFormat, inMode: MTLStorageMode, rects: [SIMD4<Float>], into pb: CVPixelBuffer,
                           quads: [(MTLTexture, GameQuad)] = [], onFilled: (() -> Void)? = nil, fill: (MTLCommandBuffer, Int, MTLTexture) -> Void) -> Bool {
         let fmt = view
-        guard let full = source(SW, SH, .bgra8Unorm) else { fail("no se pudo crear la imagen completa"); return false }
         var cvt: CVMetalTexture?
         let cr = CVMetalTextureCacheCreateTextureFromImage(nil, cache, pb, nil, .bgra8Unorm, W, H, 0, &cvt)
         guard let c = cvt, let dst = CVMetalTextureGetTexture(c) else { fail("la imagen a codificar no se pudo usar en la GPU (\(cr))"); return false }
@@ -1968,18 +2061,24 @@ final class Foveator {
         // antes de que termine el resto)
         guard let cbFill = queue.makeCommandBuffer(), let cb = queue.makeCommandBuffer() else { fail("sin buffer de comandos"); return false }
         var draw: [(MTLTexture, MTLViewport)] = []
+        var placed: [SIMD4<Float>] = []   // (lo mismo que los viewports, en 0..1 de la imagen de cada ojo)
         for e in 0..<2 {
             let r = rects[e]
             let tx = Int((r.x * Float(EYE)).rounded()), ty = Int((r.y * Float(SH)).rounded())
             let tw = max(16, Int((r.z * Float(EYE)).rounded())), th = max(16, Int((r.w * Float(SH)).rounded()))
-            guard let inStore = tex(ew, eh, store, store == view ? [.shaderRead] : [.shaderRead, .pixelFormatView], inMode, reuse: eyeIn[e]) else { fail("no se pudo crear la imagen del ojo"); return false }
+            // Algunos juegos cambian de resolución a cada rato (Half-Life: Alyx): con MetalFX la imagen de entrada queda del
+            // tamaño más grande que se vio y se usa solo la parte que trae cada cuadro, así no hay que rehacer nada
+            let enlarge = (tw > ew + 8 || th > eh + 8) && MTLFXSpatialScalerDescriptor.supportsDevice(dev)
+            var iw = ew, ih = eh
+            if enlarge, let t = eyeIn[e], t.width <= max(tw, ew), t.height <= max(th, eh) { iw = max(ew, t.width); ih = max(eh, t.height) }
+            guard let inStore = tex(iw, ih, store, store == view ? [.shaderRead] : [.shaderRead, .pixelFormatView], inMode, reuse: eyeIn[e]) else { fail("no se pudo crear la imagen del ojo"); return false }
             eyeIn[e] = inStore
             fill(cbFill, e, inStore)
             if store != view && (eyeView[e] == nil || eyeView[e]?.parent !== inStore) { eyeView[e] = inStore.makeTextureView(pixelFormat: view) }
             guard let inT = store == view ? inStore : eyeView[e] else { fail("no se pudo leer la imagen del ojo"); return false }
             var use: MTLTexture = inT
             // Más chico de lo que va en pantalla: MetalFX lo agranda (mejor que estirarlo)
-            if tw > ew + 8 || th > eh + 8, let sc = scaler(ew, eh, tw, th, fmt),
+            if enlarge, let sc = scaler(iw, ih, tw, th, fmt),
                let up = tex(tw, th, fmt, sc.outputTextureUsage.union([.shaderRead, .renderTarget]), .private, reuse: eyeUp[e]) {
                 eyeUp[e] = up
                 sc.colorTexture = inT
@@ -1987,27 +2086,32 @@ final class Foveator {
                 sc.inputContentWidth = ew; sc.inputContentHeight = eh
                 sc.encode(commandBuffer: cb)
                 use = up
-                let msg = "\(ew)x\(eh) → \(tw)x\(th)"
+                let msg = "\(tw)x\(th)"   // (una vez: el tamaño de entrada puede cambiar en cada cuadro)
                 if msg != loggedUp { loggedUp = msg; print("[juego] Escala de render: el juego dibuja \(ew)x\(eh) por ojo y MetalFX lo agranda a \(tw)x\(th)") }
             }
+            placed.append(SIMD4<Float>(Float(tx) / Float(EYE), Float(ty) / Float(SH), Float(tw) / Float(EYE), Float(th) / Float(SH)))
             draw.append((use, MTLViewport(originX: Double(e * EYE + tx), originY: Double(ty), width: Double(tw), height: Double(th), znear: 0, zfar: 1)))
         }
         if let onFilled { cbFill.addCompletedHandler { _ in onFilled() } }
         cbFill.commit()   // (antes que cb: la GPU los hace en ese orden)
-        // La imagen completa de los dos ojos (negro donde el campo de visión se recortó)
-        let rp = MTLRenderPassDescriptor()
-        rp.colorAttachments[0].texture = full
-        rp.colorAttachments[0].loadAction = .clear
-        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        rp.colorAttachments[0].storeAction = .store
-        if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
-            enc.setRenderPipelineState(copyPipe)
-            for (t, vp) in draw {
-                enc.setViewport(vp)
-                enc.setFragmentTexture(t, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            }
-            if !quads.isEmpty {   // los paneles flotantes, proyectados en cada ojo (en su rectángulo)
+        if quads.isEmpty {
+            warpDirect(cb, draw.map { $0.0 }, rects: placed, into: dst)
+        } else {
+            guard let full = source(SW, SH, .bgra8Unorm) else { fail("no se pudo crear la imagen completa"); return false }
+            // La imagen completa de los dos ojos (negro donde el campo de visión se recortó)
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = full
+            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                enc.setRenderPipelineState(copyPipe)
+                for (t, vp) in draw {
+                    enc.setViewport(vp)
+                    enc.setFragmentTexture(t, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                // los paneles flotantes, proyectados en cada ojo (en su rectángulo)
                 enc.setRenderPipelineState(quadPipe)
                 for (e, (_, vp)) in draw.enumerated() {
                     enc.setViewport(vp)
@@ -2024,10 +2128,10 @@ final class Foveator {
                         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
                     }
                 }
+                enc.endEncoding()
             }
-            enc.endEncoding()
+            warp(cb, full, into: dst)
         }
-        warp(cb, full, into: dst)
         cb.commit()
         cb.waitUntilCompleted()
         withExtendedLifetime(c) { }
@@ -2095,21 +2199,81 @@ var DESK_MAX_W = 2560, DESK_FPS = 60, DESK_MBPS = 20
 var DESK_AUDIO = 0   // sonido de la Mac fuera de los juegos: 0 solo en la Mac, 1 solo en el visor, 2 en los dos
 let SERVER_PORT = UInt16(env["RENDER_PORT"] ?? "") ?? 9000
 let GAME_PORT = UInt16(env["GAME_PORT"] ?? "") ?? 9002
-/// True when the app selected the GPTK 3 engine (motor_activo in the data folder holds "gptk3").
-func gptk3Active() -> Bool {
-    guard let dir = env["QVB_DATA"], !dir.isEmpty,
-          let text = try? String(contentsOfFile: dir + "/motor_activo", encoding: .utf8) else { return false }
-    return text.trimmingCharacters(in: .whitespacesAndNewlines) == "gptk3"
-}
-/// The engine this renderer was started for (the app restarts the renderer when the engine changes).
-let engineGPTK3 = gptk3Active()
+
 
 // MARK: - Estado compartido
 struct EyeView { var proj: simd_float4x4; var view: simd_float4x4 }
 struct Pose { var id: UInt32; var eyes: [EyeView] }
 
+// Like Obelisk FX's adaptive streaming, but the TLS link exposes queue depth,
+// not UDP loss. Count persistent backlog, never a single large key frame.
+struct GameRate {
+    let ceiling: Int
+    private(set) var target: Int
+    private var since: UInt64?
+    private var previous: UInt64?
+    private var busy = 0, samples = 0, clean = 0
+    init(_ ceiling: Int) { self.ceiling = ceiling; target = ceiling }
+
+    static func congested(_ bytes: Int, _ target: Int) -> Bool { bytes > max(64000, target / 100) }
+
+    mutating func sample(bytes: Int, now: UInt64) {
+        if let last = previous, now &- last > 2_000_000_000 { self = GameRate(ceiling) }
+        previous = now
+        if since == nil { since = now }
+        samples += 1
+        // At least 80 ms of traffic at the current rate, with a floor for small streams.
+        if Self.congested(bytes, target) { busy += 1 }
+        guard let start = since, now &- start >= 500_000_000 else { return }
+        defer { since = now; samples = 0; busy = 0 }
+        guard samples >= 5 else { clean = 0; return }
+        if busy * 3 >= samples {
+            target = max(min(ceiling, max(4_000_000, ceiling / 3)), target * 4 / 5)
+            clean = 0
+        } else if busy * 10 <= samples {
+            clean += 1
+            if clean >= 4 {
+                target = min(ceiling, target + max(500_000, ceiling / 12))
+                clean = 0
+            }
+        } else { clean = 0 }
+    }
+}
+
+// One stable sample per second for the existing HUD. Backlog is bytes still
+// waiting for the Mac sender, not round-trip latency or packet loss.
+struct GameBacklog {
+    private var start: UInt64?
+    private var previous: UInt64?
+    private var busy = 0, samples = 0, peak = 0, skipped = 0
+    private var report = [String: Int]()
+    mutating func add(bytes: Int, target: Int, now: UInt64, discarded: Bool) {
+        if let previous, now &- previous > 2_000_000_000 { self = GameBacklog() }
+        previous = now
+        if start == nil { start = now }
+        samples += 1
+        peak = max(peak, bytes)
+        if GameRate.congested(bytes, target) { busy += 1 }
+        if discarded { skipped += 1 }
+        guard let start, now &- start >= 1_000_000_000 else { return }
+        report = ["targetKbps": target / 1000, "queueKiB": peak / 1024,
+                  "networkSkips": skipped, "networkBusy": samples >= 5 && busy * 3 >= samples ? 1 : 0]
+        self.start = now
+        samples = 0; busy = 0; skipped = 0; peak = 0
+    }
+    func snapshot(_ now: UInt64) -> [String: Int] {
+        guard let previous, now &- previous <= 2_000_000_000 else { return [:] }
+        return report
+    }
+}
+
 final class Shared {
     private let lock = NSLock()
+    private var _gameRate = BITRATE
+    var gameRate: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _gameRate }
+        set { lock.lock(); _gameRate = newValue; lock.unlock() }
+    }
     private var _pose: Pose?
     private var _forceKey = true
     private var _inFlight = 0
@@ -2247,6 +2411,8 @@ final class Encoder {
     // Las entregas de Metal y la recuperación de VideoToolbox llegan por colas distintas.
     private let sessionLock = NSLock()
     private var session: VTCompressionSession!
+    private var appliedRate = BITRATE
+    private var nextRateCheck: UInt64 = 0
     private let link: Link
     private let shared: Shared
 
@@ -2333,7 +2499,8 @@ final class Encoder {
         // Menos espera por cuadro: velocidad antes que calidad (la calidad la da la tasa de bits) y sin modo de ahorro
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue, quiet: true)
         set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse, quiet: true)
-        set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: BITRATE))
+        appliedRate = shared.gameRate
+        set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: appliedRate))
         set(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: FPS))
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: FPS * 2))
         VTCompressionSessionPrepareToEncodeFrames(session)
@@ -2362,6 +2529,16 @@ final class Encoder {
         }
         defer { sessionLock.unlock() }
         guard let session else { shared.endFrame(); return }
+        if encT >= nextRateCheck {
+            nextRateCheck = encT + 250_000_000
+            let requested = shared.gameRate
+            if requested != appliedRate {
+                if set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: requested)) {
+                    appliedRate = requested
+                    print("[quest] Video del juego: \(requested / 1000) kbps (máximo \(BITRATE / 1000))")
+                } else { nextRateCheck = encT + 5_000_000_000 }
+            }
+        }
         let st = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: props, infoFlagsOut: nil
@@ -2723,36 +2900,16 @@ final class GameProfiles {
                 g.vive ?? (GameProfiles.viveByDefault.contains(key) ? true : a.vive ?? false))
     }
     func hasOwn(_ key: String) -> Bool { lock.lock(); defer { lock.unlock() }; return !key.isEmpty && data[key] != nil }
-    /// The game that opened: by its Steam / game folder (the same key the app and the headset use in
-    /// perfiles_juegos.json), or by the name the runtime reports if no folder is found.
+    /// El juego que se abrió: por su carpeta (la misma clave que usan VRmin Host y el Quest) o, si no se encuentra, por el
+    /// nombre que da el juego
     func begin(app: String) {
-        // Real SteamVR opens before the game: its settings belong to the game jugar.sh is opening (lanzando.txt).
-        // For other games, lanzando.txt also works for non-Steam games or direct launches; steamFolder()
-        // recognises library paths with either backslashes or forward slashes.
-        let launch = GameProfiles.launchingFolder()
-        let steam = GameProfiles.steamFolder()
-        let key = (app == "SteamVR" ? (launch ?? steam) : (steam ?? launch)) ?? app
-        lock.lock()
-        reload()
-        // Games already saved under the runtime application name: carry their settings over to the folder key
-        // without overwriting values already chosen for that folder.
-        if key != app, let legacy = data[app] {
-            var p = data[key] ?? P()
-            if p.scale == nil { p.scale = legacy.scale }
-            if p.auto == nil { p.auto = legacy.auto }
-            if p.fovk == nil { p.fovk = legacy.fovk }
-            if p.index == nil { p.index = legacy.index }
-            if p.vive == nil { p.vive = legacy.vive }
-            if p.eye == nil { p.eye = legacy.eye }
-            if p.fps == nil { p.fps = legacy.fps }
-            if p.mbps == nil { p.mbps = legacy.mbps }
-            if p.fov == nil { p.fov = legacy.fov }
-            data[key] = p
-            save()
-            print("[game] Settings for \"\(app)\" moved to \"\(key)\"")
-        }
-        current = key; autoN = 0; autoFps = 0; autoGame = 0; autoSince = Date().timeIntervalSince1970
-        lock.unlock()
+        // (SteamVR real se abre antes que el juego: sus ajustes son los del juego que abrió jugar.sh, de lanzando.txt)
+        let key = app == "SteamVR" ? GameProfiles.launchingFolder() ?? GameProfiles.steamFolder() ?? app
+                                   : GameProfiles.steamFolder() ?? GameProfiles.launchingFolder() ?? app
+        lock.lock(); reload()
+        // (lo que se había guardado con el nombre del juego, cuando no se encontraba su carpeta, pasa a ella)
+        if key != app, app != "SteamVR", data[key] == nil, let old = data.removeValue(forKey: app) { data[key] = old; save() }
+        current = key; autoN = 0; autoFps = 0; autoGame = 0; autoSince = Date().timeIntervalSince1970; lock.unlock()
         let e = effective(key)
         lock.lock(); _activeK = e.fovk; lock.unlock()
         print("[juego] Ajustes de «\(key)»: escala \(Int(e.scale * 100)) %\(e.auto ? " (automática)" : ""), campo de visión \(Int(e.fovk * 100)) %\(e.index ? ", controles de Index" : "")\(e.vive ? ", controles de Vive" : "")")
@@ -2868,16 +3025,59 @@ final class GameProfiles {
         guard (try? p.run()) != nil else { return nil }
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit()
-        for l in out.split(separator: "\n") {
-            for (mark, sep) in [("steamapps\\common\\", "\\"), ("steamapps/common/", "/")] {
-                guard let r = l.range(of: mark, options: .caseInsensitive), let sc = sep.first else { continue }
+        // (abierto directo, sin Steam, la ruta es la de la Mac: con «/»)
+        for (mark, sep) in [("steamapps\\common\\", Character("\\")), ("steamapps/common/", Character("/"))] {
+            for l in out.split(separator: "\n") {
+                guard let r = l.range(of: mark, options: .caseInsensitive) else { continue }
                 let rest = l[r.upperBound...]
-                if let e = rest.firstIndex(of: sc) { return String(rest[..<e]) }
+                if let e = rest.firstIndex(of: sep), rest[..<e] != "SteamVR" { return String(rest[..<e]) }
             }
         }
         return nil
     }
 }
+
+// MARK: - VRmin frame transport
+// Voile reports Wine paths relative to the Linux guest. Resolve only VRS1
+// frame files in VRmin's dedicated guest, once per offer (never per frame).
+enum GameFrames {
+    static let guestRoot = "/home/user/prefix/"
+    static func framePath(_ raw: String, library: String) -> String? {
+        guard !raw.utf8.contains(0) else { return nil }
+        guard raw.hasPrefix(guestRoot) else { return raw }
+        let relative = String(raw.dropFirst(guestRoot.count))
+        guard relative.range(of: #"^drive_c/questvrbridge/cuadros_[0-9]{1,10}\.bin\z"#, options: .regularExpression) != nil,
+              library.hasPrefix("/") else { return nil }
+        let root = URL(fileURLWithPath: library).resolvingSymlinksInPath()
+        let host = root.appendingPathComponent("voile/VRChat/prefix")
+        let file = host.appendingPathComponent(relative)
+        guard file.resolvingSymlinksInPath().path == file.path else { return nil }
+        return file.path
+    }
+
+    static func map(_ raw: String, library: String, slot: Int, nonce: UInt32) -> UnsafeMutableRawPointer? {
+        // (the GPTK 3 runtime reserves up to 4096 per eye; the guest, 2560)
+        let most = raw.hasPrefix(guestRoot) ? 2560 * 2560 * 8 : 4096 * 4096 * 8
+        guard slot > 0, slot <= most, nonce != 0,
+              let path = framePath(raw, library: library) else { return nil }
+        let fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        let total = 64 + slot * 3
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_uid == geteuid(), info.st_size >= total,
+              let ptr = mmap(nil, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
+              ptr != MAP_FAILED else { return nil }
+        let hdr = ptr.assumingMemoryBound(to: UInt32.self)
+        guard hdr[0] == 0x31535256, hdr[1] == nonce, hdr[3] == 3, hdr[4] == UInt32(slot) else {
+            munmap(ptr, total)
+            return nil
+        }
+        return ptr
+    }
+}
+// MARK: - End VRmin frame transport
 
 // MARK: - Conexión con el juego (runtime OpenXR dentro de GameHub)
 final class GameLink {
@@ -2999,6 +3199,7 @@ final class GameLink {
                 }
             }
             if r != 0 || listen(ls, 8) != 0 { print("ERROR: no se pudo abrir el puerto \(port) para el juego"); return }
+            print("[VRmin] GAME_PORT_READY")
             while true {
                 setAcceptStage("esperando")
                 let c = accept(ls, nil, nil)
@@ -3100,7 +3301,7 @@ final class GameLink {
         var hdr = [UInt8](repeating: 0, count: 4)
         // Memoria compartida con el runtime (archivo mapeado): los cuadros no pasan por la red
         var shm: UnsafeMutableRawPointer? = nil
-        var shmLen = 0, shmSlot = 0
+        var shmLen = 0, shmSlot = 0, firstGuestFrame = false
         var shmBuf: MTLBuffer? = nil   // (la misma memoria compartida, vista por la GPU)
         var gpuTex: [MTLTexture] = []   // copia directa: las texturas compartidas del juego (una por lugar)
         defer { if let m = shm { munmap(m, shmLen) } }
@@ -3124,6 +3325,7 @@ final class GameLink {
             case 9:
                 // El runtime dice qué juego es: se le mandan sus ajustes (resolución, campo de visión, controles de Index)
                 let app = String(decoding: buf[1..<n], as: UTF8.self)
+                Perf.shared.beginRuntime()
                 GameProfiles.shared.begin(app: app)
                 sendTo(fd, Data(GameProfiles.shared.configLine(fps: halfRate ? FPS / 2 : FPS, hello: true).utf8))
                 if app == "SteamVR" { lock.lock(); steamVRFd = fd; lock.unlock(); sendSteamVR() }
@@ -3139,14 +3341,12 @@ final class GameLink {
                 let path = String(decoding: buf[9..<n], as: UTF8.self)
                 shmBuf = nil
                 if let m = shm { munmap(m, shmLen); shm = nil }
-                let f = open(path, O_RDWR)
-                if f < 0 { print("[juego] Memoria compartida: no pude abrir \(path)"); break }
                 let total = 64 + slot * 3
-                let m = mmap(nil, total, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0)
-                close(f)
-                guard let mm = m, mm != MAP_FAILED else { print("[juego] Memoria compartida: mmap falló"); break }
-                let h = mm.assumingMemoryBound(to: UInt32.self)
-                if h[0] == 0x31535256 && h[1] == nonce {
+                let guest = path.hasPrefix(GameFrames.guestRoot)
+                if let mm = GameFrames.map(path, library: env["QVB_DATA"] ?? "", slot: slot, nonce: nonce) {
+                    let h = mm.assumingMemoryBound(to: UInt32.self)
+                    firstGuestFrame = guest
+                    if guest { print("[Voile] VRS1") }
                     shm = mm; shmLen = total; shmSlot = slot
                     let page = Int(getpagesize()), rounded = (total + page - 1) / page * page
                     shmBuf = Foveator.shared?.dev.makeBuffer(bytesNoCopy: mm, length: rounded, options: .storageModeShared, deallocator: nil)
@@ -3157,12 +3357,11 @@ final class GameLink {
                     h[2] = nonce   // confirmación: el runtime pasa a usarla
                     print("[juego] Memoria compartida activa (los cuadros ya no pasan por la red)")
                 } else {
-                    munmap(mm, total)
-                    print("[juego] Memoria compartida: el archivo no coincide; sigue por la red")
+                    print(guest ? "[Voile] TCP" : "[juego] Memoria compartida no disponible. Se mantiene TCP.")
                 }
             case 6, 12:
                 // Cuadro listo en la memoria compartida (12: con paneles flotantes después de la imagen)
-                guard n >= (buf[0] == 12 ? 12 : 10), let m = shm else { break }
+                guard n >= (buf[0] == 12 ? 12 : 11), let m = shm else { break }
                 let slot = Int(buf[1])
                 guard slot < 3 else { break }
                 let state = (m + 32 + slot * 4).assumingMemoryBound(to: Int32.self)
@@ -3170,7 +3369,11 @@ final class GameLink {
                 let ew = Int(buf[7]) << 8 | Int(buf[8]), eh = Int(buf[9]) << 8 | Int(buf[10])
                 let poseId = UInt32(buf[2]) << 24 | UInt32(buf[3]) << 16 | UInt32(buf[4]) << 8 | UInt32(buf[5])
                 let nq = buf[0] == 12 ? Int(buf[11]) : 0
-                if ew * 2 * eh * 4 <= shmSlot {
+                if ew > 0, eh > 0, ew * 2 * eh * 4 <= shmSlot {
+                    if firstGuestFrame {
+                        firstGuestFrame = false
+                        print("[Voile] FRAME \(ew)x\(eh)")
+                    }
                     setStage("esperando turno")
                     frameLock.lock()
                     setStage("procesando imagen")
@@ -4143,8 +4346,9 @@ struct LobbyQuad { var corners: [SIMD4<Float>]; let texture: MTLTexture }
 @available(macOS 13.0, *)
 final class DesktopCapture: NSObject, SCStreamOutput {
     private var currentConfig:SCStreamConfiguration?
-    func refreshRate() {
+    func refreshRate(limit: Int? = nil) {
         lock.lock()
+        if let limit { maxFPS = limit }
         guard let s=stream, let cfg=currentConfig, !stopped else {lock.unlock();return}
         cfg.minimumFrameInterval=CMTime(value:1,timescale:CMTimeScale(min(maxFPS,DESK_FPS)))
         lock.unlock()
@@ -4152,8 +4356,20 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             if let error { print("[escritorio] FPS: "+error.localizedDescription) }
         }
     }
+    /// El puntero, adentro del video o no. Mientras la captura arranca, macOS ignora el cambio sin dar error (se veían dos
+    /// punteros): se anota, y se aplica apenas arrancó
+    func showCursor(_ on: Bool) {
+        lock.lock()
+        cursor = on
+        guard started, let s = stream, let cfg = currentConfig, !stopped, cfg.showsCursor != on else { lock.unlock(); return }
+        cfg.showsCursor = on
+        lock.unlock()
+        s.updateConfiguration(cfg) { error in
+            if let error { print("[escritorio] Puntero: " + error.localizedDescription) }
+        }
+    }
     private var stream: SCStream?
-    private var stopped = false
+    private var stopped = false, started = false
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private(set) var bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -4237,21 +4453,24 @@ final class DesktopCapture: NSObject, SCStreamOutput {
             }
             cfg.pixelFormat = self.yuv ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
             if self.yuv { cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2 }
-            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(self.maxFPS, DESK_FPS)))
-            cfg.showsCursor = self.cursor
+
             cfg.queueDepth = 3   // (lo mínimo: menos cuadros esperando, menos demora)
+            lock.lock()
+            defer { lock.unlock() }
+            guard !stopped else { return }
+            cfg.showsCursor = cursor
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(self.maxFPS, DESK_FPS)))
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: cfg, delegate: nil)
             do {
                 try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
             } catch { print("[escritorio] Error: \(error.localizedDescription)"); return }
             bounds = CGDisplayBounds(d.displayID)
-            lock.lock()
-            guard !stopped else { lock.unlock(); return }
-            defer { lock.unlock() }
             stream = s; currentConfig=cfg
             s.startCapture { e in
-                if let e { print("[escritorio] No arrancó la captura: \(e.localizedDescription)") }
-                else { print("[escritorio] Mostrando el escritorio de la Mac en el visor") }
+                if let e { print("[escritorio] No arrancó la captura: \(e.localizedDescription)"); return }
+                print("[escritorio] Mostrando el escritorio de la Mac en el visor")
+                self.lock.lock(); self.started = true; let on = self.cursor; self.lock.unlock()
+                self.showCursor(on)
             }
         }
     }
@@ -5097,7 +5316,8 @@ final class WindowStream: NSObject, SCStreamOutput {
         encoder = DeskEncoder(send: send, streamId: id, bitrate: 12_000_000)
     }
 
-    private static func config(_ w: SCWindow) -> SCStreamConfiguration {
+    var limit = 60
+    private func config(_ w: SCWindow) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
         var scale = 2.0
         // (la escala de la pantalla donde está la ventana, no la de la principal: una ventana sacada al visor vive en la
@@ -5113,7 +5333,7 @@ final class WindowStream: NSObject, SCStreamOutput {
         // (VRmin OS: las ventanas, en BGRA: con 4:2:0, Finder —con sus partes translúcidas— se veía todo negro. Son más
         //  chicas que la pantalla: la diferencia de memoria casi no se nota)
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(60, DESK_FPS)))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(min(limit, DESK_FPS)))
         // (VRmin OS: sin el puntero: con dos ventanas en la pantalla escondida, el de una se veía también en la otra; el
         //  visor lo dibuja solo en la ventana donde está —ver CursorFeed—)
         cfg.showsCursor = false
@@ -5124,7 +5344,7 @@ final class WindowStream: NSObject, SCStreamOutput {
 
     func start(_ w: SCWindow) {
         size = w.frame.size
-        let s = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: Self.config(w), delegate: nil)
+        let s = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: config(w), delegate: nil)
         do { try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue) }
         catch { print("[ventanas] Error: \(error.localizedDescription)"); return }
         stream = s
@@ -5134,10 +5354,10 @@ final class WindowStream: NSObject, SCStreamOutput {
     private var lastFPS=0
     /// Si la ventana cambió de tamaño o de límite de FPS, la captura se adapta
     func update(_ w: SCWindow) {
-        guard let s = stream, abs(w.frame.width - size.width) > 1 || abs(w.frame.height - size.height) > 1 || lastFPS != min(60,DESK_FPS) else { return }
-        lastFPS=min(60,DESK_FPS)
+        guard let s = stream, abs(w.frame.width - size.width) > 1 || abs(w.frame.height - size.height) > 1 || lastFPS != min(limit,DESK_FPS) else { return }
+        lastFPS=min(limit,DESK_FPS)
         size = w.frame.size
-        s.updateConfiguration(Self.config(w)) { _ in }
+        s.updateConfiguration(config(w)) { _ in }
     }
 
     func stop() { stream?.stopCapture(completionHandler: nil); stream = nil }
@@ -5491,7 +5711,6 @@ final class Lobby {
     private var deskAspect: Float = 16.0 / 9.0
     private var mouseDown = false
     private var lastMouse = CGPoint(x: -1, y: -1)
-    private var axWarned = false
     private let scriptDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
     private let dataDir = env["QVB_DATA"] ?? ""
     private let listW: Float = 0.8, listH: Float = 1.0
@@ -5501,6 +5720,7 @@ final class Lobby {
 
     // App nativa del Quest: los paneles viajan aparte (nítidos) en vez de dibujarse en el video
     var isNative: () -> Bool = { false }
+    var networkStats: () -> [String: Int] = { [:] }
     var sendNative: (Data) -> Void = { _ in }
     private var resend = true
     private var lastPanels = ""
@@ -5517,6 +5737,8 @@ final class Lobby {
     var uiInHeadset = false   // sala VR con el menú y las ventanas dibujados por el Quest
     private var last2D = ""
     private var last2DAt: UInt64 = 0
+    private var liveVR = [String:Bool]()
+    private var liveReadAt: UInt64 = 0
     private var tick2DAt: UInt64 = 0
     private var inGame = false   // hay un juego VR abierto: el escritorio no se captura (ahorra Mac y Wi-Fi)
     // Para el indicador de rendimiento del Quest: qué juego está abierto y qué Mac es
@@ -5597,6 +5819,8 @@ final class Lobby {
                     for stream in winStreams.values { (stream as? WindowStream)?.stop() }
                     winStreams.removeAll()
                 } else {
+                    for id in overlays { refreshOverlay(id) }
+                    overlays.removeAll()
                     let resume = suspendedDisplays
                     suspendedDisplays.removeAll()
                     for id in resume { startDisplay(id) }
@@ -5619,6 +5843,11 @@ final class Lobby {
         let now = DispatchTime.now().uptimeNanoseconds
         if now - tick2DAt < 200_000_000 { return }
         tick2DAt = now
+        if now &- liveReadAt >= 1_000_000_000 {
+            liveReadAt = now
+            if let data = try? Data(contentsOf: URL(fileURLWithPath:"live-vr.json")),
+               let fresh = try? JSONDecoder().decode([String:Bool].self, from:data) { liveVR = fresh }
+        }
         if !inGame && now-outputReadAt > 1_000_000_000 {
             outputLevel = macOutputVolume()
             outputReadAt = now
@@ -5626,7 +5855,7 @@ final class Lobby {
         nativeNow = isNative() && !uiInHeadset
         // Durante la partida se conserva la última lista y se actualiza al volver.
         if !inGame && now - lastScan > (games.isEmpty ? 1_000_000_000 : 5_000_000_000) { lastScan = now; scanGames() }
-        if !inGame && now - winScanAt > 2_000_000_000 {
+        if (!inGame || !overlays.isEmpty) && now - winScanAt > (inGame ? 5_000_000_000 : 2_000_000_000) {
             winScanAt = now; scanWindows()
             // Los nombres de las pantallas se leen en el hilo principal (así lo pide macOS)
             DispatchQueue.main.async {
@@ -5634,7 +5863,8 @@ final class Lobby {
                 self.queue.async { self.displays = l }
             }
         }
-        lock.lock(); let st = status; let b = busy; lock.unlock()
+        lock.lock(); var st = status; var b = busy; lock.unlock()
+        if !b, let chat = chatProgress(gameActive) { st = chat; b = true }
         var err = ""
         if #available(macOS 13.0, *), desktopOn, let c = capture as? DesktopCapture, let f = c.failed { err = f }
         if gameActive && now - gameScanAt > (gameName.isEmpty ? 3_000_000_000 : 30_000_000_000) {   // (ps, aparte: no frena este hilo)
@@ -5646,7 +5876,7 @@ final class Lobby {
             }
         }
         if !inGame { gameName = "" }
-        let obj: [String: Any] = ["type": "lobby2d", "launching": launchingInfo(gameActive) ?? NSNull(), "game": videoSession, "gameName": gameName, "macModel": macModel, "macChip": macChip, "busy": b, "status": st, "desk": desktopOn, "deskErr": err,
+        let obj: [String: Any] = ["type": "lobby2d", "liveVR": liveVR, "launching": launchingInfo(gameActive) ?? NSNull(), "game": videoSession, "gameName": gameName, "macModel": macModel, "macChip": macChip, "busy": b, "status": st, "desk": desktopOn, "deskErr": err,
                                   "depth3d": depth3D.enabled, "depthStatus": depth3D.statusText,
                                   "cfg": ["eye": GEN_EYE, "fps": GEN_FPS, "mbps": GEN_MBPS, "audioMac": env["VR_AUDIO_MAC"] == "1", "fov": GEN_FOV,   // (los generales)
                                           "codec": env["VR_CODEC"] ?? "hevc", "run": "\(EYE) · \(FPS) Hz · \(BITRATE / 1_000_000) Mbps",
@@ -5655,11 +5885,12 @@ final class Lobby {
                                           "deskAudio": DESK_AUDIO == 1 ? "quest" : DESK_AUDIO == 2 ? "both" : "mac"] as [String: Any],
                                   "games": games.map { g -> [String: Any] in
                                       var o: [String: Any] = ["id": g.id, "name": g.name, "vr": g.vr, "dir": g.dir]
+                                      if g.id == "438100", env["VR_VOILE"] == "1", chatMissingSetup() { o["warn"] = chatWarning() }
                                       if !g.icon.isEmpty { o["icon"] = g.icon }   // icono del .exe (juegos de fuera de Steam)
                                       return o
                                   },
                                   "monitor": monitor.displayID != 0, "ultrawide": wideAspect, "ultrawideErr": wideErr, "mouseErr": MouseBridge.shared.problem, "monitorErr": monErr, "displays": displays, "mainDisplay": mainDisplayInfo(), "torn": WindowTear.shared.tornIDs(), "deskDisplay": Self.displayBit | (deskDisplay == 0 ? CGMainDisplayID() : deskDisplay), "monitorId": monitor.displayID != 0 ? Self.displayBit | monitor.displayID : 0,
-                                  "outputLevel": outputLevel, "typing": !inGame && Typing.shared.active, "macHz": macHz(), "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot() : [String: Any](), "adv": GameProfiles.shared.state(),
+                                  "outputLevel": outputLevel, "typing": !inGame && Typing.shared.active, "macHz": macHz(), "vigia": Vigia.shared.on, "ll": linkLocalAddrs(), "perf": gameActive ? Perf.shared.snapshot().merging(networkStats()) { _, v in v } : [String: Any](), "adv": GameProfiles.shared.state(),
                                   "virtualMain": vrDesk.displayID != 0 && CGMainDisplayID() == vrDesk.displayID && (deskDisplay == 0 || deskDisplay == vrDesk.displayID),
                                   "windows": macWins.map { ["id": $0.id, "app": $0.app, "title": $0.title,
                                                            "w": Int($0.frame.width), "h": Int($0.frame.height)] as [String: Any] }]
@@ -5672,6 +5903,24 @@ final class Lobby {
     private var macWins: [MacWindow] = []
     private var scWins: [UInt32: AnyObject] = [:]
     private var winStreams: [UInt32: AnyObject] = [:]
+    // Only streams explicitly selected in the game menu may run over a game.
+    private var overlays = Set<UInt32>()
+    private func captureLimit(_ sid: UInt32) -> Int {
+        min(windowRates[sid] ?? 60, inGame ? 30 : 60)
+    }
+    private func refreshOverlay(_ sid: UInt32) {
+        guard #available(macOS 13.0, *) else { return }
+        let cap = captureLimit(sid)
+        if sid == VirtualMonitor.streamId {
+            (monCapture as? DesktopCapture)?.refreshRate(limit: cap)
+        } else if let display = dispStreams[sid]?.0 as? DesktopCapture {
+            display.refreshRate(limit: cap)
+        } else if let st = winStreams[sid] as? WindowStream {
+            st.limit = cap
+            if let w = scWins[sid] as? SCWindow { st.update(w) }
+        }
+    }
+    private var windowRates: [UInt32: Int] = [:]
     private var winScanAt: UInt64 = 0
     private var focusedWin: UInt32 = 0
     private var pendingWins: Set<UInt32> = []   // pedidas antes de tener la lista de ventanas
@@ -5728,7 +5977,7 @@ final class Lobby {
     private func startDisplay(_ sid: UInt32) {
         guard #available(macOS 13.0, *) else { return }
         guard !pausedDisplays.contains(sid) else { return }
-        if inGame { suspendedDisplays.insert(sid); return }
+        if inGame && !overlays.contains(sid) { suspendedDisplays.insert(sid); return }
         if let e = dispStreams[sid] { e.1.requestKey(); return }
         // (VRmin OS: una ventana sacada que todavía traés: su pantalla se crea al soltarla; hasta entonces, nada)
         if WindowTear.shared.isTorn(sid) && !WindowTear.shared.isPlaced(sid) {
@@ -5741,7 +5990,7 @@ final class Lobby {
         let torn = WindowTear.shared.isTorn(sid)
         c.streamId = sid
         // El cursor se compone en el visor. No codificar Finder al ritmo de la principal.
-        c.maxFPS = 60   // Pantallas secundarias y ventanas separadas
+        c.maxFPS = captureLimit(sid)   // Pantallas secundarias y ventanas separadas
         c.cursor = !torn   // (VRmin OS: en las ventanas sacadas, el puntero lo dibuja el visor)
         // (VRmin OS: una ventana sacada, recién cuando la app ya está adentro de su pantalla: antes se veía el escritorio vacío)
         c.needsKey = { enc.needsKey }
@@ -5929,7 +6178,7 @@ final class Lobby {
     }
 
     private func startMonCapture(tries: Int = 0) {
-        guard !inGame, !monitorPaused, monitor.displayID != 0 else { return }
+        guard (!inGame || overlays.contains(VirtualMonitor.streamId)), !monitorPaused, monitor.displayID != 0 else { return }
         guard #available(macOS 13.0, *) else { return }
         // (macOS tarda en poner la resolución pedida —un momento tiene otra, por ejemplo 1920 de ancho—: se espera a que
         //  la tenga antes de capturar; si se capturaba antes, la imagen quedaba con otra forma y se veía estirada)
@@ -5942,10 +6191,10 @@ final class Lobby {
         if let m = CGDisplayCopyDisplayMode(id) { print("[monitor] Se captura con la resolución que tiene: \(m.width)x\(m.height)\(want > 0 && m.width != want ? " (macOS no puso la pedida)" : "")") }
         (monCapture as? DesktopCapture)?.stop()
         let c = DesktopCapture()
-        c.maxFPS=60
+        c.maxFPS = captureLimit(VirtualMonitor.streamId)
         c.displayID = monitor.displayID
         c.streamId = VirtualMonitor.streamId
-        c.cursor = false   // (VRmin OS: el puntero lo dibuja el visor, como en la pantalla principal)
+        c.cursor = !MouseBridge.shared.trusted   // (VRmin OS: el puntero lo dibuja el visor, como en la pantalla principal)
         let enc = monEncoder!
         c.needsKey = { enc.needsKey }
         c.onFrame = { pb in enc.encode(pb) }
@@ -6051,6 +6300,8 @@ final class Lobby {
         for sid in Array(dispStreams.keys) { stopDisplay(sid) }
         for (_, st) in winStreams { (st as? WindowStream)?.stop() }
         winStreams = [:]
+        windowRates.removeAll()
+        overlays.removeAll()
         depth3D?.clearWindows()
     }
 
@@ -6093,9 +6344,10 @@ final class Lobby {
     }
 
     private func startWindow(_ sid: UInt32) {
-        if inGame { pendingWins.insert(sid); return }
+        if inGame && !overlays.contains(sid) { pendingWins.insert(sid); return }
         guard #available(macOS 13.0, *), winStreams[sid] == nil, let w = scWins[sid] as? SCWindow else { return }
         let st = WindowStream(id: sid, send: { [weak self] d in self?.sendNative(d) })
+        st.limit = captureLimit(sid)
         winStreams[sid] = st
         st.start(w)
         print("[ventanas] Mostrando en el Quest: \(w.owningApplication?.applicationName ?? "?") — \(w.title ?? "")")
@@ -6162,6 +6414,14 @@ final class Lobby {
             }
         case "macvolume":
             if !inGame, let level=m.u { outputLevel=macOutputVolume(level) }
+        case "winfps":
+            guard #available(macOS 13.0, *), let sid = m.id, sid != 0, let fps = m.fps,
+                  [0,15,30,60].contains(fps),
+                  sid == VirtualMonitor.streamId || dispStreams[sid] != nil || winStreams[sid] != nil ||
+                  pendingWins.contains(sid) || pausedDisplays.contains(sid) ||
+                  suspendedDisplays.contains(sid) || WindowTear.shared.isTorn(sid) else { return }
+            windowRates[sid] = fps == 0 ? nil : fps
+            refreshOverlay(sid)
         case "deskcfg":
             // Escritorio y ventanas: resolución máxima, cuadros por segundo y calidad
             let mw = min(max(m.maxw ?? DESK_MAX_W, 960), 3840), f = min(max(m.fps ?? DESK_FPS, 15), min(120, macHz())), mb = min(max(m.mbps ?? DESK_MBPS, 4), 80)
@@ -6218,8 +6478,17 @@ final class Lobby {
             last2D = ""
         case "wsize":
             if let sid = m.id, let w = m.w, let h = m.h { resizeFor(sid, qw: w, qh: h, shape: m.shape) }
+        case "overlayList":
+            if inGame {
+                scanWindows()
+                DispatchQueue.main.async {
+                    let list = self.displayList()
+                    self.queue.async { self.displays = list }
+                }
+            }
         case "winpause":
             guard #available(macOS 13.0, *), let sid = m.id else { return }
+            overlays.remove(sid)
             // Conservar la pantalla virtual y la posición de la app mientras se juega.
             if sid == VirtualMonitor.streamId {
                 monitorPaused = true
@@ -6232,6 +6501,10 @@ final class Lobby {
             }
         case "win":
             guard #available(macOS 13.0, *), let sid = m.id else { return }
+            if m.overlay == true && m.on == true { overlays.insert(sid) }
+            else { overlays.remove(sid) }
+            if m.on != true { windowRates[sid] = nil }
+            if m.on == true && m.overlay == true { pendingWins.remove(sid) }
             suspendedDisplays.remove(sid)
             pausedDisplays.remove(sid)
             if sid == VirtualMonitor.streamId && m.on == true { monitorPaused = false }
@@ -6272,7 +6545,7 @@ final class Lobby {
             let p = CGPoint(x: fr.minX + CGFloat(min(max(u, 0), 1)) * fr.width, y: fr.minY + CGFloat(min(max(v, 0), 1)) * fr.height)
             postMouse(p, down: m.down, scroll: m.scroll ?? 0)
         case "launch":
-            if let id = m.game, let g = games.first(where: { $0.id == id }) { launch(g) }
+            if let id = m.game, let g = games.first(where: { $0.id == id }) { launch(g, force: m.force == true) }
         case "report":     // «Algo anda mal» en el Quest: VRmin Host junta los registros
             print("[reporte] pedido desde el visor")
         case "quitgame":   // desde el menú del juego en el Quest: cerrar solo el juego
@@ -6472,7 +6745,8 @@ final class Lobby {
                 var vr = true
                 if let dd = try? Data(contentsOf: URL(fileURLWithPath: dataDir + "/perfiles/detectado/\(id).json")),
                    let o = try? JSONSerialization.jsonObject(with: dd) as? [String: Any] {
-                    vr = (o["vr"] as? Bool) ?? !((o["apis"] as? [Any]) ?? [1]).isEmpty
+                    // (igual que es_vr: con un mod de VR instalado es de VR, aunque la tienda diga que no)
+                    vr = (o["vr"] as? Bool) == true || !((o["apis"] as? [Any]) ?? [1]).isEmpty
                 }
                 if !out.contains(where: { $0.id == id }) { out.append(GameEntry(id: id, name: d["name"] ?? dir, vr: vr, dir: dir)) }
             }
@@ -6517,6 +6791,16 @@ final class Lobby {
         return p.terminationStatus == 0
     }
 
+    /// En qué paso va VRChat (lo escribe vrchat.py, que lo abre con su propio motor): es el estado que ve el visor
+    private func chatProgress(_ gameActive: Bool) -> String? {
+        let path = dataDir + "/voile/VRChat/progress"
+        guard !dataDir.isEmpty, !gameActive,
+              let at = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, at > lastGameActive,
+              let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty else { return nil }
+        let failed = text.hasPrefix("No se pudo") || text.hasPrefix("Couldn't")
+        return Date().timeIntervalSince(at) < (failed ? 15 : 300) ? text : nil
+    }
+
     /// Qué juego se está abriendo (pantalla de carga del visor): el abierto desde el visor, o el que abrió jugar.sh
     /// (desde VRmin Host) hace menos de 90 s y todavía no arrancó
     private func launchingInfo(_ gameActive: Bool) -> [String: Any]? {
@@ -6526,6 +6810,11 @@ final class Lobby {
         lock.unlock()
         if gameActive { return nil }
         // (lanzando.txt lo escribe jugar.sh: el juego, cuándo y con qué runtime)
+        let chatPath = dataDir + "/voile/VRChat/launching"
+        if q == nil, chatProgress(gameActive) != nil,
+           let created = (try? FileManager.default.attributesOfItem(atPath: chatPath))?[.modificationDate] as? Date {
+            return ["id": "438100", "name": "VRChat", "t": Int(created.timeIntervalSince1970), "runtime": "steamvr"]
+        }
         let path = dataDir + "/lanzando.txt"
         var f: [String] = []
         if !dataDir.isEmpty, let m = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
@@ -6537,7 +6826,38 @@ final class Lobby {
         return ["id": f[0], "name": f[1], "t": Int(f[2]) ?? 0, "runtime": f.count >= 4 ? f[3] : ""]
     }
 
-    private func launch(_ g: GameEntry) {
+    /// VRChat se abre con un motor aparte y con Steam para Mac: la primera vez hay que prepararlo en la Mac (las ventanas de
+    /// bajar, instalar y entrar con la cuenta salen ahí)
+    private func chatMissingSetup() -> Bool {
+        let steam = NSHomeDirectory() + "/Library/Application Support/Steam/config/loginusers.vdf"
+        return !FileManager.default.fileExists(atPath: dataDir + "/voile/VRChat/ready") || !FileManager.default.fileExists(atPath: steam)
+    }
+    /// Lo que el visor dice antes de abrirlo si falta prepararlo («Abrir igualmente» manda «force»)
+    private func chatWarning() -> [String: String] {
+        ["title": tr("Primero preparalo en la Mac", "Set it up on the Mac first"),
+         "text": tr("VRChat usa un motor aparte y Steam para Mac. En VRmin Host, entrá a VRChat y tocá «Jugar en la Mac»: baja lo que falta y te pide tu cuenta.",
+                    "VRChat uses a separate engine and Steam for Mac. In VRmin Host, open VRChat and click “Play on the Mac”: it downloads what's missing and asks for your account.")]
+    }
+
+    private func launch(_ g: GameEntry, force: Bool = false) {
+        if g.id == "438100", env["VR_VOILE"] == "1" {
+            lock.lock()
+            guard !busy else { lock.unlock(); return }
+            if !force, chatMissingSetup() {   // (una app del visor anterior al aviso: se lo dice la pantalla de carga)
+                busy = true
+                launchingQ = (g.id, g.name, Int(Date().timeIntervalSince1970))
+                status = tr("No se pudo abrir VRChat todavía. ", "Couldn't open VRChat yet. ") + (chatWarning()["text"] ?? "")
+                lock.unlock()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 12) { [self] in
+                    lock.lock(); busy = false; launchingQ = nil; status = ""; lock.unlock()
+                }
+                return
+            }
+            lock.unlock()
+            // Only show a loading screen once the Host has accepted the request.
+            toHost(["qvb": "vrchatVoile"])
+            return
+        }
         lock.lock()
         if busy { lock.unlock(); return }
         busy = true; status = "Preparando \(g.name)…"
@@ -6626,6 +6946,7 @@ final class Lobby {
         // VRmin OS: con la pantalla de la Mac en el visor, el mouse puede salir por un borde y seguir en las ventanas del visor
         MouseBridge.shared.send = { [weak self] s in self?.queue.async { self?.sendText(s) } }
         MouseBridge.shared.virtualDisplay = { [weak self] in self?.monitor.displayID ?? 0 }
+        if #available(macOS 13.0, *) { MouseBridge.shared.ready = { [weak self] ok in self?.queue.async { self?.pointer(ok) } } }
         MouseBridge.shared.setActive(desktopOn && !inGame, display: deskDisplay)
     }
 
@@ -6641,7 +6962,7 @@ final class Lobby {
         }
         let c = DesktopCapture()
         c.yuv = isNative()
-        c.cursor = !isNative()
+        c.cursor = !isNative() || !MouseBridge.shared.trusted   // (sin el permiso, el visor no sabe dónde está el puntero; ver pointer)
         c.orMain = true
         c.wideDesktop = c.yuv && wide.displayID != 0 && deskDisplay == wide.displayID && !inGame
         if c.wideDesktop { c.maxFPS = 60 }
@@ -6663,13 +6984,7 @@ final class Lobby {
                 // (VRmin OS: primero la pantalla del visor y, cuando está lista, se apagan las de verdad —ver vrDeskWait—: un solo
                 //  cambio de pantallas. Antes se apagaban primero —los monitores, en espejo de la MacBook— y después iban en
                 //  espejo de la del visor: se apagaban, se prendían y se apagaban de nuevo)
-                self.queue.async { [weak self] in
-                    guard let self, self.desktopOn else { return }
-                    // (la ultra ancha todavía se está armando: las apaga ella al terminar —waitOnline—)
-                    if self.wideAspect > 0, self.wide.displayID != 0, self.deskDisplay != self.wide.displayID { return }
-                    if !BuiltinDim.extendedDesktop() { ExternalWindows.saveNow() }
-                    if !self.setVrDesk(true) { BuiltinDim.shared.dim(true) }
-                }
+                self.queue.async { [weak self] in self?.coverMac() }
             }
             guard self.isNative(), self.mode2D || ((self.uiInHeadset || (self.nativeNow && !self.hiddenSent)) && !self.inGame) else { return }
             self.depth3D.submit(pb)
@@ -6683,6 +6998,28 @@ final class Lobby {
         capture = c; c.start()
     }
     private var deskFirst = false   // (ya llegó la primera imagen: el permiso de grabar la pantalla está)
+    /// Con la Mac ya en el visor: arma la pantalla del visor y apaga las de verdad. Sin el permiso de Accesibilidad, todavía no
+    @available(macOS 13.0, *)
+    private func coverMac() {
+        guard desktopOn, !inGame, MouseBridge.shared.trusted else { return }
+        // (la ultra ancha todavía se está armando: las apaga ella al terminar —waitOnline—)
+        if wideAspect > 0, wide.displayID != 0, deskDisplay != wide.displayID { return }
+        if !BuiltinDim.extendedDesktop() { ExternalWindows.saveNow() }
+        if !setVrDesk(true) { BuiltinDim.shared.dim(true) }
+    }
+    /// Se sabe si está el permiso (ok), o lo acaban de aceptar: el puntero pasa del video al visor, y recién ahí se apaga la Mac
+    @available(macOS 13.0, *)
+    private func pointer(_ ok: Bool) {
+        guard isNative() else { return }
+        (capture as? DesktopCapture)?.showCursor(!ok)
+        (monCapture as? DesktopCapture)?.showCursor(!ok)
+        // (si lo sacaron con la Mac apagada, se prende para poder aceptarlo de nuevo)
+        guard ok else { if BuiltinDim.shared.wanted { BuiltinDim.shared.dim(false) }; return }
+        MouseBridge.shared.resyncDesktop(deskDisplay)
+        if deskFirst, !BuiltinDim.shared.wanted {
+            if vrDesk.displayID != 0 { BuiltinDim.shared.dim(true) } else { coverMac() }
+        }
+    }
 
     // VRmin OS: la pantalla del visor. Mientras ves la Mac en el visor, su pantalla principal pasa a ser un monitor virtual
     // del tamaño justo que se manda (macOS no dibuja píxeles de más ni hay que achicar la imagen: el texto, más nítido),
@@ -6939,25 +7276,13 @@ final class Lobby {
 
     private func mouse(_ u: Float, _ v: Float, down: Bool?, scroll: Float) {
         guard #available(macOS 13.0, *), let cap = capture as? DesktopCapture else { return }
-        if !axWarned {
-            axWarned = true
-            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            if !AXIsProcessTrustedWithOptions(opts) {
-                print("[escritorio] Para usar el mouse desde el visor: Ajustes del Sistema > Privacidad y seguridad > Accesibilidad > activá QuestVRBridge")
-            }
-        }
+        MouseBridge.shared.askPermission()
         let b = cap.bounds
         postMouse(CGPoint(x: b.minX + CGFloat(u) * b.width, y: b.minY + CGFloat(v) * b.height), down: down, scroll: scroll)
     }
 
     private func postMouse(_ p: CGPoint, down: Bool?, scroll: Float) {
-        if !axWarned {
-            axWarned = true
-            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            if !AXIsProcessTrustedWithOptions(opts) {
-                print("[escritorio] Para usar el mouse desde el visor: Ajustes del Sistema > Privacidad y seguridad > Accesibilidad > activá QuestVRBridge")
-            }
-        }
+        MouseBridge.shared.askPermission()
         var type: CGEventType? = nil
         if let down { type = down ? .leftMouseDown : .leftMouseUp; mouseDown = down }
         else if abs(p.x - lastMouse.x) > 1 || abs(p.y - lastMouse.y) > 1 { type = mouseDown ? .leftMouseDragged : .mouseMoved }
@@ -7252,6 +7577,139 @@ func linkLocalAddrs() -> [String] {
 }
 let CABLE_ONLY = ProcessInfo.processInfo.environment["VR_CABLE_ONLY"] == "1"
 
+// Lab adapter for SpecialOperations/Obelisk's ALVR v20.14.1 sidecar.
+// One explicitly selected LAN headset. Never forward lobby, desktop or file traffic.
+import Network
+enum ALVRWire {
+    static func lan(_ ip:String) -> Bool {
+        let b=ip.split(separator:".",omittingEmptySubsequences:false).compactMap { UInt8($0) }
+        guard b.count==4, b.map({String($0)}).joined(separator:".")==ip else { return false }
+        return b[0]==10 || (b[0]==192 && b[1]==168) || (b[0]==172 && (16...31).contains(b[1]))
+    }
+    static func frame(_ payload:Data) -> Data? {
+        guard payload.count>8, payload.count<32*1024*1024 else { return nil }
+        let i=payload.startIndex
+        var packet=Data(count:4)
+        if payload.first==1 {
+            packet.append(payload.prefix(6)) // tag, pose ID, IDR flag
+            packet.append(payload.dropFirst(8)) // skip the Quest timing field
+        } else if payload.first==2 {
+            let rate=payload[(i+4)..<(i+8)].reduce(0){($0<<8)|Int($1)}
+            guard [44100,48000,96000].contains(rate), (payload.count-8)%4==0 else {return nil}
+            packet.append(2)
+            packet.append(contentsOf:[0,0,187,128])
+            if rate==48000 { packet.append(payload.dropFirst(8)) }
+            else {
+                let frames=(payload.count-8)/4
+                for n in 0..<(frames*48000/rate) {
+                    let pos=i+8+(n*rate/48000)*4
+                    packet.append(payload[pos..<(pos+4)])
+                }
+            }
+        } else { return nil }
+        var count=UInt32(packet.count-4).bigEndian
+        withUnsafeBytes(of:&count) { packet.replaceSubrange(0..<4,with:$0) }
+        return packet
+    }
+}
+
+final class LabALVR {
+    let queue=DispatchQueue(label:"vrmin.alvr",qos:.userInteractive)
+    private var listener:NWListener?, peer:NWConnection?, process:Process?
+    private let slots=DispatchSemaphore(value:6)
+    private let stateLock=NSLock()
+    private var streaming=false
+    var active: Bool {
+        get { stateLock.lock(); defer {stateLock.unlock()}; return streaming }
+        set { stateLock.lock(); streaming=newValue; stateLock.unlock() }
+    }
+    private var needKey=true
+    private let target:String
+    private let receivePose:(Data)->Void
+    init(_ ip:String, receivePose:@escaping (Data)->Void) {
+        target=ip
+        self.receivePose=receivePose
+    }
+    func start() {
+        guard ALVRWire.lan(target), !FOVEA.on, EYE%32==0 else {
+            print("[ALVR] Check private IPv4, disable foveated encoding and use a multiple of 32 per eye."); return
+        }
+        let params=NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:.any)
+        do {
+            let l=try NWListener(using:params)
+            listener=l
+            l.newConnectionHandler = { [weak self] c in
+                guard let self, self.peer==nil else { c.cancel(); return }
+                self.peer=c; self.listener?.cancel(); c.start(queue:self.queue)
+                self.read(c,4,header:true)
+            }
+            l.stateUpdateHandler = { [weak self,weak l] state in
+                if case .ready=state, let port=l?.port { self?.launch(port.rawValue) }
+                if case .failed(let error)=state {print("[ALVR] IPC: \(error)")}
+            }
+            l.start(queue:queue)
+        } catch {print("[ALVR] \(error)")}
+    }
+    private func launch(_ port:UInt16) {
+        let child=Process()
+        child.executableURL=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("VRminALVR")
+        child.arguments=["--ipc-port",String(port),"--no-auto-trust","--target-ip",target,
+                         "--eye-w",String(EYE),"--eye-h",String(EYE),"--fps",String(FPS),
+                         "--mbps",String(BITRATE/1000000),"--codec",CODEC_HEVC ? "hevc":"h264"]
+        child.terminationHandler = { [weak self] _ in self?.queue.async { [weak self] in self?.stop() } }
+        do {try child.run();process=child} catch {print("[ALVR] \(error)");stop()}
+    }
+    private func stop() {
+        active=false; peer?.cancel();peer=nil;listener?.cancel()
+        if let child=process,child.isRunning {child.terminate()}
+        process=nil
+    }
+    func suspend() { queue.async { self.stop() } }
+    private func read(_ c:NWConnection,_ n:Int,header:Bool) {
+        c.receive(minimumIncompleteLength:n,maximumLength:n) { [weak self] data,_,_,_ in
+            guard let self else{return}
+            guard let data, data.count==n, !native.isConnected else {self.stop();return}
+            if header {
+                let size=data.reduce(0){($0<<8)|Int($1)}
+                guard (2...65536).contains(size) else {self.stop();return}
+                self.read(c,size,header:false);return
+            }
+            let body=Data(data.dropFirst())
+            if data.first==17, let msg=try? JSONSerialization.jsonObject(with:body) as? [String:Any] {
+                if msg["event"] as? String=="connected" {
+                    guard msg["ip"] as? String==self.target else { self.stop();return }
+                    self.active=true;self.needKey=true;shared.requestKey()
+                    print("[ALVR] Connected · \(msg["fps"] ?? "?") Hz")
+                } else if msg["event"] as? String=="disconnected" {self.active=false;print("[ALVR] Disconnected")}
+            } else if self.active && data.first==16 && body.first==123 {
+                // Existing restricted path accepts only poses and keyframe requests.
+                self.receivePose(body)
+            }
+            self.read(c,4,header:true)
+        }
+    }
+    func send(_ data:Data) {
+        guard active, data.first==1 || data.first==2 else {return}
+        guard slots.wait(timeout:.now()) == .success else {
+            if data.first==1 { queue.async { if self.active && !self.needKey { self.needKey=true;shared.requestKey() } } }
+            return
+        }
+        queue.async {
+            guard self.active, let c=self.peer, !native.isConnected, shared.gameActive,
+                  let packet=ALVRWire.frame(data) else {self.slots.signal();return}
+            if data.first==1 {
+                if self.needKey && data[data.startIndex+5]==0 {self.slots.signal();return}
+                self.needKey=false
+            }
+            c.send(content:packet,completion:.contentProcessed { error in
+                self.slots.signal()
+                if error != nil {self.stop()}
+            })
+        }
+    }
+}
+
 final class NativeLink {
     private static var activity: NSObjectProtocol?
     private static let activityLock = NSLock()
@@ -7266,6 +7724,13 @@ final class NativeLink {
     private var urgent: [(data: Data, size: Int, fd: Int32)] = [], normal: [(data: Data, size: Int, fd: Int32)] = []
     private let shared: Shared
     private var statSent = 0, statDropped = 0, statWaitKey = 0
+    private var backlog = GameBacklog()
+    func networkStats() -> [String: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return backlog.snapshot(DispatchTime.now().uptimeNanoseconds)
+    }
+    private var rate = GameRate(BITRATE)   // protected by the queue lock
+    private let adaptive = env["VR_ADAPTIVE_BITRATE"] != "0"
     var onConnect: (() -> Void)?
     var onDeskDrop: ((Data) -> Void)?
     var onDisconnect: (() -> Void)?
@@ -7274,6 +7739,7 @@ final class NativeLink {
         self.shared = shared
         Thread.detachNewThread { [self] in
             let cpu = CpuTop()
+            let slow = SlowGame()
             var turn = 0
             while true {
                 sleep(5)
@@ -7286,6 +7752,7 @@ final class NativeLink {
                 let perf = Perf.shared.snapshot()
                 if c && a > 0, JSONSerialization.isValidJSONObject(perf), let j = try? JSONSerialization.data(withJSONObject: perf, options: [.sortedKeys]),
                    let t = String(data: j, encoding: .utf8) { print("[rendimiento] \(t)") }
+                slow.check(fps: a / 5)
             }
         }
     }
@@ -7298,7 +7765,17 @@ final class NativeLink {
         lock.lock()
         guard fd >= 0 else { lock.unlock(); return }
         if t == 1 {
+            let stamp = DispatchTime.now().uptimeNanoseconds
             let key = p.count > 5 && p[p.startIndex + 5] == 1
+            // (lo que espera, en tiempo: 150 ms de video. Con 4 MB fijos, en un Wi-Fi lento era un segundo entero de atraso.
+            //  Al menos 1 MB, para que un cuadro completo siempre entre)
+            let overflow = pending > max(1_000_000, rate.target / 8 * 150 / 1000)
+            backlog.add(bytes: pending, target: rate.target, now: stamp, discarded: overflow || (needKey && !key))
+            if adaptive {
+                let old = rate.target
+                rate.sample(bytes: pending, now: stamp)
+                if old != rate.target { shared.gameRate = rate.target }
+            }
             if needKey && !key {
                 statWaitKey += 1
                 let now = DispatchTime.now().uptimeNanoseconds
@@ -7311,7 +7788,7 @@ final class NativeLink {
             // (cola llena: se descarta, y el cuadro completo se pide recién cuando la cola baje, abajo. Pedido acá, con
             //  cada cuadro descartado, la Mac hacía solo cuadros completos, los más caros, mientras nadie los recibía:
             //  con el Quest apagado, hasta que se diera por perdida la conexión)
-            if pending > 4_000_000 { statDropped += 1; needKey = true; keyAsked = false; lock.unlock(); return }
+            if overflow { statDropped += 1; needKey = true; keyAsked = false; lock.unlock(); return }
             needKey = false; keyAsked = false
             statSent += 1
         } else if t == 2 && audioFrames.count >= 6 {
@@ -7445,7 +7922,7 @@ final class NativeLink {
                 }
                 if c < 0 { continue }
                 setsockopt(c, Int32(IPPROTO_TCP), TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
-                var big: Int32 = 4 << 20
+                var big: Int32 = 1 << 20   // (lo que ya tiene macOS no se puede descartar: con 4 MB, el atraso quedaba escondido ahí)
                 setsockopt(c, SOL_SOCKET, SO_SNDBUF, &big, socklen_t(MemoryLayout<Int32>.size))
                 // VRmin OS: marcado como video interactivo: el Wi-Fi (WMM) lo atiende antes que lo demás de la red
                 var svc = Int32(NET_SERVICE_TYPE_VI)
@@ -7497,6 +7974,7 @@ final class NativeLink {
                 urgent.removeAll(); audioFrames.removeAll()
                 normal.removeAll()
                 statSent = 0; statDropped = 0; statWaitKey = 0
+                backlog = GameBacklog(); rate = GameRate(BITRATE); shared.gameRate = BITRATE
                 fd = c; needKey = true; keyAsked = false; pending = 0
                 lock.unlock()
                 print("[quest] App del Quest conectada desde \(ip)\(secure == 1 ? " (cifrada)" : " (SIN cifrar: actualizá la app del Quest)")")
@@ -7529,7 +8007,8 @@ final class NativeLink {
                     lock.lock()
                     let wasCurrent = fd == c
                     if wasCurrent {
-                        fd = -1
+                        fd = -1; backlog = GameBacklog()
+                        shared.gameRate = BITRATE
                         urgent.removeAll(); audioFrames.removeAll()
                         normal.removeAll()
                         pending = 0
@@ -7563,6 +8042,13 @@ final class Perf {
     private var sumMac = 0.0, nMac = 0, sumEnc = 0.0, nEnc = 0, dropped = 0, sumMacGpu = 0.0, nMacGpu = 0
     private var encFrames = 0   // frames the encoder delivered since the last snapshot
     private var last: [String: Any] = [:], lastAt: UInt64 = 0
+    func beginRuntime() {
+        lock.lock(); defer { lock.unlock() }
+        runtime = [:]
+        last = [:]
+        lastAt = 0
+        encFrames = 0
+    }
     func setRuntime(_ d: Data) {
         guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
         lock.lock(); runtime = o; lock.unlock()
@@ -7609,7 +8095,8 @@ final class Perf {
         o["termico"] = ProcessInfo.processInfo.thermalState.rawValue   // (0 normal · 1 tibia · 2 caliente: baja la velocidad · 3 crítica)
         // HUD line: engine, picture size, codec, bitrate and the encoder's real output rate over the last interval
         let secs = lastAt == 0 ? 1.0 : Double(now - lastAt) / 1e9
-        o["backend"] = engineGPTK3 ? "gptk3" : "dxmt"
+        // The running DLL reports its backend. SteamVR and pre-GPTK runtimes use DXMT.
+        o["backend"] = (runtime["backend"] as? String) == "gptk3" ? "gptk3" : "dxmt"
         o["resolution"] = "\(W)x\(H)"
         o["codec"] = CODEC_HEVC ? "HEVC" : "H.264"
         o["bitrate"] = BITRATE / 1_000_000
@@ -7617,6 +8104,27 @@ final class Perf {
         sumMac = 0; nMac = 0; sumEnc = 0; nEnc = 0; dropped = 0; sumMacGpu = 0; nMacGpu = 0; encFrames = 0
         last = o; lastAt = now
         return o
+    }
+}
+
+/// Un juego que va lento medio minuto seguido (menos de 40 cuadros por segundo): se anota en qué se le va el tiempo
+/// (muestra_juego.sh), para arreglarlo. Hasta tres veces por partida, cada 2 minutos o más, y queda la última: la primera
+/// puede ser de mientras carga
+final class SlowGame {
+    private var low = 0, idle = 0, left = 3, wait = 0
+    func check(fps: Int) {
+        idle = fps > 0 ? 0 : idle + 1
+        if idle > 24 { left = 3 }   // (2 minutos sin juego: es otra partida)
+        wait = max(0, wait - 1)
+        low = fps > 0 && fps < 40 ? low + 1 : 0
+        guard low >= 6, left > 0, wait == 0 else { return }
+        left -= 1; wait = 24
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("muestra_juego.sh").path]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { print($0.terminationStatus == 0 ? "[juego] Va lento: anotado en qué se le va el tiempo (logs/juegos/lento.log)" : "[juego] Va lento, y no se pudo anotar en qué se le va el tiempo") }
+        try? p.run()
     }
 }
 
@@ -7659,13 +8167,13 @@ final class CpuTop {
         var pids = [pid_t](repeating: 0, count: 4096)
         let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         let now = mach_absolute_time(), secs = Double(now - at) * ns / 1e9
-        var used: [pid_t: UInt64] = [:]
+        var used: [pid_t: UInt64] = [:], memory: [pid_t: UInt64] = [:]
         for pid in pids.prefix(Int(max(0, n))) where pid > 0 {
             var info = rusage_info_v2()
             let r = withUnsafeMutablePointer(to: &info) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
             }
-            if r == 0 { used[pid] = info.ri_user_time + info.ri_system_time }
+            if r == 0 { used[pid] = info.ri_user_time + info.ri_system_time; memory[pid] = info.ri_phys_footprint }
         }
         let t = Self.ticks()
         defer { before = used; at = now; if let t { idle = t.idle; total = t.total } }
@@ -7679,7 +8187,13 @@ final class CpuTop {
         let cores = Double(ProcessInfo.processInfo.processorCount)
         let all = (1 - (t.idle - idle) / (t.total - total)) * cores * 100
         let top = by.sorted { $0.value > $1.value }.prefix(7).map { "\($0.key) \(Int($0.value)) %" }.joined(separator: " · ")
-        return "[mac] Procesador, \(Int(secs)) s: \(Int(all)) % de \(Int(cores * 100)) · \(top) · macOS y otros \(Int(max(0, all - mine))) %"
+        // (y quién ocupa la memoria: cuando no alcanza, la Mac la comprime y la pasa al disco, y todo tarda más, los juegos también)
+        // («×N»: suma de N procesos)
+        var mb: [String: Int] = [:], count: [String: Int] = [:]
+        for (pid, m) in memory where m >= 30 << 20 { let n = Self.name(pid); mb[n, default: 0] += Int(m >> 20); count[n, default: 0] += 1 }
+        let most = mb.sorted { $0.value > $1.value }.prefix(8).map { "\($0.key) \($0.value)" + (count[$0.key, default: 1] > 1 ? " ×\(count[$0.key, default: 1])" : "") }.joined(separator: " · ")
+        return "[mac] Procesador, \(Int(secs)) s: \(Int(all)) % de \(Int(cores * 100)) · \(top) · macOS y otros \(Int(max(0, all - mine))) %\n"
+            + "[mac] Memoria (MB) de \(ProcessInfo.processInfo.physicalMemory >> 20): \(most) · modo de bajo consumo \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "sí" : "no")"
     }
 }
 
@@ -7837,7 +8351,9 @@ func toHost(_ o: [String: Any]) {
 
 struct InMsg: Decodable {
     let type: String; let id: UInt32?; let views: [InView]?; let msg: String?; let xr: [Float]?
+    let force: Bool?   // «Abrir igualmente» (ver chatWarning)
     // Ventana 2D del Quest
+    let overlay: Bool?
     let mode: String?; let game: String?; let on: Bool?; let u: Float?; let v: Float?; let down: Bool?; let scroll: Float?
     let w: Int?; let h: Int?
     let eye: Int?; let fps: Int?; let mbps: Int?; let maxw: Int?; let audioMac: Bool?; let audio: String?
@@ -7934,6 +8450,9 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
     } else if m.type == "vigia" {
         if let on = m.on { Vigia.shared.set(on); if on { shared.requestKey() } }
         if let t = m.msg { Vigia.shared.say(t) }
+    } else if m.type == "liveVR", let key = m.msg, let on = m.on,
+              ["gameSgsr","displayLock","mixedHands","gameCompanion"].contains(key) {
+        toHost(["qvb":"liveVR", "key":key, "on":on])
     } else if m.type == "gamecfg" {   // Ajustes › Avanzado (desde el Quest)
         GameProfiles.shared.apply(scope: m.scope ?? "all", scale: m.scale, auto: m.auto, fovk: m.fovk, index: m.index, vive: m.vive, reset: m.reset ?? false,
                                   eye: m.eye, fps: m.fps, mbps: m.mbps, fov: m.fov)
@@ -7961,7 +8480,7 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
         Typing.post(text: m.text, key: m.k, mods: m.mods ?? [])
     } else if m.type == "winkey", let id = m.id {
         renderQueue.async { renderer.lobby?.requestWinKey(id) }
-    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "winpause", "wmouse", "wsize", "monitor", "depth3d", "macvolume", "deskfx", "deskcfg", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "tornpos", "unseen", "bye"].contains(m.type) {
+    } else if ["launch", "report", "quitgame", "desk", "mouse", "win", "overlayList", "winpause", "wmouse", "wsize", "monitor", "depth3d", "macvolume", "deskfx", "deskcfg", "winfps", "settings", "deskdisp", "dispswap", "ultrawide", "vmouse", "monpos", "tornpos", "unseen", "bye"].contains(m.type) {
         renderQueue.async { renderer.lobby?.handle2D(m) }
     } else if m.type == "pose", let id = m.id, let vs = m.views {
         if Vigia.shared.on { Vigia.shared.lastPoseAt = Date() }
@@ -7977,12 +8496,17 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
 }
 
 let native = NativeLink(shared: shared)
-Link.mirror = { native.send($0) }
+let alvr = env["VR_ALVR_IP"].flatMap { ip -> LabALVR? in
+    guard !ip.isEmpty else {return nil}
+    return LabALVR(ip) { handleQuestMessage($0,fromWeb:true) }
+}
+Link.mirror = { native.send($0); alvr?.send($0) }
 HeadCam.shared.send = { var d = Data([3]); d.append(Data($0.utf8)); native.send(d) }
 renderer.lobby?.isNative = { native.isConnected }
+renderer.lobby?.networkStats = { native.networkStats() }
 renderer.lobby?.sendNative = { native.send($0) }
 game.sendNative = { native.send($0) }
-native.onConnect = { Unseen.shared.set([]); renderQueue.async { renderer.lobby?.mode2D = false; renderer.lobby?.uiInHeadset = false; renderer.lobby?.stopWindows() }; renderer.lobby?.requestResend() }
+native.onConnect = { alvr?.suspend(); Unseen.shared.set([]); renderQueue.async { renderer.lobby?.mode2D = false; renderer.lobby?.uiInHeadset = false; renderer.lobby?.stopWindows() }; renderer.lobby?.requestResend() }
 renderer.lobby?.queue = renderQueue
 if #available(macOS 14.2, *), let a = audioTap as? AudioTap {
     a.gameActive = { shared.gameActive }
@@ -7998,6 +8522,7 @@ native.onDeskDrop = { p in
     } else { renderer.lobby?.requestDeskKey() }
 }
 native.start(handler: { handleQuestMessage($0) })
+alvr?.start()
 
 // Micrófono del visor: el Quest graba solo mientras hay un juego abierto (y se le vuelve a avisar si se reconecta)
 let micQueue = DispatchQueue(label: "mic.estado")
@@ -8031,7 +8556,7 @@ steamVRIdleTimer.setEventHandler {
     var open = false
     if (try? p.run()) != nil { p.waitUntilExit(); open = p.terminationStatus == 0 }
     let solo = open && !data.isEmpty && !FileManager.default.fileExists(atPath: data + "/prefijo/drive_c/questvrbridge/.vigia_steamvr")
-    if !solo || native.isConnected { steamVRIdleSince = nil; return }
+    if !solo || native.isConnected || alvr?.active == true { steamVRIdleSince = nil; return }
     if steamVRIdleSince == nil {
         steamVRIdleSince = Date()
         print("[steamvr] SteamVR abierto sin el Quest: se cierra en \(Int(steamVRIdleLimit / 60)) minutos si no se conecta")

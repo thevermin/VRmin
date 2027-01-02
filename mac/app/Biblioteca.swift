@@ -246,7 +246,7 @@ struct GameCapsule: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Text(game.inGameHub && !game.inLibrary ? "GameHub" : !game.inLibrary ? L("Sin instalar") : game.exe != nil ? "PC" : vr == false ? L("Plano") : "VR").font(.system(size: 10, weight: .bold))
+            Text(game.inGameHub && !game.inLibrary ? game.origenNombre : !game.inLibrary ? L("Sin instalar") : game.exe != nil ? "PC" : vr == false ? L("Plano") : "VR").font(.system(size: 10, weight: .bold))
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.55))).padding(7)
             if game.inLibrary && progress == nil {
@@ -443,6 +443,7 @@ struct LibraryView: View {
                     }
                     .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Theme.amber.opacity(0.12))).padding(.bottom, 8)
                 }
+                if query.isEmpty, let g = seguir { continuar(g) }
                 steamVRRow
                 if games.isEmpty {
                     Text(query.isEmpty ? L("Todavía no hay juegos. Buscalos en la Tienda, o agregá uno de fuera de Steam con «Agregar un juego».") : L("Ningún juego se llama así."))
@@ -461,6 +462,32 @@ struct LibraryView: View {
         }
         .onAppear { if let id = lastOpenedID { proxy.scrollTo(id, anchor: .center) } }
         }
+    }
+
+    /// El último juego que jugaste (de los que muestra la lista), para seguir con un clic. Idea de Obelisk
+    private var seguir: SteamGame? {
+        games.filter { g in g.inLibrary && g.exe == nil && g.lastPlayed > 0 && !m.downloads.contains { $0.id == g.id } }.max { $0.lastPlayed < $1.lastPlayed }
+    }
+    private func continuar(_ g: SteamGame) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            AsyncImage(url: steamArt(g.id, "library_hero.jpg")) { i in i.resizable().aspectRatio(contentMode: .fill) } placeholder: { Color.white.opacity(0.05) }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 170, maxHeight: 170).clipped()
+            LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("Seguí jugando")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.amberText)
+                Text(g.name).font(.system(size: 24, weight: .heavy)).lineLimit(1)
+                Button { isOpen(g) ? select(g) : m.play(g) } label: {
+                    Label(isOpen(g) ? L("Abierto") : L("Jugar en el Quest"), systemImage: "play.fill")
+                }
+                .buttonStyle(Pill(primary: true)).disabled(!m.steamRunning).padding(.top, 6)
+            }
+            .padding(18)
+        }
+        .frame(height: 170)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture { select(g) }
+        .padding(.bottom, 10)
     }
 
     /// SteamVR solo (como al ponerse un Valve Index), o el botón para instalarlo
@@ -501,6 +528,7 @@ struct GameDetail: View {
     @State private var editArgs = false
     @State private var argsText = ""
 
+    private var isVoile: Bool { game.id == "438100" && game.inLibrary && m.hasVoile }
     private var open: Bool { game.inLibrary && m.openGames.contains(game.installdir.lowercased()) }
     private static let runtimes: [(id: String, name: String)] = [
         ("auto", "Automático"), ("openxr", "OpenXR"), ("openvr", "OpenComposite"), ("steamvr", "SteamVR real"), ("plano", "Sin VR"),
@@ -526,7 +554,13 @@ struct GameDetail: View {
                     }
                     .padding(.horizontal, 26).padding(.top, 4)
                     // (sin instalar no hay nada que elegir: se elige después de bajarlo)
-                    if game.inLibrary {
+                    if isVoile {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if !m.voileEvent.isEmpty { Text(m.voileEvent).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true) }
+                            voileCard
+                        }
+                        .padding(.horizontal, 26).padding(.vertical, 18)
+                    } else if game.inLibrary {
                         Group {
                             if mid {
                                 HStack(alignment: .top, spacing: 14) { vrCard(v); qualityCard.frame(width: 220) }
@@ -593,7 +627,17 @@ struct GameDetail: View {
     }
 
     @ViewBuilder private var mainButton: some View {
-        if let d = m.downloads.first(where: { $0.id == game.id }) {
+        if isVoile {
+            if m.voileBusy {
+                Button { m.stopVRChat() } label: { Label(L("FORZAR CIERRE"), systemImage: "xmark") }.buttonStyle(BigButton())
+            } else {
+                HStack(spacing: 10) {
+                    Button { m.vrchat("flat") } label: { Label(L("JUGAR EN LA MAC"), systemImage: "macbook") }.buttonStyle(BigButton())
+                        .help(L("Abrirlo sin VR, en una ventana de la Mac (sin el Quest)"))
+                    Button { m.vrchat("play") } label: { Label(L("Probar en el Quest"), systemImage: "visionpro") }.buttonStyle(Pill()).fixedSize()
+                }
+            }
+        } else if let d = m.downloads.first(where: { $0.id == game.id }) {
             HStack(spacing: 10) {
                 Button {} label: { Label(d.paused ? L("EN PAUSA · %d %%", Int(d.fraction * 100)) : d.total > 0 ? L("DESCARGANDO · %d %%", Int(d.fraction * 100)) : L("PREPARANDO LA DESCARGA"), systemImage: d.paused ? "pause.circle" : "arrow.down.circle") }
                     .buttonStyle(BigButton()).disabled(true)
@@ -612,9 +656,9 @@ struct GameDetail: View {
             Button { m.installGame(game.id, game.name) } label: { Label(L("INSTALAR"), systemImage: "arrow.down") }
                 .buttonStyle(BigButton()).disabled(!m.steamInstalled)
         } else if !game.inLibrary {
-            Button { m.importGame(game) } label: { Label(L("TRAER DE GAMEHUB"), systemImage: "arrow.down") }
+            Button { m.importGame(game) } label: { Label(L("TRAER DE %@", game.origenNombre.uppercased()), systemImage: "arrow.down") }
                 .buttonStyle(BigButton()).disabled(m.busyTask != nil || !m.steamInstalled || m.steamRunning)
-                .help(m.steamRunning ? L("Cerrá Steam primero") : L("Copia instantánea desde GameHub"))
+                .help(m.steamRunning ? L("Cerrá Steam primero") : L("Copia instantánea desde %@", game.origenNombre))
         } else if open {
             Button { m.forceClose(game) } label: { Label(L("FORZAR CIERRE"), systemImage: "xmark") }
                 .buttonStyle(BigButton()).help(L("Cierra el juego aunque no responda (Steam sigue abierto)"))
@@ -631,8 +675,12 @@ struct GameDetail: View {
     }
 
     @ViewBuilder private func stats(_ v: VRJuego?) -> some View {
-        stat(open ? L("Abierto") : estado(v), L("Estado"))
-        stat(v.map { L($0.runtimeNombre) } ?? "…", L("Sistema de VR"))
+        if isVoile {
+            stat("Voile · SteamVR", L("Sistema de VR"))
+        } else {
+            stat(open ? L("Abierto") : estado(v), L("Estado"))
+            stat(v.map { L($0.runtimeNombre) } ?? "…", L("Sistema de VR"))
+        }
         if game.lastPlayed > 0 { stat(lastPlayedText, L("Última vez")) }
         if size > 0 { stat(bytesText(size), L("Tamaño")) }
     }
@@ -643,7 +691,7 @@ struct GameDetail: View {
 
     private func vrCard(_ v: VRJuego?) -> some View {
         let pick = Picker(L("Sistema de VR"), selection: Binding(get: { v?.perfil.pedido ?? "auto" }, set: { m.setVR(game.id, "runtime", $0) })) {
-            ForEach(Self.runtimes, id: \.id) { o in Text(L(o.name)).tag(o.id) }
+            ForEach(Self.runtimes.filter { !["658920","438100"].contains(game.id) || ["auto","steamvr","plano"].contains($0.id) }, id: \.id) { o in Text(L(o.name)).tag(o.id) }
         }
         return VStack(alignment: .leading, spacing: 8) {
             Text(L("Sistema de VR")).font(.system(size: 13, weight: .semibold))
@@ -655,8 +703,36 @@ struct GameDetail: View {
                 }
             }
             .labelsHidden().disabled(v == nil || !game.inLibrary)
-            Text(L("Si un juego anda mal con OpenComposite, probá SteamVR real, que suele ser lo más estable; si SteamVR real va lento o no abre, probá OpenComposite."))
-                .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            ForEach(v?.perfil.avisos ?? [], id: \.self) { warning in
+                if let range = warning.range(of: "https://steamcommunity.com/sharedfiles/filedetails/?id="),
+                   let url = URL(string: String(warning[range.lowerBound...])) {
+                    Link(destination: url) {
+                        Label(String(warning[..<range.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " ·")), systemImage: "exclamationmark.triangle")
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(warning).font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
+        .hostPanel(16)
+    }
+    /// VRChat no se abre como los demás: qué pasa al tocar «Jugar» y qué hace falta
+    private var voileCard: some View {
+        let points: [(String, String)] = [
+            ("shippingbox", "Usa un motor aparte: su anti-trampas no tiene versión para Mac, pero sí para Linux. VRmin baja ese motor la primera vez (605 MB) y tarda unos minutos más."),
+            ("person.crop.circle", "Usa Steam para Mac, no el Steam de VRmin. Si no lo tenés, VRmin te ofrece instalarlo. Entrás con tu cuenta una sola vez."),
+            ("arrow.left.arrow.right", "Al abrirlo se cierra el Steam de VRmin, con los juegos que tenga abiertos: con la misma cuenta, uno desconecta al otro. Cuando termines de jugar, volvé a abrirlo."),
+            ("visionpro", "En una ventana de la Mac ya se juega. En el Quest está en prueba: usa SteamVR y necesita más memoria; cerrá lo que no uses."),
+            ("gauge.with.dots.needle.33percent", "Si va lento: dentro de VRChat, en los ajustes de gráficos, bajá la calidad, el antialiasing y la resolución de los espejos."),
+        ]
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(L("VRChat se abre de otra forma")).font(.system(size: 13, weight: .semibold))
+            ForEach(points, id: \.1) { p in
+                Label { Text(L(p.1)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: p.0).foregroundStyle(Theme.amber).frame(width: 20) }
+                    .font(.callout).foregroundStyle(Theme.text2)
+            }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
         .hostPanel(16)
@@ -675,7 +751,11 @@ struct GameDetail: View {
     /// Lo demás de un juego: cómo abrirlo, diagnóstico, estado, registros, desinstalar
     private func moreMenu(_ v: VRJuego?) -> some View {
         Menu {
-            if let v {
+            if isVoile {
+                Button(L("Registro de VRChat")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([m.data.appendingPathComponent("logs/vrchat.log")])
+                }
+            } else if let v {
                 if game.exe == nil {
                     Picker(L("Cómo abrirlo"), selection: Binding(get: { v.perfil.lanzar }, set: { m.setVR(game.id, "lanzar", $0) })) {
                         Text(L("Desde Steam")).tag("steam")
@@ -706,8 +786,9 @@ struct GameDetail: View {
             if let exe = game.exe {
                 Button(L("Mostrar en el Finder")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: exe)]) }
                 Button(L("Quitar de la biblioteca")) { back(); m.removeLocalGame(game) }
-            } else if game.inLibrary {
+            } else if game.inLibrary && !isVoile {
                 Button(L("Ver en la tienda de Steam")) { NSWorkspace.shared.open(URL(string: "https://store.steampowered.com/app/\(game.id)")!) }
+                Button(L("Verificar archivos")) { m.verifyGame(game) }.disabled(!m.steamRunning || open)
                 Button(L("Desinstalar…")) { m.uninstallGame(game) }.disabled(!m.steamRunning)
             }
         } label: {
@@ -719,7 +800,7 @@ struct GameDetail: View {
     }
 
     private func estado(_ v: VRJuego?) -> String {
-        if !game.inLibrary { return game.inGameHub ? L("En GameHub") : L("Sin instalar") }
+        if !game.inLibrary { return game.inGameHub ? L("En %@", game.origenNombre) : L("Sin instalar") }
         switch v?.perfil.estado {
         case "funciona": return L("Funciona")
         case "con problemas": return L("Anda con problemas")

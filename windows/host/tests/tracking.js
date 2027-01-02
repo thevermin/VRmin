@@ -1,0 +1,14 @@
+const fs=require('fs'), assert=require('assert'),vm=require('vm');
+const Tracker=vm.runInNewContext(fs.readFileSync(__dirname+'/../camera/tracking.js','utf8')+'\nTracker');
+const tracker=new Tracker();
+const pose=Array.from({length:17},()=>({x:.5,y:.5,visibility:.96}));
+pose[7].x=.4;pose[8].x=.6;pose[15].y=.3;
+let [head,hands]=tracker.sample(pose,1000,16/9);
+assert(head.ok && head.dx===0 && head.dy===0 && head.dz===0 && hands.ly===.7);
+pose[7].x=.28;pose[8].x=.48;pose[7].y=.6;pose[8].y=.6;pose[16].visibility=0;
+[head,hands]=tracker.sample(pose,1600,16/9);
+assert(head.dx>0 && head.dy<0 && hands.rc===0);
+tracker.reset();
+assert.strictEqual(tracker.sample(pose,1700,16/9)[0].dx,0);
+assert(!tracker.sample([],1800,16/9)[0].ok);
+console.log('Sentinel tracking tests passed');

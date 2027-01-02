@@ -1,5 +1,32 @@
 // Escritorio de Windows en el visor (paquete 7), con el mouse y el teclado del Quest
 #include "host.h"
+#include "deskfx.h"
+static std::mutex fxLock;
+static ScreenFX fx;
+static uint64_t previewAt=0;
+void deskFx(const Json &values) {
+    ScreenFX next;
+    if (values.t!=Json::Null) {
+        if (values.a.size()!=8) return;
+        for (int i=0;i<8;i++) {
+            next.v[i]=float(values.a[i].num(100));
+            if (!std::isfinite(next.v[i]) || std::abs(next.v[i])>4) return;
+        }
+        if (next.v[5]<0 || next.v[5]>.04f || next.v[7]<0 || next.v[7]>3) return;
+        next.active=true;
+    }
+    std::lock_guard<std::mutex> guard(fxLock);
+    if (next.v==fx.v && next.active==fx.active) return;
+    if (next.v[7]==1) { fx.v=next.v; fx.active=true; }
+    else fx=std::move(next);
+    previewAt=0;
+}
+bool deskRelief(const std::vector<uint8_t> &px,int w,int h) {
+    std::lock_guard<std::mutex> guard(fxLock);
+    if (!fx.active) return false;
+    if (fx.v[7]==1) { fx.depth=px; fx.dw=w; fx.dh=h; fx.depthAt=nowNs(); }
+    return true;
+}
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <cmath>
@@ -69,7 +96,7 @@ void deskSetDisplay(uint32_t id) {
 void deskSetOn(bool on) {
     if (on != g_deskOn) logmsg("[desktop] %s", on ? "on" : "off");
     g_deskOn = on;
-    vmouseSetActive(on);   // (solo con la pantalla de la PC en el visor el mouse puede pasar al visor)
+    vmouseSetActive(on && !gameActive());   // (solo con la pantalla de la PC en el visor el mouse puede pasar al visor)
 }
 bool deskOn() { return g_deskOn; }
 void deskRequestKey() { if (g_deskEnc) g_deskEnc->requestKey(); }
@@ -83,7 +110,7 @@ static void setErr(const std::string &e) {
 static void onDeskEncoded(const uint8_t *d, size_t n, bool key, uint64_t tag) {
     int w = (int)(tag >> 16) & 0xFFFF, h = (int)(tag & 0xFFFF);
     std::vector<uint8_t> p(6 + n);
-    p[0] = 7; p[1] = key ? 1 : 0;
+    p[0] = 7; p[1] = (key ? 1 : 0) | ((tag>>63)?2:0);
     p[2] = (uint8_t)(w >> 8); p[3] = (uint8_t)w; p[4] = (uint8_t)(h >> 8); p[5] = (uint8_t)h;
     memcpy(p.data() + 6, d, n);
     questSend(std::move(p));
@@ -122,6 +149,8 @@ void displayCaptureLoop(const DisplayCapture &c) {
     int sw = 0, sh = 0;
     std::vector<uint8_t> frame, scaled, nv;
     uint64_t lastSent = 0;
+    std::vector<uint8_t> processed;
+    bool lastPacked=false;
     uint32_t showing = 0;   // el monitor que se está capturando (g_deskTarget cuando se abrió)
     auto cleanup = [&] {
         if (dup) { dup->Release(); dup = nullptr; }
@@ -232,7 +261,7 @@ void displayCaptureLoop(const DisplayCapture &c) {
         int ow = std::max(64, (int)(sw * k) & ~1), oh = std::max(64, (int)(sh * k) & ~1);
         // FPS elegidos
         uint64_t now = nowNs();
-        const int fps = streamUnseen(c.main ? 0 : c.sid) ? 4 : s.deskFps;
+        const int fps = c.main ? (streamUnseen(0) ? 4 : s.deskFps) : windowRate(c.sid,s.deskFps);
         if (now - lastSent < 1000000000ull / (uint64_t)fps) continue;
         lastSent = now;
         const uint8_t *src = frame.data();
@@ -266,9 +295,22 @@ void displayCaptureLoop(const DisplayCapture &c) {
             src = scaled.data();
         }
         depthSubmit(c.main ? 0 : c.sid, src, ow, oh);   // (3D: la IA calcula su profundidad, si está activado)
+        bool packed=false;
+        if (c.main) {
+            ScreenFX state;
+            bool preview=false;
+            {
+                std::lock_guard<std::mutex> guard(fxLock);
+                state=fx;
+                if (fx.needsPreview() && now-previewAt>=fx.interval()) { preview=true; previewAt=now; }
+            }
+            if (preview) questSend(ScreenFX::preview(src,ow,oh));
+            packed=state.apply(src,ow,oh,nowNs(),processed);
+            if (packed!=lastPacked) { c.enc->requestKey(); lastPacked=packed; }
+        }
         nv.resize((size_t)ow * oh * 3 / 2);
         bgraToNv12(src, ow * 4, ow, oh, nv.data());
-        c.enc->encode(nv.data(), ow, oh, s.deskFps, s.deskMbps * 1000000, false, false, ((uint64_t)c.sid << 32) | ((uint64_t)ow << 16) | (uint64_t)oh);
+        c.enc->encode(nv.data(), ow, oh, fps, s.deskMbps * 1000000, false, false, (uint64_t(packed)<<63) | ((uint64_t)c.sid << 32) | ((uint64_t)ow << 16) | (uint64_t)oh);
     }
     cleanup();
 }
@@ -287,7 +329,7 @@ void deskStart() {
 
 // ---------------- Mouse ----------------
 RECT deskBoundsNow() { std::lock_guard<std::mutex> g(boundsLock); return g_deskBounds; }
-static bool mouseDownNow = false;
+
 void deskMouse(float u, float v, const Json &down, float scroll) {
     RECT b;
     { std::lock_guard<std::mutex> g(boundsLock); b = g_deskBounds; }
@@ -308,7 +350,7 @@ void mouseAt(const RECT &b, float u, float v, const Json &down, float scroll) {
     if (down.t == Json::Bool) {
         in[n].type = INPUT_MOUSE;
         in[n].mi.dwFlags = down.b ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-        mouseDownNow = down.b;
+
         n++;
     }
     if (std::fabs(scroll) > 0.25f) {

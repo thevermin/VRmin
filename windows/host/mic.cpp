@@ -128,7 +128,9 @@ bool micCableInstalled() { return g_cableFound; }
 
 static void restoreDefault() {
     if (prevConsole.empty() && prevComm.empty()) return;
-    bool ok = setDefaultCapture(prevConsole, eConsole) | setDefaultCapture(prevComm, eCommunications);
+    const bool consoleRestored=prevConsole.empty() || setDefaultCapture(prevConsole,eConsole);
+    const bool communicationsRestored=prevComm.empty() || setDefaultCapture(prevComm,eCommunications);
+    const bool ok=consoleRestored && communicationsRestored;
     logmsg("[mic] Windows microphone %s", ok ? "is back to the one before" : "couldn't be put back (pick it in Windows' sound settings)");
     prevConsole.clear();
     prevComm.clear();
@@ -164,7 +166,10 @@ static void micThread() {
             prevConsole = defaultCapture(eConsole);
             prevComm = defaultCapture(eCommunications);
             if (prevConsole != out || prevComm != out) {
-                bool ok = setDefaultCapture(out, eConsole) & setDefaultCapture(out, eCommunications);
+                const bool consoleSet=setDefaultCapture(out,eConsole);
+                const bool communicationsSet=setDefaultCapture(out,eCommunications);
+                const bool ok=consoleSet && communicationsSet;
+                if (!ok) restoreDefault();
                 logmsg("[mic] Windows microphone: %s", ok ? "CABLE Output (the headset's microphone)" : "couldn't change it (pick CABLE Output in the game)");
             }
         }

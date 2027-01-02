@@ -22,6 +22,8 @@ final class StreamDecoder {
     private Host host;
     private volatile boolean needKey = true;
     private long pts = 0, lastAsk = 0;
+    private volatile int cadence = 30;
+    void setCadence(int fps) { cadence = Math.max(15,Math.min(60,fps)); }
 
     private boolean paused;
     void pauseStream() { synchronized(lock) { paused=true; close(); } }
@@ -62,7 +64,8 @@ final class StreamDecoder {
                     MediaFormat f = MediaFormat.createVideoFormat("video/avc", w, h);
                     f.setInteger("low-latency", 1);
                     f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
-                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, secondary ? 30 : 120);
+                    if (secondary) f.setInteger(MediaFormat.KEY_FRAME_RATE, cadence);
+                    f.setInteger(MediaFormat.KEY_OPERATING_RATE, secondary ? cadence : 120);
                     f.setInteger(MediaFormat.KEY_PRIORITY, 0);
                     codec = MediaCodec.createDecoderByType("video/avc");
                     codec.configure(f, surface, null, 0);
@@ -86,7 +89,8 @@ final class StreamDecoder {
                 if (in == null || in.capacity() < len) { codec.queueInputBuffer(idx, 0, 0, 0, 0); askKey(); return; }
                 in.clear();
                 in.put(p, off, len);
-                codec.queueInputBuffer(idx, 0, len, ++pts * 16666, 0);
+                pts = Math.max(pts+1, System.nanoTime()/1000);
+                codec.queueInputBuffer(idx, 0, len, pts, 0);
                 if (key) needKey = false;
             } catch (Exception e) {
                 askKey();

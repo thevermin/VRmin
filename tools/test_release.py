@@ -33,7 +33,7 @@ class ReleaseTest(unittest.TestCase):
                 (root/'new').unlink()
                 real = release.git
                 def git(*args):
-                    if args[0]=='ls-remote': return commit+'\trefs/heads/vrmin-os'
+                    if args[0]=='ls-remote': return commit+'\trefs/heads/main'
                     return real(*args)
                 output = Path(tmp)/'out'
                 def build(apk,archive,*unused):
@@ -44,12 +44,12 @@ class ReleaseTest(unittest.TestCase):
                 execute = subprocess.run
                 def simulated(cmd,**kw):
                     if cmd[0] not in ('gradle','bash'): return execute(cmd,**kw)
-                with patch.object(release,'git',git), patch('sys.argv',['release.py','v0.65','--build',str(output)]), \
-                     patch.object(release,'versions',return_value=('1.67','167','0.65','65')), \
+                with patch.object(release,'git',git), patch('sys.argv',['release.py','v0.66','--build',str(output)]), \
+                     patch.object(release,'versions',return_value=('1.68','168','0.66','66')), \
                      patch.object(release,'verify',side_effect=build), patch('subprocess.run',simulated), \
                      patch.object(Path,'is_file',return_value=True):
                     release.main()
-                    self.assertEqual(real('rev-parse','v0.65^{commit}'),commit)
+                    self.assertEqual(real('rev-parse','v0.66^{commit}'),commit)
                     self.assertEqual(json.loads((output/'release.json').read_text())['commit'],commit)
                     with self.assertRaisesRegex(SystemExit,'etiqueta local'): release.main()
 

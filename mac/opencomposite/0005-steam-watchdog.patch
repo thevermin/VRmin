@@ -1,0 +1,16 @@
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index acf561e..bbea7fd 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -265,8 +265,9 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApp
+ 	// GameNative embeds OpenComposite in each Wine process and has no shared
+ 	// vrserver for background clients. Do not let helpers allocate a competing
+ 	// OpenXR session; report the spec-defined benign background-app result.
+-	if (eApplicationType == VRApplication_Background) {
+-		OOVR_LOG("Ignoring VRApplication_Background: no shared OpenVR server is available");
++	// Steam itself connects as VRApplication_SteamWatchdog: same answer, instead of an error window over Steam.
++	if (eApplicationType == VRApplication_Background || eApplicationType == VRApplication_SteamWatchdog) {
++		OOVR_LOGF("Ignoring application type %d: no shared OpenVR server is available", (int)eApplicationType);
+ 		if (peError) *peError = VRInitError_Init_NoServerForBackgroundApp;
+ 		return current_init_token;
+ 	}

@@ -364,7 +364,7 @@ final class SettingsApp {
     }
 
     private void mac(LinearLayout b) {
-        b.addView(OsScreens.section(c, I18n.t("Calidad de la pantalla de la Mac")));
+        b.addView(OsScreens.section(c, I18n.host("Calidad de la pantalla de la Mac")));
         boolean en=I18n.english();
         org.json.JSONObject st=Link.I.state();
         int hz=st==null?0:st.optInt("macHz");
@@ -382,20 +382,20 @@ final class SettingsApp {
         displayStats.post(updateDisplay);
         b.addView(OsScreens.note(c,en?"Wide, Ultrawide and secondary displays cap at 60 FPS. Game settings are separate.":"Wide, Ultrawide y pantallas secundarias llegan hasta 60 FPS. Los juegos se ajustan aparte."));
         b.addView(OsScreens.section(c, I18n.t("Conexión")));
-        TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.t("Conectar con la Mac"), false, v -> h.openMacApp());
+        TextView con = OsScreens.button(c, Link.I.isConnected() && Link.I.target() != null ? Link.I.target().name : I18n.host("Conectar con la Mac"), false, v -> h.openMacApp());
         b.addView(con, OsScreens.wrap(c, 0));
         advanced(b, new String[]{"Video y sonido"}, new String[]{"desk"});
     }
 
     private void games(LinearLayout b) {
-        if(!Link.I.isConnected()) b.addView(OsScreens.button(c,I18n.t("Conectar con la Mac"),false,v->h.openMacApp()),OsScreens.wrap(c,0));
+        if(!Link.I.isConnected()) b.addView(OsScreens.button(c,I18n.host("Conectar con la Mac"),false,v->h.openMacApp()),OsScreens.wrap(c,0));
         b.addView(OsScreens.section(c,I18n.t("Rendimiento")));
         toggle(b,I18n.t("SGSR para juegos VR"),I18n.t("Mejora la imagen al ampliarla en el visor. Requiere desactivar la codificación foveada."),
             h.prefs().getBoolean("gameSgsr",false),on->{
                 h.prefs().edit().putBoolean("gameSgsr",on).apply();
                 h.menuHost().setSgsr(on);
             });
-        b.addView(OsScreens.note(c, I18n.t("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.")));
+        b.addView(OsScreens.note(c, I18n.host("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.")));
         advanced(b, new String[]{"Calidad de los juegos"}, new String[]{"games"});
         VRtice.library(c,b,this::drawRight);
         if (VrActivity.isPico()) MrUi.add(c, b, h.prefs(), this::drawRight);   // (Pico: juegos en realidad mixta)
@@ -487,10 +487,10 @@ final class SettingsApp {
     private void about(LinearLayout b) {
         String v;
         try { v = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Exception e) { v = "?"; }
-        b.addView(OsScreens.note(c, "VRmin OS " + v + I18n.t(" · en la Mac: VRmin Host")));
+        b.addView(OsScreens.note(c, "VRmin OS " + v + I18n.host(" · en la Mac: VRmin Host")));
         b.addView(OsScreens.button(c, I18n.t("Ayuda"), false, x -> { if (root.getRootView() instanceof FrameLayout) Tutorials.showHelp((FrameLayout) root.getRootView()); }), OsScreens.wrap(c, 14));
         b.addView(OsScreens.button(c, I18n.t("Algo anda mal"), false, x -> h.report()), OsScreens.wrap(c, 8));
-        b.addView(OsScreens.note(c, I18n.t("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).")));
+        b.addView(OsScreens.note(c, I18n.host("Arma un reporte con los registros en el Escritorio de la Mac (sin claves ni datos personales).")));
         b.addView(OsScreens.button(c, I18n.t("Cerrar VRmin"), false, x -> h.quitApp()), OsScreens.wrap(c, 14));
         Boolean guion = h.guion();
         if (guion != null) toggle(b, I18n.t("Guion para grabar"), I18n.t("Solo lo ves vos: no sale en la grabación. Clic en el joystick derecho, sigue; en el izquierdo, vuelve."), guion, h::setGuion);

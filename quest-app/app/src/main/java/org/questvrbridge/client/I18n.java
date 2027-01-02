@@ -31,6 +31,11 @@ final class I18n {
     private static final Map<String, String> EN = new HashMap<>();
     static { I18nEn.fill(EN); }
 
+    static String host(String es) {
+        String value=t(es);
+        return Link.I.windowsHost() ? value.replace("Mac","PC") : value;
+    }
+
     /** Texto en el idioma elegido. */
     static String t(String es) {
         if (es == null || !english()) return es;

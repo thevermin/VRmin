@@ -4,6 +4,8 @@ import Foundation
 
 enum LogEn {
     private static let pairs: [(String, String)] = [
+        ("Va lento, y no se pudo anotar en qué se le va el tiempo", "Running slow, and couldn't record where its time goes"),
+        ("Va lento: anotado en qué se le va el tiempo", "Running slow: recorded where its time goes"),
         ("no se pudo abrir el puerto", "could not open the port"),
         ("descartado", "dropped"),
         ("No se pudo crear la textura de lectura", "Could not create the readback texture"),
@@ -57,7 +59,8 @@ enum LogEn {
         ("Si el juego mira para otro lado o te ves desde afuera: mirá al visor con los controles delante del pecho y mantené el botón de menú izquierdo (centra y calibra", "If the game faces the wrong way or you see yourself from outside: look at the headset with the controllers in front of your chest and hold the left menu button (centers and calibrates"),
         ("Los juegos se pueden abrir cuando el visor esté listo. Si tarda, tocá «Empezar» en VRmin Host otra vez o apretá una vez el botón de encendido del visor.", "Games can be opened once the headset is ready. If it takes long, click “Start” in VRmin Host again or press the headset's power button once."),
         ("El visor no ve los dos controles: ponete delante del visor, a 1–2 m, con los controles a la vista (si alguno no responde, apretá un botón", "The headset can't see both controllers: stand in front of it, 1–2 m away, with the controllers in view (if one doesn't respond, press a button"),
-        ("Para usar el mouse desde el visor: Ajustes del Sistema > Privacidad y seguridad > Accesibilidad > activá QuestVRBridge", "To use the mouse from the headset: System Settings > Privacy & Security > Accessibility > turn on VRmin Host"),
+        ("No se pudo escuchar el mouse (falta el permiso de Accesibilidad): el puntero va en el video y la pantalla de la Mac queda prendida", "Could not listen to the mouse (Accessibility permission missing): the pointer goes in the video and the Mac display stays on"),
+        ("Falta el permiso de Accesibilidad: macOS lo está pidiendo en la Mac", "Accessibility permission missing: macOS is asking for it on the Mac"),
         ("Sin adb: para que el visor no apague la pantalla, instalá las herramientas en VRmin Host (o tapá el sensor", "No adb: to keep the headset display on, install the tools in VRmin Host (or cover the sensor"),
         ("Centrando en 3 segundos: mirá la pantalla donde ves el juego, con los dos controles delante del pecho", "Centering in 3 seconds: look at the screen where you see the game, with both controllers in front of your chest"),
         ("La grabación de la Mac no se guardó (¿falta el permiso de Grabación de pantalla para VRmin Host?", "The Mac recording wasn't saved (is the Screen Recording permission for VRmin Host missing?"),

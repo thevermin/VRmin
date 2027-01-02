@@ -9,7 +9,7 @@ for name in test_group_resize test_solar_clock test_workspace_focus test_vrtice 
   c++ -std=c++17 "tools/$name.cpp" -o "$tmp/$name"
   "$tmp/$name"
 done
-for name in control_anchor layers decoder diagnostics install espacios aurora aurora_boat siroco cueva ciudad vrtice_view orbita estudio; do
+for name in control_anchor layers decoder diagnostics install espacios aurora nieve aurora_boat siroco cueva ciudad vrtice_view orbita estudio tren; do
   echo "== $name =="
   python3 "tools/test_$name.py"
 done

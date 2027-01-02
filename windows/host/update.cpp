@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <thread>
+#include <bcrypt.h>
 
 bool cableReady();
 void cableForgetVersion();
@@ -72,6 +73,11 @@ static std::string g_updMsg, g_busy;
 static bool beta() { std::lock_guard<std::mutex> g(g_setLock); return g_set.beta; }
 
 void updatesCheck(bool manual) {
+#ifdef VRMIN_LAB
+    std::lock_guard<std::mutex> guard(uLock);
+    g_updMsg=tr("Lab usa el APK incluido","Lab uses the bundled APK");
+    return;
+#endif
     if (manual) { std::lock_guard<std::mutex> g(uLock); g_updMsg = tr("Buscando…", "Checking…"); }
     Json list = Json::parse(httpGet(L"api.github.com", L"/repos/thevermin/VRmin/releases?per_page=30"));
     if (list.t != Json::Arr) {
@@ -133,6 +139,10 @@ Json updatesState() {
     bool back = !beta() && !v.empty() && v != "?" && !g_apk.version.empty() && g_apk.version != v
                 && std::find(g_betaApks.begin(), g_betaApks.end(), v) != g_betaApks.end();
     bool appAction = cableReady() && !g_apk.version.empty() && v != "?" && (v.empty() || newer(g_apk.version, v) || back);
+#ifdef VRMIN_LAB
+    return Json::object().set("lab",true).set("host","").set("apk","Lab").set("apkBack",false)
+        .set("apkAction",cableReady() && v!="?").set("msg",g_updMsg).set("busy",g_busy).set("beta",false);
+#endif
     return Json::object().set("host", g_host.version).set("hostBack", g_hostBack).set("apk", g_apk.version).set("apkBack", back)
         .set("apkAction", appAction).set("msg", g_updMsg).set("busy", g_busy).set("beta", beta());
 }
@@ -149,6 +159,39 @@ static std::wstring tempDir(const wchar_t *name) {
 
 /// Instala (o actualiza, o vuelve a la estable) VRmin en el visor por el cable USB-C
 bool updatesInstallQuestApp() {
+#ifdef VRMIN_LAB
+    {
+        std::lock_guard<std::mutex> guard(uLock);
+        if (!g_busy.empty() || !cableReady()) return false;
+        g_busy=tr("Verificando VRmin Lab…","Checking VRmin Lab…");
+    }
+    auto path=exeDir()+L"\\VRmin-Lab.apk";
+    auto bytes=readFile(path);
+    BCRYPT_ALG_HANDLE alg=nullptr;
+    unsigned char digest[32];
+    bool valid=!bytes.empty() && bytes.size()<(512u<<20) &&
+        BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)==0 &&
+        BCryptHash(alg,nullptr,0,(PUCHAR)bytes.data(),(ULONG)bytes.size(),digest,sizeof digest)==0;
+    if (alg) BCryptCloseAlgorithmProvider(alg,0);
+    std::string calculated;
+    if (valid) for(auto b:digest) for(int shift:{4,0}) calculated+="0123456789abcdef"[(b>>shift)&15];
+    bool success=false;
+    if (valid && calculated==VRMIN_APK_SHA && !adbPath().empty()) {
+        busy(tr("Instalando VRmin Lab…","Installing VRmin Lab…"));
+        int code=-1;
+        auto result=runCapture(adbPath(),L"install -r \""+path+L"\"",300000,&code);
+        success=code==0 && result.find("Success")!=std::string::npos;
+        logmsg("[Lab] adb: %s",result.c_str());
+        cableForgetVersion();
+    } else logmsg("[Lab] APK missing or mismatched, or ADB unavailable");
+    {
+        std::lock_guard<std::mutex> guard(uLock);
+        g_busy.clear();
+        g_updMsg=success?tr("VRmin Lab instalado","VRmin Lab installed"):tr("No se instaló Lab. Revisá el registro.","Lab installation failed. Check the log.");
+    }
+    return success;
+#endif
+
     Nueva a;
     {
         std::lock_guard<std::mutex> g(uLock);
@@ -165,13 +208,8 @@ bool updatesInstallQuestApp() {
         busy(tr("Instalando en el visor (no lo desconectes)…", "Installing on the headset (don't unplug it)…"));
         logmsg("[cable] Installing on the headset (don't unplug it)…");
         std::string out = runCapture(adb, L"install -r \"" + apk + L"\"", 300000, nullptr);
-        // Volver a una versión anterior (de una beta a la estable): Android no deja instalarla encima; se desinstala
-        // la beta y se instala la estable (los ajustes del visor vuelven a los de fábrica)
-        if (out.find("INSTALL_FAILED_VERSION_DOWNGRADE") != std::string::npos) {
-            logmsg("[cable] It's an older version: uninstalling the one on the headset and installing this one (headset settings go back to defaults)…");
-            runCapture(adb, L"uninstall com.vrmin.app", 60000, nullptr);
-            out = runCapture(adb, L"install \"" + apk + L"\"", 300000, nullptr);
-        }
+        if (out.find("INSTALL_FAILED_VERSION_DOWNGRADE") != std::string::npos)
+            logmsg("[cable] Android rejected an older version. Existing headset data was preserved.");
         ok = out.find("Success") != std::string::npos;
         if (ok) logmsg("[cable] Done: open VRmin in the headset (Library › Unknown sources)");
         else if (out.find("INSTALL_FAILED_UPDATE_INCOMPATIBLE") != std::string::npos)
@@ -186,6 +224,9 @@ bool updatesInstallQuestApp() {
 
 /// Baja la VRmin Host nueva (o la estable) y se reemplaza: al cerrarse, la nueva se copia encima y se abre
 bool updatesInstallHost() {
+#ifdef VRMIN_LAB
+    return false;
+#endif
     Nueva n;
     {
         std::lock_guard<std::mutex> g(uLock);

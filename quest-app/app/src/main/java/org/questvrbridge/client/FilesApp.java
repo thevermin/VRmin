@@ -94,7 +94,7 @@ final class FilesApp {
         OsScreens.scrollCue(places);
         places.addView(sideList);
         side.addView(places,new LinearLayout.LayoutParams(-1,0,1f));
-        TextView hint = OsScreens.text(c, I18n.t("Arrastrá un archivo del Finder más allá del borde de la pantalla de la Mac para traerlo acá."), 12, false);
+        TextView hint = OsScreens.text(c, Link.I.windowsHost() ? (I18n.english() ? "Drop files from File Explorer into VRmin Host." : "Arrastrá archivos del Explorador a VRmin Host.") : I18n.host("Arrastrá un archivo del Finder más allá del borde de la pantalla de la Mac para traerlo acá."), 12, false);
         hint.setTextColor(WidgetKit.sub());
         hint.setPadding(dp(6), 0, dp(4), 0);
         side.addView(hint);
@@ -224,7 +224,7 @@ final class FilesApp {
         b.setColor(Color.argb(26, 255, 255, 255));
         k.setBackground(b);
         k.addView(OsScreens.text(c, I18n.t("Para ver todos los archivos del visor, VRmin necesita permiso."), 15, true));
-        TextView how = OsScreens.text(c, I18n.t("Si el botón no abre los ajustes, en la Mac: adb shell appops set com.vrmin.app MANAGE_EXTERNAL_STORAGE allow"), 12, false);
+        TextView how = OsScreens.text(c, I18n.host("Si el botón no abre los ajustes, en la Mac: adb shell appops set com.vrmin.app MANAGE_EXTERNAL_STORAGE allow"), 12, false);
         how.setTextColor(WidgetKit.sub());
         how.setPadding(0, dp(4), 0, dp(10));
         k.addView(how);
@@ -302,7 +302,7 @@ final class FilesApp {
         }
         if (!f.isDirectory()) {
             if (f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) add(a, button(I18n.t("Instalar"), true, v -> install(c, f)));
-            add(a, button(I18n.t("A la Mac"), false, v -> sendToMac(f)));
+            add(a, button(I18n.host("A la Mac"), false, v -> sendToMac(f)));
         }
         add(a, button(I18n.t("Copiar"), false, v -> { clip = f; clipCut = false; expanded = null; draw(); }));
         add(a, button(I18n.t("Cortar"), false, v -> { clip = f; clipCut = true; expanded = null; draw(); }));
@@ -570,7 +570,7 @@ final class FilesApp {
                     if(hd[1]<0 || got!=hd[1] || total>0 && got!=total) throw new java.io.EOFException();
                     java.nio.file.Files.move(staging.toPath(),out.toPath());
                     MediaScannerConnection.scanFile(c, new String[]{out.getAbsolutePath()}, null, null);
-                    setStatus(String.format(I18n.t("«%s» llegó de la Mac"), out.getName()));
+                    setStatus(String.format(I18n.host("«%s» llegó de la Mac"), out.getName()));
                     log("Archivos: llegó de la Mac " + out.getName() + " (" + got + " bytes) a " + dir);
                 } catch (Exception e) {
                     staging.delete();
@@ -625,9 +625,9 @@ final class FilesApp {
                     long[] hd = readHead(sk.getInputStream());
                     if (hd[0] != 200) throw new Exception("respuesta " + hd[0]);
                 }
-                setStatus(String.format(I18n.t("«%s» está en Descargas, en la Mac"), name));
+                setStatus(String.format((Link.I.windowsHost() ? (I18n.english()?"Received %s in Downloads/VRmin":"Recibido %s en Descargas/VRmin") : I18n.host("«%s» está en Descargas, en la Mac")), name));
             } catch (Exception e) {
-                setStatus(String.format(I18n.t("No se pudo mandar «%s» a la Mac"), name));
+                setStatus(String.format(I18n.host("No se pudo mandar «%s» a la Mac"), name));
                 log("Archivos: no se pudo mandar " + name + ": " + e);
             }
         });
@@ -641,7 +641,7 @@ final class FilesApp {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 setStatus(I18n.t("Permití instalar apps y tocá Instalar de nuevo."));
             } catch (Exception e) {
-                setStatus(I18n.t("Para instalar, en la Mac: adb shell appops set com.vrmin.app REQUEST_INSTALL_PACKAGES allow"));
+                setStatus(I18n.host("Para instalar, en la Mac: adb shell appops set com.vrmin.app REQUEST_INSTALL_PACKAGES allow"));
             }
             return;
         }

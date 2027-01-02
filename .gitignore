@@ -19,3 +19,7 @@ mac/test/gpu_name.inc
 *.jks
 *.keystore
 quest-app/keystore/
+
+mac/app/compilacion*.log
+
+mac/gptk/lib/

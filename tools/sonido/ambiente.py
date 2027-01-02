@@ -174,6 +174,45 @@ def fuego(n):   # la salamandra cerrada: el tiro y algún chasquido muy bajito
         t+=1.2+3.5*rng.random()
     return eco(x,.4,3000,.006,.25)
 
+# --- el Tren
+@sonido(43,-22)
+def tren(n):   # el motor, de adentro del coche: un zumbido parejo, con su tono, y las ruedas rodando. (Los parlantes del visor casi no dan
+    # por debajo de 120 Hz: lo que se tiene que oír va de 120 a 500. Ruido más agudo que eso ya parece viento)
+    seg=n/R; t=np.arange(n)/R; k=lambda f:round(f*seg)/seg; mece=vaiven(n,3.,.84,1.); x=.34*forma(n,banda(70,240,5,.5))*mece
+    for f,g in((61.5,.22),(82,.26),(123,.40),(164,.36),(205,.24),(246,.20),(328,.13),(410,.075),(492,.040)):   # (cada uno, doble y apenas desafinado: late despacio)
+        for d in(-.13,.17): x+=g*np.sin(2*np.pi*k(f+d*f/82)*t+rng.random()*6)*mece
+    return x
+@sonido(7,-19)
+def bocina_tren(n):   # la bocina de la locomotora, allá adelante: un acorde de tres notas, dos toques, y el valle que contesta
+    x=np.zeros(n)
+    for t0,dur,g in((.15,1.1,.8),(1.75,1.9,1.)):
+        m=largo(dur); u=np.arange(m)/R; sube=np.clip(u/.09,0,1)**.7*np.clip((dur-u)/.22,0,1)
+        for f in(277.2,349.2,440.):
+            tono=f*(1-.018*np.exp(-u/.07)-.012*np.clip((u-dur+.25)/.25,0,1)); fase=2*np.pi*np.cumsum(tono)/R
+            poner(x,sum(np.sin(h*fase+h)*h**-1.25 for h in range(1,8))*sube*(1+.05*np.sin(2*np.pi*5.3*u)),t0,g*.33)
+    return filtro(eco(x,2.6,1800,.05,.42),lambda f:1/np.sqrt(1+(f/1700)**3))
+@sonido(30*1.2,-17,3,True)
+def vias(n):   # las juntas de los rieles: cada una, los dos ejes de un bogie y después los del otro
+    x=np.zeros(n)
+    for j in range(30):
+        for d,g in((0,1.),(.118,.86),(.47,.62),(.588,.52)):
+            m=largo(.24); u=np.arange(m)/R; a=g*(.80+.28*rng.random()); f=66+7*rng.random()
+            golpe=np.sin(2*np.pi*f*u*(1-.25*u))*np.exp(-u/.045)+.40*np.sin(2*np.pi*(171+16*rng.random())*u)*np.exp(-u/.022)
+            roce=signal.sosfilt(signal.butter(2,[260,1300],'band',fs=R,output='sos'),rng.standard_normal(m))*np.exp(-u/.016)*.55
+            poner(x,(golpe+roce)*np.clip(u/.0025,0,1),j*1.2+d+.006*rng.standard_normal(),a)
+    return filtro(eco(x,.35,1500,.006,.28),lambda f:1/np.sqrt(1+(f/1500)**3))
+@sonido(67,-21,3,True)
+def coche(n):   # el coche que trabaja: maderas que crujen, copas que se rozan
+    x=np.zeros(n); t=1.5
+    while t<n/R-2:
+        g=.4+.6*rng.random()
+        if rng.random()<.62:   # madera
+            m=largo(.10+.22*rng.random()); u=np.linspace(0,1,m); paso=np.cumsum((26+46*u*rng.random()+10*rng.random())/R); y=(np.diff(np.floor(paso),prepend=0)>0)*(.5+.5*rng.random(m)); y=signal.sosfilt(signal.butter(2,[240+200*rng.random(),1500],'band',fs=R,output='sos'),y); poner(x,y*np.sin(np.pi*u)**.5,t,g*9)
+        else:   # cristal
+            for i in range(int(rng.integers(1,4))): m=largo(.5); u=np.arange(m)/R; f=2100+900*rng.random(); poner(x,(np.sin(2*np.pi*f*u)+.5*np.sin(2*np.pi*f*2.71*u))*np.exp(-u/.07)*np.clip(u/.001,0,1),t+i*(.05+.10*rng.random()),g*.16)
+        t+=1.6+4.2*rng.random()
+    return eco(x,.4,3500,.006,.30)
+
 # --- la Ciudad
 @sonido(59,-24)
 def ciudad(n):   # el tránsito, allá abajo: motores que pasan, con su tono (el ruido solo parecía viento)

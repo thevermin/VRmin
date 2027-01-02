@@ -57,8 +57,8 @@ distance, or use your Mac's mouse, the controllers, or a mix of everything.
 
 <img src="docs/media/hands.gif" alt="Real hands over the Mac's windows" width="600">
 
-### 🌌 Six spaces, at any time of day
-**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city** and **Rainy studio**, made for VRmin, each with
+### 🌌 Seven spaces, at any time of day
+**Southern Lights**, **Orbit**, **Valley cave**, **Siroco**, **Neon city**, **Rainy studio** and **Valley train**, made for VRmin, each with
 its own sound. Move the sun, or let it follow the clock. Your windows reflect on the water and the glass.
 
 <img src="docs/media/spaces.gif" alt="VRmin's spaces, and the light going from night to day" width="600">
@@ -70,7 +70,7 @@ room, as much as you want, with the mouse wheel or the left stick.
 <img src="docs/media/portal.gif" alt="Drawing a portal to the real room, with a cat in it" width="600">
 
 ### 🎮 And yes, SteamVR games. On a Mac.
-Your SteamVR library, on Apple Silicon. Tested with games like **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR:
+Your SteamVR library, on Apple Silicon. Tested with games like **Half-Life: Alyx**, **SUPERHOT VR**, **Beat Saber**, **Aircar** and **Kayak VR:
 Mirage** ([full list](../../discussions/6)); not every game works yet. VRmin picks the right way to run each one: OpenXR
 straight to VRmin, OpenVR through OpenComposite (lighter), or the **real SteamVR** (beta), with its menu in the headset.
 

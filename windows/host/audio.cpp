@@ -96,3 +96,30 @@ static void audioThread() {
 }
 
 void audioStart() { std::thread(audioThread).detach(); }
+
+#include <endpointvolume.h>
+// Re-resolve the endpoint on each operation so a device change never controls the old output.
+int pcVolume(float level) {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
+    IMMDeviceEnumerator *devices=nullptr;
+    IMMDevice *out=nullptr;
+    IAudioEndpointVolume *control=nullptr;
+    float value=-1;
+    BOOL mute=FALSE;
+    HRESULT hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&devices));
+    if (SUCCEEDED(hr)) hr=devices->GetDefaultAudioEndpoint(eRender,eMultimedia,&out);
+    if (SUCCEEDED(hr)) hr=out->Activate(__uuidof(IAudioEndpointVolume),CLSCTX_ALL,nullptr,(void**)&control);
+    if (SUCCEEDED(hr) && level>=0 && level<=1) {
+        hr=control->SetMasterVolumeLevelScalar(level,nullptr);
+        if (SUCCEEDED(hr) && level>0) hr=control->SetMute(FALSE,nullptr);
+    }
+    if (SUCCEEDED(hr)) hr=control->GetMasterVolumeLevelScalar(&value);
+    if (SUCCEEDED(hr)) hr=control->GetMute(&mute);
+    if (control) control->Release();
+    if (out) out->Release();
+    if (devices) devices->Release();
+    if (SUCCEEDED(init)) CoUninitialize();
+    if (FAILED(hr) && level>=0) logmsg("[volume] Endpoint error %lx",hr);
+    return FAILED(hr) ? -1 : mute ? 0 : int(value*100+0.5f);
+}

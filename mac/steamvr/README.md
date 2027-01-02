@@ -16,3 +16,10 @@ On the Mac it runs inside VRmin's Windows, with SteamVR for Windows installed in
   Log: `C:\questvrbridge\cliente_gl.log`.
 
 Status: step 1 (the devices, a fixed pose, the play area; frames are only counted).
+
+### Voile guest build
+
+Run `OPENVR_HEADERS=/path/to/openvr/headers CXX=x86_64-w64-mingw32-clang++ bash build_voile.sh`
+with LLVM-MinGW (tested with 20261215). The resulting `driver_voile.dll` is installed as
+`driver_vrmin.dll` only in VRChat's private guest. It reads the completed stereo frame from
+D3D11 staging textures into the three VRS1 pixel slots. The desktop build keeps DXMT sharing.

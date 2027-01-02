@@ -27,7 +27,7 @@ static bool loadCueva(App &app) {
     auto program=[&](const char *vs,const char *valley,const char *fs,const char *extra) {
         // (la roca y las hojas se calculan con 16 bits: la placa hace el doble de cuentas por vez; lo que necesita más lo pide)
         const bool half=fs==CUEVA_ROCK_FS; const char *precision=half?"mediump":"highp";
-        const std::string head="#version 300 es\n", sun=SceneLight::uniforms(CUEVA_LIGHT,precision), v=head+sun+vs, f=head+extra+"precision "+precision+" float;\n"+sun+CUEVA_COMMON+(vs==CUEVA_ROCK_VS?SCREEN_ECHO:"")+valley+fs;
+        const std::string head="#version 300 es\n", sun=SceneLight::uniforms(CUEVA_LIGHT,precision), v=head+sun+vs, f=head+extra+"precision "+precision+" float;\n"+sun+SOFT_LOOK+CUEVA_COMMON+(vs==CUEVA_ROCK_VS?SCREEN_ECHO:"")+valley+fs;
         GLuint a=compileShader(GL_VERTEX_SHADER,v.c_str()),b=compileShader(GL_FRAGMENT_SHADER,f.c_str()),p=glCreateProgram();
         glAttachShader(p,a); glAttachShader(p,b); glLinkProgram(p); glDeleteShader(a); glDeleteShader(b);
         GLint ok=0; glGetProgramiv(p,GL_LINK_STATUS,&ok);

@@ -1,6 +1,10 @@
 name: Revisar el Host (Mac)
-# Solo a mano (los minutos de Mac cuestan más): revisa que el renderizador y la ventana del Host compilen
-on: workflow_dispatch
+# Revisa que el renderizador y la ventana del Host compilen
+on:
+  push:
+    branches: [lab]
+    paths: ['mac/**', 'comun/**', '.github/workflows/mac-check.yml']
+  workflow_dispatch:
 jobs:
   check:
     runs-on: macos-15
@@ -13,6 +17,11 @@ jobs:
           xcrun clang -O2 -w -Icomun -Icomun/mbedtls/include -Icomun/mbedtls/library '-DMBEDTLS_CONFIG_FILE="red_mbedtls.h"' tools/test_red.c comun/red.c comun/mbedtls/library/*.c -o "$RUNNER_TEMP/red" && "$RUNNER_TEMP/red"
       - name: Las pruebas que necesitan Swift
         run: for t in direct_host notes_retry ultrawide_text; do echo "== $t"; python3 tools/test_$t.py; done
+      - name: Cerrar todo no cierra los juegos de CrossOver
+        # (también con un programa de Intel traducido por Rosetta, como los de Wine)
+        run: |
+          bash tools/test_cerrar.sh
+          CERRAR_ARCH="-arch x86_64" bash tools/test_cerrar.sh
       - name: Probar quién usa el procesador
         run: |
           T="$RUNNER_TEMP/cpu"; mkdir -p "$T/wine"

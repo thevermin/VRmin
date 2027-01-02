@@ -40,7 +40,7 @@ RED=$(mktemp -d); C="$(cd ../comun && pwd)"
 swc renderer/compilacion.log -O -import-objc-header ../comun/red.h renderer/main.swift "$RED/libred.a" -o "$R/QuestRenderer" || falla renderer/compilacion.log
 rm -rf "$RED"
 echo "3/3 Copiando archivos..."
-xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_errores.c -o "$R/arreglo_errores.dylib" 2> app/compilacion_arreglo.log || falla app/compilacion_arreglo.log
+xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=$MIN_MACOS -O2 -dynamiclib app/recursos/arreglo_errores.c app/recursos/arreglo_x87.c -o "$R/arreglo_errores.dylib" 2> app/compilacion_arreglo.log || falla app/compilacion_arreglo.log
 # Micrófono virtual «VRmin Mic» (BlackHole, ver mic/README.md): entrada visible de 1 canal y una salida oculta
 # donde VRmin Host pone lo que llega del micrófono del visor
 D="$R/VRminMic.driver/Contents"; mkdir -p "$D/MacOS" "$D/Resources"
@@ -55,10 +55,23 @@ cp app/recursos/*.sh app/recursos/*.py app/recursos/*.json "$R/"
 cp app/recursos/juegos_por_ojo.txt "$R/"
 cp app/recursos/LICENCIAS_DE_TERCEROS.md "$R/"
 mkdir -p "$R/steam" && cp app/recursos/steam/steamwebhelper.exe app/recursos/steam/ocultar_steam.exe "$R/steam/"
+mkdir -p "$R/piezas" "$R/lanzadores" && cp -R wine/piezas/x86_64-windows wine/piezas/i386-windows "$R/piezas/" && cp app/recursos/lanzadores/* "$R/lanzadores/"
+mkdir -p "$R/dx9" && cp -R wine/dx9/x86 wine/dx9/x64 wine/dx9/winemetal_dxmt9.so wine/dx9/LICENSE-*.txt "$R/dx9/" && install -m 755 wine/dx9/x87sidecar "$R/x87sidecar"
 cp server.py "$R/"
 cp web/index.html "$R/web/"
 cp openxr/questvrbridge_openxr.dll openxr/questvrbridge_openxr.json "$R/openxr/"
 [ -f openxr/questvrbridge_openxr32.dll ] && cp openxr/questvrbridge_openxr32.dll openxr/questvrbridge_openxr32.json "$R/openxr/"
+# Lab only. Release packaging needs upstream license bundle and review.
+if [ -x alvr/VRminALVR ] && [ "${VRMIN_LAB_ALVR:-0}" = 1 ]; then
+  cp alvr/LICENSE-ALVR.txt "$R/" || exit 1
+  install -m 755 alvr/VRminALVR "$R/VRminALVR" || exit 1
+  codesign --force --sign - "$R/VRminALVR" || exit 1
+fi
+mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin steamvr/cliente_gl "$R/steamvr/"
+if [ "${VRMIN_LAB_ALVR:-0}" = 1 ]; then   # (VRChat por Voile, sin terminar: solo en el Lab)
+  cp steamvr/driver_voile.dll "$R/steamvr/"
+  mkdir -p "$R/wine/voile" && cp wine/voile/{d3d11,dxgi,d3d12}.dll wine/voile/virgl_test_server "$R/wine/voile/"
+fi
 # GPTK 3 engine (mac/gptk/build_engine.sh), optional: without it the app is built with DXMT only.
 # Its OpenXR runtime keeps the name the JSON points to.
 if [ -f gptk/lib/vrmin_openxr.dll ]; then
@@ -72,7 +85,6 @@ fi
 if [ -n "${VRMIN_GPTK3_OVERLAY:-}" ] && [ -f "$VRMIN_GPTK3_OVERLAY" ]; then
   mkdir -p "$R/gptk" && cp "$VRMIN_GPTK3_OVERLAY" "$R/gptk/wine-gptk3-11.8.tar.gz" && cp "$VRMIN_GPTK3_OVERLAY.sha256" "$R/gptk/wine-gptk3-11.8.tar.gz.sha256"
 fi
-mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin steamvr/cliente_gl "$R/steamvr/"
 # Python propio (python-build-standalone, licencia PSF): VRmin lo usa para su servidor y sus scripts. El de /usr/bin
 # pide instalar las herramientas de desarrollo de Apple, y nadie tendría que necesitarlas para jugar. Se baja una vez
 # (queda en ~/Library/Caches/VRmin) y se le sacan las partes que VRmin no usa (Tk, IDLE, pip, pruebas): unos 30 MB.
@@ -99,12 +111,17 @@ find "$R/python" -type f \( -name '*.so' -o -name '*.dylib' -o -path '*/bin/pyth
 mkdir -p "$R/opencomposite" && cp opencomposite/vrclient_x64.dll opencomposite/vrclient.dll opencomposite/README.md opencomposite/LICENSE-OpenComposite.txt "$R/opencomposite/"
 chmod +x "$R"/*.sh "$R/QuestRenderer"
 # Ícono (a partir de app/AppIcon.png)
-I="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$I"
+iconTemp="$(mktemp -d)" || exit 1
+I="$iconTemp/AppIcon.iconset"; mkdir -p "$I" || exit 1
 for s in 16 32 128 256 512; do
   sips -z $s $s app/AppIcon.png --out "$I/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) app/AppIcon.png --out "$I/icon_${s}x${s}@2x.png" >/dev/null
 done
-iconutil -c icns "$I" -o "$NUEVA/Contents/Resources/AppIcon.icns" || echo "Aviso: no se pudo armar el ícono"
+if ! iconutil -c icns "$I" -o "$NUEVA/Contents/Resources/AppIcon.icns"; then
+  cp "$APP/Contents/Resources/AppIcon.icns" "$NUEVA/Contents/Resources/" 2>/dev/null || echo "Aviso: no se pudo armar el ícono"
+fi
+rm -rf "$I"
+rmdir "$iconTemp" 2>/dev/null || true
 cp "$NUEVA/Contents/Resources/AppIcon.icns" "$R/VRminMic.driver/Contents/Resources/VRminMic.icns" 2>/dev/null || true
 codesign --force --sign - "$R/VRminMic.driver" || { echo "Falló la firma del micrófono"; exit 1; }
 if [ $PAQUETE = 1 ]; then

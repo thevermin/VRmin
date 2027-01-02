@@ -20,9 +20,11 @@ struct SteamGame: Identifiable, Hashable {
     let name: String
     let installdir: String
     let inLibrary: Bool     // está en el Steam de QuestVRBridge
-    let inGameHub: Bool     // está descargado en GameHub
+    let inGameHub: Bool     // está descargado en GameHub o en CrossOver (ver origen)
     var lastPlayed: Int = 0 // la última vez que se jugó (segundos desde 1970; 0: nunca)
     var exe: String? = nil  // juego de fuera de Steam: su .exe en la Mac (agregado en la Biblioteca)
+    var origen: URL? = nil  // de dónde se puede traer: la carpeta «steamapps» de GameHub o de una botella de CrossOver
+    var origenNombre: String { origen?.path.contains("/CrossOver/Bottles/") == true ? "CrossOver" : "GameHub" }
     var library: URL? = nil // su biblioteca de Steam (la carpeta «steamapps»), si no es la de VRmin
 }
 
@@ -465,6 +467,67 @@ final class AppModel: ObservableObject {
     @Published var steamVRInstalado = false
 
     // Calidad (se guarda entre usos; se aplica al encender o reiniciar el servidor)
+    @Published var voileEvent = ""
+    @Published var voileBusy = false
+    @Published var gamePortReady = false
+    /// VRChat por Voile, sin terminar: solo está si VRmin Host se compiló con probar_lab.sh, que es cuando viene su driver
+    var hasVoile: Bool { FileManager.default.fileExists(atPath: res.appendingPathComponent("steamvr/driver_voile.dll").path) }
+    private var chatProcess: Process?
+    func stopVRChat() { chatProcess?.terminate() }   // (vrchat.py cierra el juego, SteamVR y el motor)
+    func vrchat(_ action: String) {
+        guard !changingStorage, !voileBusy else { return }
+        if action == "play", !gamePortReady {
+            if !serverRunning { startServer() }
+            voileEvent = L("Esperando al servidor de VRmin…")
+            voileBusy = true
+            waitForVRChatServer(40)
+            return
+        }
+        let process = makeProcess(["/bin/bash", res.appendingPathComponent("vrchat.sh").path, action], tag: "vrchat")
+        voileBusy = true
+        voileEvent = L("Preparando VRChat…")
+        process.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.voileBusy = false
+                self.refresh()
+                if proc.terminationStatus != 0 {
+                    if !self.voileEvent.hasPrefix("Falló") && !self.voileEvent.hasPrefix("Operation failed") {
+                        self.voileEvent = L("No se pudo iniciar. Revisá el registro de VRChat.")
+                    }
+                    self.append("[VRChat] " + self.voileEvent)
+                }
+            }
+        }
+        do { try process.run(); chatProcess = process }
+        catch { voileBusy = false; voileEvent = error.localizedDescription }
+    }
+    private func waitForVRChatServer(_ remaining: Int) {
+        if gamePortReady && serverRunning { voileBusy = false; vrchat("play"); return }
+        guard remaining > 0, serverRunning else {
+            voileBusy = false
+            voileEvent = L("El servidor de juegos no está listo. Revisá el puerto 9002.")
+            append("[VRChat] " + voileEvent)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.waitForVRChatServer(remaining - 1) }
+    }
+    @Published var alvrIP = UserDefaults.standard.string(forKey:"alvrIP") ?? "" {
+        didSet { UserDefaults.standard.set(alvrIP, forKey:"alvrIP"); pendingRestart = serverRunning && settingsKey != runningWith }
+    }
+    var hasALVR: Bool { FileManager.default.isExecutableFile(atPath: res.appendingPathComponent("VRminALVR").path) }
+    @Published var liveVR = UserDefaults.standard.dictionary(forKey:"liveVR") as? [String:Bool] ?? [:] {
+        didSet {
+            UserDefaults.standard.set(liveVR, forKey:"liveVR")
+            saveLiveVR()
+        }
+    }
+    private func saveLiveVR() {
+        do {
+            let json = try JSONEncoder().encode(liveVR)
+            try json.write(to: data.appendingPathComponent("live-vr.json"), options:.atomic)
+        } catch { append("VR settings: " + error.localizedDescription) }
+    }
     @Published var fps: Int = UserDefaults.standard.object(forKey: "fps") as? Int ?? 90 {
         didSet { UserDefaults.standard.set(fps, forKey: "fps"); settingsChanged() } }
     @Published var eye: Int = UserDefaults.standard.object(forKey: "eye") as? Int ?? 1024 {
@@ -518,7 +581,7 @@ final class AppModel: ObservableObject {
     @Published var pendingRestart = false
     private var restartAfterStop = false
     private var runningWith = ""
-    private var settingsKey: String { "\(runFps)/\(runEye)/\(runMbps)/\(audioMac)/\(audioOnlyMac)/\(cableOnly)/\(runFov)/\(codec)/\(backend)/\(micSource == "quest")" }
+    private var settingsKey: String { "\(alvrIP)/\(runFps)/\(runEye)/\(runMbps)/\(audioMac)/\(audioOnlyMac)/\(cableOnly)/\(runFov)/\(codec)/\(backend)/\(micSource == "quest")" }
     /// Micrófono de los juegos: "quest" (el del visor, por «VRmin Mic»), "" (el que use macOS) o el UID de uno de la Mac
     @Published var micSource: String = UserDefaults.standard.string(forKey: "micSource") ?? "" {
         didSet { UserDefaults.standard.set(micSource, forKey: "micSource"); writeMicFile(); settingsChanged() } }
@@ -791,10 +854,20 @@ final class AppModel: ObservableObject {
         #endif
         put(\.engineReady, fm.isExecutableFile(atPath: data.appendingPathComponent("motor/wswine.bundle/bin/wine").path)
             && !marcaMotor.isEmpty && marca.trimmingCharacters(in: .whitespacesAndNewlines) == marcaMotor)   // (otra versión del motor: hay que actualizarla)
-        put(\.gptkReady, fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/libd3dshared.dylib").path)
-            && fm.fileExists(atPath: data.appendingPathComponent("motor/gptk/gptk3/external/D3DMetal.framework/D3DMetal").path)
-            && fm.isExecutableFile(atPath: data.appendingPathComponent("motor/gptk/gptk3/wswine.bundle/bin/wine").path))
-        put(\.gptkIncluded, fm.fileExists(atPath: res.appendingPathComponent("gptk/questvrbridge_openxr.dll").path))
+        let gptk = data.appendingPathComponent("motor/gptk/gptk3")
+        let installed = ["wswine.bundle/bin/wine", "wswine.bundle/bin/wineserver"].allSatisfy {
+            fm.isExecutableFile(atPath: gptk.appendingPathComponent($0).path)
+        } && ["external/libd3dshared.dylib", "external/D3DMetal.framework/D3DMetal"].allSatisfy {
+            fm.fileExists(atPath: gptk.appendingPathComponent($0).path)
+        }
+        let runtime = ["gptk/questvrbridge_openxr.dll", "gptk/questvrbridge_openxr.json", "arreglo_gptk3.dylib", "arreglo_errores.dylib", "wine.sh"].allSatisfy {
+            fm.fileExists(atPath: res.appendingPathComponent($0).path)
+        }
+        let overlay = ["", ".sha256"].allSatisfy {
+            fm.fileExists(atPath: res.appendingPathComponent("gptk/wine-gptk3-11.8.tar.gz" + $0).path)
+        }
+        put(\.gptkReady, runtime && installed)
+        put(\.gptkIncluded, runtime && (installed || overlay))
         put(\.openComposite, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/questvrbridge/opencomposite/bin/vrclient_x64.dll").path))
         put(\.steamInstalled, fm.fileExists(atPath: data.appendingPathComponent("prefijo/drive_c/Program Files (x86)/Steam/steam.exe").path))
         put(\.steamVRInstalled, fm.fileExists(atPath: steamapps.appendingPathComponent("common/SteamVR/bin/win64/vrstartup.exe").path))
@@ -803,12 +876,19 @@ final class AppModel: ObservableObject {
         let libs = libraries
         var mine: [String: (name: String, dir: String, last: Int)] = [:], libOf: [String: URL] = [:]
         for lib in libs { for (id, info) in scanLibrary(lib) where mine[id] == nil { mine[id] = info; libOf[id] = lib } }
-        let gh = scanLibrary(fm.homeDirectoryForCurrentUser.appendingPathComponent("GameHub/steamapps"))
+        // (lo que se puede traer sin volver a bajarlo: GameHub y el Steam de cada botella de CrossOver)
+        let home = fm.homeDirectoryForCurrentUser
+        let bottles = home.appendingPathComponent("Library/Application Support/CrossOver/Bottles")
+        var gh: [String: (name: String, dir: String, last: Int)] = [:], ghOf: [String: URL] = [:]
+        for lib in [home.appendingPathComponent("GameHub/steamapps")]
+            + ((try? fm.contentsOfDirectory(atPath: bottles.path)) ?? []).sorted().flatMap({ steamLibraries(prefix: bottles.appendingPathComponent($0)) }) {
+            for (id, info) in scanLibrary(lib) where gh[id] == nil { gh[id] = info; ghOf[id] = lib }
+        }
         var list: [SteamGame] = []
         for id in Set(mine.keys).union(gh.keys) {
             let info = mine[id] ?? gh[id]!
             list.append(SteamGame(id: id, name: info.name, installdir: info.dir,
-                                  inLibrary: mine[id] != nil, inGameHub: gh[id] != nil, lastPlayed: info.last, library: libOf[id]))
+                                  inLibrary: mine[id] != nil, inGameHub: gh[id] != nil, lastPlayed: info.last, origen: ghOf[id], library: libOf[id]))
         }
         // Los de fuera de Steam (juegos_propios.json, los que todavía existen)
         struct Propios: Decodable { struct J: Decodable { let id: String; let nombre: String?; let exe: String }; let juegos: [J]? }
@@ -845,7 +925,7 @@ final class AppModel: ObservableObject {
         }
         // Arreglos de compatibilidad apenas un juego aparece en la biblioteca
         // (así también sirven si el juego se abre directo desde Steam)
-        for g in list where g.inLibrary && !checkedGames.contains(g.id) {
+        for g in list where g.id != "438100" && g.inLibrary && !checkedGames.contains(g.id) {
             checkedGames.insert(g.id)
             let dir = (g.library ?? steamapps).appendingPathComponent("common/\(g.installdir)")
             DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -952,6 +1032,13 @@ final class AppModel: ObservableObject {
     }
 
     private func handleLine(_ l: String, tag: String) {
+        if tag == "srv", l == "[VRmin] GAME_PORT_READY" { gamePortReady = true }
+        if tag == "vrchat", l.hasPrefix("[VRChat] ") { voileEvent = String(l.dropFirst(9)) }
+        if tag == "srv", l.hasPrefix("[Voile] ") {
+            if l == "[Voile] VRS1" { voileEvent = L("Memoria compartida validada") }
+            if l == "[Voile] TCP" { voileEvent = L("Se usará TCP. Revisá el registro de VRChat.") }
+            if l.hasPrefix("[Voile] FRAME ") { voileEvent = L("Primer cuadro por ojo") + " · " + l.dropFirst(14) }
+        }
         if tag == "srv", let r = l.range(of: "[emparejar] ") {
             let rest = l[r.upperBound...].split(separator: " ", maxSplits: 2).map(String.init)
             if rest.first == "CODIGO", rest.count >= 2 {
@@ -1172,7 +1259,21 @@ final class AppModel: ObservableObject {
                 let a = withUnsafeBytes(of: from.sin6_addr) { Array($0) }
                 let local = a == [UInt8](repeating: 0, count: 15) + [1]   // ::1
                     || (a.prefix(10).allSatisfy { $0 == 0 } && a[10] == 0xff && a[11] == 0xff && a[12] == 127)   // ::ffff:127.x.x.x
+                if local, txt.contains("\"vrchatVoile\""), let msg = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any],
+                   msg["qvb"] as? String == "vrchatVoile" {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.serverRunning, self.hasVoile else { return }
+                        self.vrchat("play")
+                    }
+                    continue
+                }
                 // Ajustes de juegos VR elegidos en el Quest: guardarlos y reiniciar el servidor para aplicarlos
+                if local, txt.contains("\"liveVR\""), let msg = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String:Any],
+                   msg["qvb"] as? String == "liveVR", let key = msg["key"] as? String,
+                   ["gameSgsr","displayLock","mixedHands","gameCompanion"].contains(key), let value = msg["on"] as? Bool {
+                    DispatchQueue.main.async { [weak self] in self?.liveVR[key] = value }
+                    continue
+                }
                 if txt.contains("\"settings\""), local, let o = try? JSONSerialization.jsonObject(with: Data(txt.utf8)) as? [String: Any] {
                     DispatchQueue.main.async {
                         guard let self else { return }
@@ -1211,13 +1312,15 @@ final class AppModel: ObservableObject {
 
     // MARK: Servidor
     func startServer() {
+        saveLiveVR()
         guard !changingStorage, server == nil else { return }
+        gamePortReady = false
         killLeftovers()   // por si quedó algo abierto de una vez anterior (ocupando los puertos)
         writeMicFile()
         writeEngineFile()
         append(L("▶︎ Encendiendo el servidor · %ld×%ld por ojo · %ld Hz · %ld Mbps", runEye, runEye, runFps, runMbps) + (audioMac ? L(" · sonido también en la Mac") : ""))
         let p = makeProcess(["/bin/bash", res.appendingPathComponent("servidor.sh").path], tag: "srv",
-                            extraEnv: ["VR_FPS": "\(runFps)", "VR_EYE": "\(runEye)", "VR_MBPS": "\(runMbps)",
+                            extraEnv: ["VR_ALVR_IP": hasALVR ? alvrIP : "", "VR_VOILE": hasVoile ? "1" : "", "VR_FPS": "\(runFps)", "VR_EYE": "\(runEye)", "VR_MBPS": "\(runMbps)",
                                        "VR_AUDIO_MAC": audioMac ? "1" : "0", "VR_AUDIO": audioOnlyMac ? "0" : "1",
                                        "VR_CABLE_ONLY": cableOnly ? "1" : "0", "VR_FOV": runFov, "VR_CODEC": codec,
                                        "VR_MIC": micSource == "quest" ? "quest" : "",
@@ -1229,7 +1332,7 @@ final class AppModel: ObservableObject {
                 if pr.terminationStatus != 0 && !self.stopRequested {
                     self.crashNote = L("El servidor de VRmin se cerró de golpe. Armá un reporte así lo revisamos.")
                 }
-                self.server = nil; self.serverRunning = false; self.questConnected = false; self.vigiaActive = false
+                self.gamePortReady = false; self.server = nil; self.serverRunning = false; self.questConnected = false; self.vigiaActive = false
                 self.questURL = nil; self.statsLine = ""; self.audioOK = false; self.desktopAudioSignal=false; self.headsetMicStreaming=false; self.desktopVideoStarted=false; self.pendingRestart = false
                 self.append(L("■ Servidor detenido"))
                 self.updateAwake()
@@ -1442,6 +1545,10 @@ final class AppModel: ObservableObject {
         uninstalling[g.id] = Date()
         run(L("Desinstalando %@", g.name), "instalar_juego.sh", [g.id, g.name, "desinstalar"], exclusive: false)
     }
+    /// Steam revisa los archivos del juego y baja solo los que faltan o están dañados
+    func verifyGame(_ g: SteamGame) {
+        run(L("Verificando %@", g.name), "instalar_juego.sh", [g.id, g.name, "validate"], exclusive: false)
+    }
     /// Esta vez sin VR, en una ventana de la Mac (sin el Quest)
     func playOnMac(_ g: SteamGame) {
         if !steamRunning && g.exe == nil { append(L("Primero abrí Steam y esperá a ver tu biblioteca.")); return }
@@ -1457,11 +1564,13 @@ final class AppModel: ObservableObject {
         restartServer()
         guard let id else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            if id == "438100", self?.hasVoile == true { self?.vrchat("play"); return }
             self?.run(L("Abriendo %@", name), "jugar.sh", [id], exclusive: false)
         }
     }
 
     func play(_ g: SteamGame) {
+        if g.id == "438100", hasVoile { vrchat("play"); return }
         if !serverRunning {   // se enciende solo y el juego se abre cuando está listo
             startServer()
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.serverRunning == true { self?.play(g) } }
@@ -1478,7 +1587,7 @@ final class AppModel: ObservableObject {
         let dir = g.exe.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } ?? (g.library ?? steamapps).appendingPathComponent("common/\(g.installdir)")
         let args = [g.id]   // el runtime y los argumentos los decide jugar.sh (perfil del juego)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let fixed = fixSteamVRBindings(gameDir: dir)
+            let fixed = g.id == "438100" ? [] : fixSteamVRBindings(gameDir: dir)
             DispatchQueue.main.async {
                 guard let self else { return }
                 for f in fixed { self.append(L("Arreglo de compatibilidad aplicado: %@ (original guardado como .qvb-original)", f)) }
@@ -1515,6 +1624,14 @@ final class AppModel: ObservableObject {
     }
     /// Le pide al Steam de VRmin que lo instale en esa carpeta (una biblioteca de Steam, o una nueva que se suma)
     func installGame(_ id: String, _ name: String, into folder: URL) {
+        // (un disco de Time Machine, por ejemplo, se ve pero no deja escribir)
+        guard FileManager.default.isWritableFile(atPath: folder.path) else {
+            let w = NSAlert()
+            w.messageText = L("No se puede instalar en «%@»", folder.lastPathComponent)
+            w.informativeText = L("macOS no deja escribir ahí. Si es el disco de Time Machine, agregale un volumen para los juegos con Utilidad de Discos (Edición › Agregar volumen APFS; no borra nada). Si no, fijate que VRmin Host tenga permiso en Ajustes del Sistema › Privacidad y seguridad › Archivos y carpetas.")
+            w.runModal()
+            return
+        }
         run(L("Instalando %@", name), "instalar_juego.sh", [id, name, "install", folder.path], exclusive: false)
     }
     /// Pausar, seguir o cancelar una descarga de Steam (Steam se reinicia de fondo: ver descarga.sh)
@@ -1529,7 +1646,7 @@ final class AppModel: ObservableObject {
     }
 
     func importGame(_ g: SteamGame) {
-        run(L("Importando %@ desde GameHub", g.name), "importar_gamehub.sh", [g.id])
+        run(L("Importando %@ desde %@", g.name, g.origenNombre), "importar_gamehub.sh", [g.id] + (g.origen.map { [$0.path] } ?? []))
     }
 
     func closeAll(then: (() -> Void)? = nil) {
@@ -1949,13 +2066,13 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 300)
                 Spacer()
-                if m.backend == "d3dmetal" && !m.gptkReady {
+                if m.gptkIncluded && m.backend == "d3dmetal" && !m.gptkReady {
                     Button(L("Instalar GPTK 3")) { installEngine() }
                         .buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil)
                 }
             }
             Text(m.backend == "d3dmetal"
-                 ? (m.gptkReady ? L("D3DMetal (GPTK 3) listo.") : L("Falta GPTK 3: elegí el DMG cuando lo instales."))
+                 ? (m.gptkReady ? L("D3DMetal para inicio directo. SteamVR y los juegos abiertos desde Steam usan DXMT.") : L("Falta GPTK 3: elegí el DMG cuando lo instales."))
                  : L("DXMT es el motor original de VRmin."))
                 .font(.caption).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             if m.pendingRestart {
@@ -1988,7 +2105,7 @@ struct ContentView: View {
     private func installEngine(reinstall: Bool = false) {
         guard m.busyTask == nil else { return }
         let title = reinstall ? L("Reinstalando el motor") : L("Instalando el motor")
-        if m.backend == "d3dmetal" {
+        if m.gptkIncluded && m.backend == "d3dmetal" {
             chooseGPTK3DMG { url in
                 guard let url else { return }
                 var args: [String] = []
@@ -2003,7 +2120,7 @@ struct ContentView: View {
 
     private var statusCard: some View {
         // «Listo» solo si de verdad está todo: motor, Steam instalado y abierto. Si falta algo, el botón lo hace.
-        let faltaGPTK = m.backend == "d3dmetal" && !m.gptkReady
+        let faltaGPTK = m.gptkIncluded && m.backend == "d3dmetal" && !m.gptkReady
         let falta = !m.rosetta && !m.engineReady ? L("Falta instalar Rosetta 2") : !m.engineReady ? L("Falta instalar el motor") : faltaGPTK ? L("Falta GPTK 3 (motor/gptk/gptk3)") : !m.steamInstalled ? L("Falta instalar Steam")
             : !m.steamRunning ? L("Falta abrir Steam") : m.steamStuck ? L("Steam se trabó") : nil
         let fix: (() -> Void)? = !m.rosetta && !m.engineReady ? { m.run(L("Instalando Rosetta 2"), "instalar_rosetta.sh") }
@@ -2104,12 +2221,12 @@ struct ContentView: View {
                     step(1, m.engineReady && m.openComposite)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("Motor de juegos de Windows")).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                        Text(!m.engineReady ? L("Sin instalar (≈270 MB)") : m.backend == "d3dmetal" && !m.gptkReady ? L("Falta GPTK 3 en motor/gptk/gptk3")
+                        Text(!m.engineReady ? L("Sin instalar (≈270 MB)") : m.gptkIncluded && m.backend == "d3dmetal" && !m.gptkReady ? L("Falta GPTK 3 en motor/gptk/gptk3")
                              : (m.openComposite ? L("Instalado") : L("Falta una parte (OpenComposite)")))
                             .font(.caption).foregroundStyle(Theme.text2)
                     }
                     Spacer()
-                    if !(m.engineReady && m.openComposite) || (m.backend == "d3dmetal" && !m.gptkReady) {
+                    if !(m.engineReady && m.openComposite) || (m.gptkIncluded && m.backend == "d3dmetal" && !m.gptkReady) {
                         Button(m.engineReady ? L("Completar") : L("Instalar")) { installEngine() }
                             .buttonStyle(Pill(primary: true)).disabled(m.busyTask != nil)
                     }
@@ -2828,6 +2945,26 @@ struct SettingsView: View {
                         })) {
                             Text(L("Apagado")).tag(0); Text(L("Suave")).tag(1); Text(L("Medio")).tag(2); Text(L("Fuerte")).tag(3)
                         }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    if m.hasALVR {
+                        group("ALVR Bridge · Lab", L("IP privada del visor. Dejá vacío para apagar. Usá una red de confianza y desactivá la codificación foveada.")) {
+                            TextField("192.168.1.20",text:$m.alvrIP).textFieldStyle(.roundedBorder)
+                        }
+                    }
+                    if m.hasVoile {
+                        group("VRChat · Lab", L("Se instala y se abre desde la Biblioteca, como cualquier juego. La primera vez prepara un motor aparte (605 MB) y se conecta con Steam para Mac.")) {
+                            Button(L("Abrir VRChat")) { m.vrchat("play") }.disabled(m.voileBusy || m.changingStorage)
+                            if !m.voileEvent.isEmpty { Text(m.voileEvent).font(.caption).textSelection(.enabled) }
+                            Button(L("Registro de VRChat")) {
+                                NSWorkspace.shared.activateFileViewerSelecting([m.data.appendingPathComponent("logs/vrchat.log")])
+                            }.buttonStyle(.link)
+                        }
+                    }
+                    group(L("Quest · VR"), L("Se aplica en el visor sin reiniciar el juego.")) {
+                        Toggle("Display Lock", isOn: Binding(get:{ m.liveVR["displayLock"] ?? true }, set:{ m.liveVR["displayLock"] = $0 }))
+                        Toggle("Snapdragon GSR", isOn: Binding(get:{ m.liveVR["gameSgsr"] ?? false }, set:{ m.liveVR["gameSgsr"] = $0 }))
+                        Toggle(L("Manos y controles independientes"), isOn: Binding(get:{ m.liveVR["mixedHands"] ?? false }, set:{ m.liveVR["mixedHands"] = $0 }))
+                        Toggle(L("Panel de muñeca"), isOn: Binding(get:{ m.liveVR["gameCompanion"] ?? false }, set:{ m.liveVR["gameCompanion"] = $0 }))
                     }
                     group(L("Códec de video"), L("HEVC da mejor imagen con los mismos Mbps. H.264 queda como opción temporal, por si HEVC anda mal.")) {
                         Picker(L("Códec"), selection: $m.codec) {

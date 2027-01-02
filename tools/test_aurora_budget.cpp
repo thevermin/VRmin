@@ -21,4 +21,5 @@ int main(){
     { AuroraBudget cave; cave.most=9; cave.steps=9; cave.sample(520,10); assert(cave.steps==9 && cave.desktopScale()>.729f); cave.sample(300,10); assert(cave.steps==8); }
     for(int i=0;i<9;i++) b.sample(300,10);
     assert(b.steps==5);
+    { AuroraBudget t; t.most=9; t.steps=7; t.sample(320,10,true); assert(t.steps==8 && t.hold==6); for(int i=0;i<5;i++) { t.sample(320,10); assert(t.steps==8); } t.sample(320,10); assert(t.steps==7); }   // faltan cuadros: baja, y espera un minuto
 }

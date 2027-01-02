@@ -114,7 +114,7 @@ static void cableThread() {
             needVer = st == "device" && g_questApp == "?";
         }
         if (needVer) {
-            std::string d = adb(L"shell dumpsys package com.vrmin.app", 10000), ver;
+            std::string d = adb(L"shell dumpsys package " VRMIN_ANDROID_ID, 10000), ver;
             size_t v = d.find("versionName=");
             if (v != std::string::npos) {
                 size_t e = d.find_first_of("\r\n ", v + 12);
@@ -195,8 +195,8 @@ bool cableStartSentinel() {
     // (adb shell junta todo en una línea para el visor: el nombre de la PC va entre comillas simples, con sus espacios)
     std::string n = questPcName(), q;
     for (char c : n) { if (c == '\'') q += "'\\''"; else q += c; }
-    std::string out = adb(L"shell am start -n com.vrmin.app/org.questvrbridge.client.VrActivity --es mac \"'" + wide(q) + L"'\" --ez vigia true", 20000);
-    bool ok = out.find("Error") == std::string::npos;
+    std::string out = adb(L"shell am start -n " VRMIN_ANDROID_ID L"/org.questvrbridge.client.VrActivity --es mac \"'" + wide(q) + L"'\" --ez vigia true", 20000);
+    bool ok = out.find("Starting:")!=std::string::npos && out.find("Error")==std::string::npos && out.find("Exception")==std::string::npos;
     logmsg(ok ? "[sentinel] Done: leave the headset resting facing you at chest height, and open a game"
               : "[sentinel] Couldn't open VRmin on the headset: %s", out.c_str());
     busy("");

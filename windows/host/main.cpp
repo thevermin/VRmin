@@ -49,7 +49,7 @@ static void paint(HWND w) {
     std::string game = gameActive() ? gamesRunningName() : "";
     drawLine(dc, y, gameActive() ? std::string(tr("Jugando: ", "Playing: ")) + (game.empty() ? "?" : game) : tr("Ningún juego abierto", "No game open"), g_font, FG, 30);
     SetupState s = setupCheck();
-    drawLine(dc, y, s.runtimeOk && s.ocOk ? tr("Juegos VR: listos (VRmin reemplaza a SteamVR mientras esta ventana esté abierta)", "VR games: ready (VRmin replaces SteamVR while this window is open)")
+    drawLine(dc, y, s.runtimeOk && s.ocOk ? tr("Juegos VR: listos (driver de SteamVR registrado)", "VR games: ready (SteamVR driver registered)")
                                           : tr("Juegos VR: falta preparar Windows (se hace solo al abrir el primer juego, o con el botón)", "VR games: Windows isn't set up yet (it happens when you open your first game, or with the button)"),
              g_font, s.runtimeOk && s.ocOk ? DIM : AMBER, 44);
     if (!micEnabled())
@@ -137,9 +137,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     updatesStart();
     lobbyStart();
     std::thread(gamesScan).detach();
-    // Si Windows ya estaba preparado de otra vez, OpenComposite vuelve a quedar activo (al cerrar se saca)
-    if (setupCheck().runtimeOk) std::thread([] { setupActivate(); }).detach();
-
     // La ventana completa (WebView2); si Windows no lo tiene, la ventana chica de siempre
     if (uiRun(inst)) {
         vmouseCleanup();
@@ -171,7 +168,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         return b;
     };
     g_btnPrep = button(tr("Preparar juegos VR", "Set up VR games"), 24, 450, 170);
-    g_btnRestore = button(tr("Volver a SteamVR", "Back to SteamVR"), 204, 450, 160);
+    g_btnRestore = button(tr("Quitar driver", "Remove driver"), 204, 450, 160);
     g_btnLogs = button(tr("Registros", "Logs"), 374, 450, 120);
     g_btnMic = button(tr("Usar el micrófono del visor", "Use the headset's microphone"), 24, 492, 250);
     g_btnReport = button(tr("Algo anda mal", "Something's wrong"), 284, 492, 210);

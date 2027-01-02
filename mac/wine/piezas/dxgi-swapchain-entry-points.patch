@@ -1,0 +1,92 @@
+diff --git a/src/dxgi/dxgi_factory.cpp b/src/dxgi/dxgi_factory.cpp
+index 18956a5..75e2254 100644
+--- a/src/dxgi/dxgi_factory.cpp
++++ b/src/dxgi/dxgi_factory.cpp
+@@ -8,12 +8,73 @@
+ #include "util_string.hpp"
+ #include "wsi_window.hpp"
+ #include "Metal.hpp"
++#include <atomic>
++#include <iterator>
++#include <mutex>
+ 
+ namespace dxmt {
+ 
+ Com<IMTLDXGIAdapter> CreateAdapter(WMT::Device Device,
+                                    IDXGIFactory2 *pFactory, Config &config);
+ 
++// Software that hooks IDXGISwapChain (overlays, VR mods) expects Present and ResizeBuffers to belong to dxgi.dll, as
++// on Windows, and may refuse to run otherwise. The swapchain class lives in d3d11.dll, so point those two vtable
++// entries at functions in this module that pass the call on.
++namespace {
++
++struct SwapChainEntryPoints {
++  void **vtable;
++  HRESULT(STDMETHODCALLTYPE *present)(IDXGISwapChain *, UINT, UINT);
++  HRESULT(STDMETHODCALLTYPE *resize_buffers)(IDXGISwapChain *, UINT, UINT, UINT, DXGI_FORMAT, UINT);
++};
++
++constexpr size_t kPresentSlot = 8, kResizeBuffersSlot = 13;
++SwapChainEntryPoints g_swapchain_entry[4];
++std::atomic<uint32_t> g_swapchain_entry_count = {0};
++std::mutex g_swapchain_entry_mutex;
++
++const SwapChainEntryPoints *FindSwapChainEntryPoints(void **vtable) {
++  uint32_t count = g_swapchain_entry_count.load(std::memory_order_acquire);
++  for (uint32_t i = 0; i < count; i++)
++    if (g_swapchain_entry[i].vtable == vtable)
++      return &g_swapchain_entry[i];
++  return nullptr;
++}
++
++DXMT_HOTPATCHABLE
++HRESULT STDMETHODCALLTYPE SwapChainPresent(IDXGISwapChain *self, UINT interval, UINT flags) {
++  return FindSwapChainEntryPoints(*reinterpret_cast<void ***>(self))->present(self, interval, flags);
++}
++
++DXMT_HOTPATCHABLE
++HRESULT STDMETHODCALLTYPE SwapChainResizeBuffers(IDXGISwapChain *self, UINT count, UINT width, UINT height,
++                                                 DXGI_FORMAT format, UINT flags) {
++  return FindSwapChainEntryPoints(*reinterpret_cast<void ***>(self))
++      ->resize_buffers(self, count, width, height, format, flags);
++}
++
++void ExposeSwapChainEntryPoints(IDXGISwapChain *swapchain) {
++  void **vtable = *reinterpret_cast<void ***>(swapchain);
++  std::lock_guard<std::mutex> lock(g_swapchain_entry_mutex);
++  uint32_t count = g_swapchain_entry_count.load(std::memory_order_relaxed);
++  if (FindSwapChainEntryPoints(vtable) || count == std::size(g_swapchain_entry))
++    return;
++  DWORD old_protect;
++  size_t size = (kResizeBuffersSlot - kPresentSlot + 1) * sizeof(void *);
++  if (!VirtualProtect(vtable + kPresentSlot, size, PAGE_READWRITE, &old_protect))
++    return;
++  auto &entry = g_swapchain_entry[count];
++  entry.vtable = vtable;
++  entry.present = reinterpret_cast<decltype(entry.present)>(vtable[kPresentSlot]);
++  entry.resize_buffers = reinterpret_cast<decltype(entry.resize_buffers)>(vtable[kResizeBuffersSlot]);
++  g_swapchain_entry_count.store(count + 1, std::memory_order_release);
++  vtable[kPresentSlot] = reinterpret_cast<void *>(&SwapChainPresent);
++  vtable[kResizeBuffersSlot] = reinterpret_cast<void *>(&SwapChainResizeBuffers);
++  VirtualProtect(vtable + kPresentSlot, size, old_protect, &old_protect);
++}
++
++} // namespace
++
+ class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory6> {
+ 
+ public:
+@@ -134,8 +195,11 @@ public:
+       fsDesc.Windowed = TRUE;
+     }
+ 
+-    return swapchain_factory->CreateSwapChain(this, hWnd, &desc, &fsDesc,
+-                                              ppSwapChain);
++    HRESULT hr = swapchain_factory->CreateSwapChain(this, hWnd, &desc, &fsDesc,
++                                                    ppSwapChain);
++    if (SUCCEEDED(hr) && *ppSwapChain)
++      ExposeSwapChainEntryPoints(*ppSwapChain);
++    return hr;
+   }
+ 
+   DXMT_HOTPATCHABLE

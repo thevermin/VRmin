@@ -14,13 +14,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Los espacios: cuáles hay, cómo se llaman, y cuáles están en el visor. Aurora viene siempre. La Cueva, Siroco, la Ciudad, Órbita y el
- * Estudio se bajan la primera vez que los elegís (en la app de Lab vienen adentro). Los que no usás se pueden eliminar.
+ * Los espacios: cuáles hay, cómo se llaman, y cuáles están en el visor. Aurora viene siempre. La Cueva, Siroco, la Ciudad, Órbita el
+ * Estudio y el Tren se bajan la primera vez que los elegís (en la app de Lab vienen adentro). Los que no usás se pueden eliminar.
  */
 final class Panos {
     static final int ROOM = 3;   // tu cuarto (passthrough)
-    static final int AURORA = 18, ORBIT = 19, CAVE = 23, SIROCO = 24, CITY = 28, STUDIO = 29;   // (del 25 al 27, los VRtice)
-    private static final int[] ALL = {ROOM, AURORA, ORBIT, CAVE, SIROCO, CITY, STUDIO};
+    static final int AURORA = 18, ORBIT = 19, CAVE = 23, SIROCO = 24, CITY = 28, STUDIO = 29, TRAIN = 30;   // (del 25 al 27, los VRtice)
+    private static final int[] ALL = {ROOM, AURORA, ORBIT, CAVE, SIROCO, CITY, STUDIO, TRAIN};
 
     /** Un espacio que se baja: un .zip en la rama «espacios» del repositorio público (tools/espacios/empaquetar.py). */
     private static final class Pack {
@@ -32,8 +32,9 @@ final class Panos {
             SIROCO_PACK = new Pack("siroco", 14, "ebf1d207c9624b5e315899776edf3a2424417c933779019cb77d3e77131002cd"),
             CITY_PACK = new Pack("ciudad", 25, "cfb881af9ea3e37643605a86236e5f06511af76835ebdde51ee90447bfd99c28"),
             ORBIT_PACK = new Pack("orbita", 26, "40b31177adafe9248aee65a7d0cfa896b7b01ae77af97ea33cdabbfbb24b67a4"),
-            STUDIO_PACK = new Pack("estudio", 19, "454f57815c790e552a80e717b766c55a96a1a3b05a6ea5ecd331b7cd35d88c92");
-    private static Pack pack(int env) { return env == CAVE ? CAVE_PACK : env == SIROCO ? SIROCO_PACK : env == CITY ? CITY_PACK : env == ORBIT ? ORBIT_PACK : env == STUDIO ? STUDIO_PACK : null; }
+            STUDIO_PACK = new Pack("estudio", 19, "454f57815c790e552a80e717b766c55a96a1a3b05a6ea5ecd331b7cd35d88c92"),
+            TRAIN_PACK = new Pack("tren", 20, "cd2aea03e4bcacef1abed1ab1174ff4c8f8ed07e6f8ee9713130a9b516ad4b40");
+    private static Pack pack(int env) { return env == CAVE ? CAVE_PACK : env == SIROCO ? SIROCO_PACK : env == CITY ? CITY_PACK : env == ORBIT ? ORBIT_PACK : env == STUDIO ? STUDIO_PACK : env == TRAIN ? TRAIN_PACK : null; }
 
     private static File dir(Context c) { return new File(c.getFilesDir(), "panos"); }
     private static File done(Context c, Pack p) { return new File(dir(c), p.name + ".listo"); }   // (dice qué versión se bajó)
@@ -83,7 +84,7 @@ final class Panos {
         if (all == null) return;
         for (File f : all) {
             boolean known = false;
-            for (Pack p : new Pack[]{CAVE_PACK, SIROCO_PACK, CITY_PACK, ORBIT_PACK, STUDIO_PACK}) known |= f.getName().startsWith(p.name) && downloaded(c, p);
+            for (Pack p : new Pack[]{CAVE_PACK, SIROCO_PACK, CITY_PACK, ORBIT_PACK, STUDIO_PACK, TRAIN_PACK}) known |= f.getName().startsWith(p.name) && downloaded(c, p);
             if (!known) f.delete();
         }
     }
@@ -166,12 +167,12 @@ final class Panos {
     static String[] info(int env) {
         if (VRtice.slot(env)) return new String[]{"VRtice", I18n.english() ? "Your scan, in 3D" : "Tu escaneo, en 3D"};
         String what = env == CITY ? "Terraza sobre una avenida del futuro" : env == SIROCO ? "Mar de dunas entre monolitos" : env == CAVE ? "Gruta abierta a un lago de montaña"
-                : env == STUDIO ? "Altillo frente a un jardín bajo la lluvia" : env == ORBIT ? "Observatorio orbital" : env == AURORA ? "Mirador sobre un lago de montaña" : null;
+                : env == STUDIO ? "Altillo frente a un jardín bajo la lluvia" : env == TRAIN ? "Coche salón que cruza un valle" : env == ORBIT ? "Observatorio orbital" : env == AURORA ? "Mirador sobre un lago de montaña" : null;
         return what == null ? null : new String[]{I18n.t(what), I18n.t("Espacio 3D animado de VRmin")};
     }
     static String name(int env) {
         if (VRtice.slot(env)) return VRtice.title(env);
-        return env == SIROCO ? "Siroco" : I18n.t(env == CAVE ? "Cueva del valle" : env == CITY ? "Ciudad de neón" : env == ORBIT ? "Órbita" : env == STUDIO ? "Estudio con lluvia" : env == AURORA ? "Aurora austral" : "Tu cuarto");
+        return env == SIROCO ? "Siroco" : I18n.t(env == CAVE ? "Cueva del valle" : env == CITY ? "Ciudad de neón" : env == ORBIT ? "Órbita" : env == STUDIO ? "Estudio con lluvia" : env == TRAIN ? "Tren al valle" : env == AURORA ? "Aurora austral" : "Tu cuarto");
     }
     /** Un lugar que se puede elegir (que no es tu cuarto). */
     static boolean isPlace(int env) { return env != ROOM && (VRtice.slot(env) || Arrays.stream(ALL).anyMatch(e -> e == env)); }
@@ -207,7 +208,8 @@ final class Panos {
         int key = env * 1000 + Math.round(aspect * 100);
         Bitmap t = thumbs.get(key);
         if (t != null) return t;
-        String card = env == CITY ? "city" : env == SIROCO ? "siroco" : env == CAVE ? "cave" : env == ORBIT ? "orbit" : env == STUDIO ? "estudio" : "aurora";
+        // (sin el nombre del .zip: estas fotos van siempre en la app, también antes de bajar el espacio)
+        String card = env == CITY ? "city" : env == SIROCO ? "siroco" : env == CAVE ? "cave" : env == ORBIT ? "orbit" : env == STUDIO ? "studio" : env == TRAIN ? "train" : "aurora";
         try (InputStream in = c.getAssets().open("panos/" + card + "_mini.jpg")) {
             Bitmap b = BitmapFactory.decodeStream(in);
             if (b == null) return null;

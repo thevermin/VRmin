@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; media-src 'self' blob:; object-src 'none'; base-uri 'none'">
+<style>
+body{background:#17171b;color:#faf9f7;font:15px/1.45 "Segoe UI",sans-serif;margin:20px}
+h1{font-size:22px;margin:0 0 12px}video{display:block;width:100%;max-height:53vh;background:#29292c;border-radius:20px;transform:scaleX(-1);aspect-ratio:16/9}
+p{margin:12px 0}small{color:#cfced3}button{background:#ffbc56;border:none;border-radius:28px;color:#191715;padding:10px 18px;font:600 14px "Segoe UI";margin:4px}
+button:disabled{opacity:.4}#stop{color:white;background:#37373c}
+</style></head><body>
+<h1>VRmin · <span id="heading">Sentinel</span></h1>
+<video autoplay playsinline muted></video>
+<p id="status" role="status"></p>
+<button id="start"></button><button id="center" disabled></button><button id="stop" disabled></button>
+<p><small id="privacy"></small></p>
+<script src="tracking.js"></script><script type="module" src="camera.js"></script>
+</body></html>

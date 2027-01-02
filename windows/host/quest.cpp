@@ -2,6 +2,8 @@
 // PC -> Quest: [largo u32][1 video | 2 sonido | 3 texto JSON | 7 escritorio]
 // Quest -> PC: [largo u32][JSON] (pose, key, log, menú…)
 #include "host.h"
+#include "adaptive.h"
+#include "channel.h"
 #include <iphlpapi.h>
 #include <bcrypt.h>
 #include <condition_variable>
@@ -15,27 +17,46 @@ std::atomic<bool> g_questWifi{false};
 std::string g_questName;
 
 static std::mutex qLock;
-static SOCKET qSock = INVALID_SOCKET;
+static Channel qSock;
+static uint64_t generation=0;
+uint64_t questSession() { std::lock_guard<std::mutex> lock(qLock); return qSock?generation:0; }
+static std::mutex sessionLock;
 static size_t qPending = 0;
 static bool qNeedKey = true;
 static std::deque<std::vector<uint8_t>> qQueue;
 static std::condition_variable qCv;
 static std::atomic<bool> g_keyWanted{true};
+static std::atomic<int> target{0},maximum{0},queueKiB{0},queueMs{0},skips{0},sendMs{0};
+static std::atomic<bool> congested{false};
+static std::atomic<uint64_t> sentAt{0};
+uint64_t latestSentFrame() { return sentAt.load(); }
+static int stalls=0,slowest=0;
+static size_t peak=0;
+int gameBitrate(int cap) {
+    int b=target.load();
+    return maximum==cap && b>0 ? std::min(b,cap) : cap;
+}
+void addLinkStats(Json &o) {
+    o.set("networkBusy",congested?1:0).set("networkSkips",skips.load()).set("queueKiB",queueKiB.load())
+     .set("queueMs",queueMs.load()).set("sendMs",sendMs.load()).set("targetKbps",gameBitrate(currentStream().bitrate)/1000);
+}
 static int statSent = 0, statDropped = 0, statWaitKey = 0;
 
-bool questConnected() { std::lock_guard<std::mutex> g(qLock); return qSock != INVALID_SOCKET; }
+bool questConnected() { std::lock_guard<std::mutex> g(qLock); return bool(qSock); }
 void questRequestKey() { g_keyWanted = true; }
 bool questTakeKey() { return g_keyWanted.exchange(false); }
 
 /// Nunca bloquea: si el Wi-Fi no da abasto, se descarta video y se pide un cuadro completo
-void questSend(std::vector<uint8_t> &&p) {
+void questSend(std::vector<uint8_t> &&p,uint64_t session) {
     if (p.empty()) return;
     uint8_t t = p[0];
     std::lock_guard<std::mutex> g(qLock);
-    if (qSock == INVALID_SOCKET) return;
+    if (!qSock || (session && generation!=session)) return;
+    if (t==75 && qPending>1000000) return;
     if (t == 1) {
         bool key = p.size() > 5 && p[5] == 1;
         if (qNeedKey && !key) { statWaitKey++; return; }
+        peak=std::max(peak,qPending);
         if (qPending > 4000000) { statDropped++; qNeedKey = true; g_keyWanted = true; return; }
         qNeedKey = false;
         statSent++;
@@ -49,34 +70,17 @@ void questSend(std::vector<uint8_t> &&p) {
     qQueue.push_back(std::move(p));
     qCv.notify_one();
 }
-void questSendText(const std::string &json) {
+void questSendText(const std::string &json,uint64_t session) {
     std::vector<uint8_t> p(1 + json.size());
     p[0] = 3;
     memcpy(p.data() + 1, json.data(), json.size());
-    questSend(std::move(p));
-}
-
-static bool sendAll(SOCKET s, const uint8_t *p, size_t n) {
-    while (n > 0) {
-        int r = send(s, (const char *)p, (int)std::min<size_t>(n, 1 << 20), 0);
-        if (r <= 0) return false;
-        p += r; n -= r;
-    }
-    return true;
-}
-static bool readExact(SOCKET s, uint8_t *p, size_t n) {
-    while (n > 0) {
-        int r = recv(s, (char *)p, (int)n, 0);
-        if (r <= 0) return false;
-        p += r; n -= r;
-    }
-    return true;
+    questSend(std::move(p),session);
 }
 
 static void senderThread() {
     while (true) {
         std::vector<uint8_t> p;
-        SOCKET s;
+        Channel s;
         {
             std::unique_lock<std::mutex> g(qLock);
             qCv.wait(g, [] { return !qQueue.empty(); });
@@ -84,14 +88,21 @@ static void senderThread() {
             qQueue.pop_front();
             s = qSock;
         }
-        bool ok = s != INVALID_SOCKET;
+        auto began=nowNs();
+        bool ok = bool(s);
         if (ok) {
             uint8_t len[4] = {(uint8_t)(p.size() >> 24), (uint8_t)(p.size() >> 16), (uint8_t)(p.size() >> 8), (uint8_t)p.size()};
             ok = sendAll(s, len, 4) && sendAll(s, p.data(), p.size());
         }
         std::lock_guard<std::mutex> g(qLock);
-        qPending -= std::min(qPending, p.size() + 4);
-        if (!ok && s != INVALID_SOCKET && s == qSock) shutdown(s, SD_BOTH);
+        if (s==qSock && p[0]==1) {
+            if(ok) sentAt=began;
+            int elapsed=int((nowNs()-began)/1000000);
+            slowest=std::max(slowest,elapsed);
+            if (elapsed>=35) ++stalls;
+        }
+        if (s == qSock) qPending -= std::min(qPending, p.size() + 4);
+        if (!ok && s && s == qSock) shutdown(s->socket, SD_BOTH);
     }
 }
 
@@ -101,9 +112,8 @@ static std::mutex pairLock;
 static std::string pairCodeStr, pairFor;
 static uint64_t pairUntil = 0;
 static int pairTries = 0;
-static void randomBytes(uint8_t *b, size_t n) {
-    if (BCryptGenRandom(nullptr, b, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
-        for (size_t i = 0; i < n; i++) b[i] = (uint8_t)(rand() & 255);
+static bool randomBytes(uint8_t *b, size_t n) {
+    return BCryptGenRandom(nullptr, b, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 static bool ctEq(const std::string &a, const std::string &b) {
     if (a.size() != b.size()) return false;
@@ -126,7 +136,7 @@ static Auth pairCheck(const Json &m, const std::string &ip, std::string &newToke
     if (m.has("code") && !pairCodeStr.empty() && now < pairUntil && pairFor == id) {
         if (ctEq(m["code"].str(), pairCodeStr)) {
             uint8_t r[32];
-            randomBytes(r, sizeof r);
+            if (!randomBytes(r, sizeof r)) return Auth::NeedCode;
             char hex[65];
             for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", r[i]);
             newToken = hex;
@@ -135,7 +145,11 @@ static Auth pairCheck(const Json &m, const std::string &ip, std::string &newToke
             char since[40];
             snprintf(since, sizeof since, "%04d-%02d-%02dT%02d:%02d:%02dZ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
             all.set(id, Json::object().set("token", newToken).set("name", name).set("since", since));
-            writeFile(file, all.dump());
+            if (!writeFile(file, all.dump())) {
+                logmsg("[pairing] Cannot save the paired device");
+                newToken.clear();
+                return Auth::NeedCode;
+            }
             pairCodeStr.clear();
             g_pairCode = -1;
             logmsg("[pairing] DONE %s (%s)", name.c_str(), ip.c_str());
@@ -147,7 +161,7 @@ static Auth pairCheck(const Json &m, const std::string &ip, std::string &newToke
     }
     if (pairCodeStr.empty() || now >= pairUntil || pairFor != id) {
         uint8_t r[4];
-        randomBytes(r, 4);
+        if (!randomBytes(r, 4)) return Auth::NeedCode;
         uint32_t n = ((uint32_t)r[0] << 24 | r[1] << 16 | r[2] << 8 | r[3]) % 1000000;
         char c[8];
         snprintf(c, sizeof c, "%06u", n);
@@ -221,7 +235,7 @@ static void beaconThread() {
             Addrs a = localAddrs();
             Json ll = Json::array();
             for (auto &x : a.ll) ll.push(x);
-            std::string msg = "{\"qvb\":1,\"port\":9100,\"name\": " + Json::esc(name) + ",\"ll\":" + ll.dump() + "}";
+            std::string msg = "{\"qvb\":1,\"tls\":1,\"port\":9100,\"name\": " + Json::esc(name) + ",\"ll\":" + ll.dump() + "}";
             std::vector<uint32_t> targets = {0xFFFFFFFFu};
             for (auto b : a.bcast) targets.push_back(b);
             if (!announced) { announced = true; logmsg("[quest] Announcing on the local network for the Quest app (%d networks)", (int)a.bcast.size()); }
@@ -244,7 +258,7 @@ void handleQuestMessage(const std::string &line);
 void questOnConnect();
 void questOnDisconnect();
 
-static void readerThread(SOCKET c) {
+static void readerThread(Channel c) {
     std::vector<uint8_t> body;
     while (true) {
         uint8_t h[4];
@@ -253,17 +267,19 @@ static void readerThread(SOCKET c) {
         if (n == 0 || n > (1u << 20)) break;
         body.resize(n);
         if (!readExact(c, body.data(), n)) break;
+        std::lock_guard<std::mutex> session(sessionLock);
+        { std::lock_guard<std::mutex> lock(qLock); if (c!=qSock) break; }
         if (body[0] == 0x0B) { micPush(body.data() + 1, n - 1); continue; }   // (lo que graba el micrófono del visor)
         handleQuestMessage(std::string((const char *)body.data(), n));
     }
+    std::lock_guard<std::mutex> session(sessionLock);
     bool gone;
     {
         std::lock_guard<std::mutex> g(qLock);
         gone = qSock == c;
-        if (gone) qSock = INVALID_SOCKET;
+        if (gone) { qSock.reset(); qQueue.clear(); qPending=0; }
     }
-    Sleep(50);
-    closesocket(c);
+    shutdown(c->socket, SD_BOTH);
     if (gone) { questOnDisconnect(); logmsg("[quest] Quest app disconnected"); uiRefresh(); }
 }
 
@@ -308,39 +324,44 @@ static void listenThread() {
         bool cable = ip.rfind("fe80", 0) == 0;
         if (cable) logmsg("[quest] Connection over the USB-C cable");
         // Emparejado: el primer mensaje del Quest trae su clave (o el código que le mostramos)
-        DWORD tv = 5000;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+        auto channel = std::make_shared<QuestChannel>(c);
+        if (!channel->acceptTLS()) { logmsg("[quest] TLS handshake failed. Check headset version."); continue; }
         bool ok = false;
         std::string newToken;
         uint8_t h[4];
-        if (readExact(c, h, 4)) {
+        if (readExact(channel, h, 4, 5000)) {
             uint32_t n = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3];
             std::vector<uint8_t> body(n < 4096 ? n : 0);
-            if (n > 0 && n < 4096 && readExact(c, body.data(), n)) {
+            if (n > 0 && n < 4096 && readExact(channel, body.data(), n, 5000)) {
                 Json o = Json::parse(std::string((const char *)body.data(), n));
                 if (o["type"].str() == "auth") {
                     Auth r = pairCheck(o, ip, newToken);
-                    if (r == Auth::Ok) ok = true;
+                    if (r == Auth::Ok) { configureHeadset(o["device"].str()); ok = true; }
                     else {
                         std::string m = std::string("\x03") + "{\"type\":\"auth\",\"ok\":false,\"need\":\"code\",\"wrong\":" + (r == Auth::WrongCode ? "true" : "false") + "}";
                         uint8_t len[4] = {(uint8_t)(m.size() >> 24), (uint8_t)(m.size() >> 16), (uint8_t)(m.size() >> 8), (uint8_t)m.size()};
-                        sendAll(c, len, 4);
-                        sendAll(c, (const uint8_t *)m.data(), m.size());
+                        sendAll(channel, len, 4);
+                        sendAll(channel, (const uint8_t *)m.data(), m.size());
                     }
                 }
             }
         }
-        if (!ok) { logmsg("[quest] Unpaired connection from %s: asked for the code", ip.c_str()); Sleep(200); closesocket(c); continue; }
-        tv = 0;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+        if (!ok) { logmsg("[quest] Unpaired connection from %s: asked for the code", ip.c_str()); Sleep(200); continue; }
+        // Finish authentication before exposing the connection to the lobby, video or audio producers.
+        auto auth=Json::object().set("type","auth").set("ok",true);
+        if (!newToken.empty()) auth.set("token",newToken);
+        auto reply=std::string("\x03")+auth.dump();
+        uint32_t replySize=htonl((uint32_t)reply.size());
+        if (!sendAll(channel,&replySize,sizeof replySize) || !sendAll(channel,reply.data(),reply.size())) continue;
+        std::lock_guard<std::mutex> session(sessionLock);
         {
             std::lock_guard<std::mutex> g(qLock);
-            if (qSock != INVALID_SOCKET) shutdown(qSock, SD_BOTH);   // una sola app a la vez: la nueva reemplaza a la anterior
-            qSock = c; qNeedKey = true; qPending = 0; qQueue.clear();
+            if (bool(qSock)) shutdown(qSock->socket, SD_BOTH);   // una sola app a la vez: la nueva reemplaza a la anterior
+            ++generation; qSock = channel; qNeedKey = true; qPending = 0; qQueue.clear();
         }
         g_questWifi = !cable;
         logmsg("[quest] Quest app connected from %s", ip.c_str());
-        questSendText(newToken.empty() ? "{\"type\":\"auth\",\"ok\":true}" : "{\"type\":\"auth\",\"ok\":true,\"token\":\"" + newToken + "\"}");
+
         Stream st = currentStream();
         Json cfg = Json::object();
         cfg.set("type", "config").set("eye", st.eye).set("fps", st.fps).set("vw", st.W).set("vh", st.H)
@@ -348,28 +369,59 @@ static void listenThread() {
         questSendText(cfg.dump());
         questRequestKey();
         questOnConnect();
+        syncSteamVR();
+        gameConfigChanged();
         uiRefresh();
-        std::thread(readerThread, c).detach();
+        std::thread(readerThread, channel).detach();
     }
 }
 
 static void statsThread() {
+    LinkBudget budget;
+    uint64_t session=0;
+    int ticks=0;
     while (true) {
-        Sleep(5000);
-        int a, d, w;
-        size_t pe;
-        bool c;
+        Sleep(1000);
+        int frames,drops,blocked;
+        size_t bytes;
+        uint64_t current;
         {
             std::lock_guard<std::mutex> g(qLock);
-            c = qSock != INVALID_SOCKET; a = statSent; d = statDropped; w = statWaitKey; pe = qPending;
-            statSent = statDropped = statWaitKey = 0;
+            current=qSock?generation:0;
+            frames=statSent; drops=statDropped; blocked=stalls; bytes=peak;
+            sendMs=slowest; peak=0;
+            statSent=statDropped=statWaitKey=stalls=slowest=0;
         }
-        if (c && (a || d)) logmsg("[quest] last 5 s: %d frames sent, %d dropped by the network, %d waiting for a full frame, %d KB queued", a, d, w, (int)(pe / 1024));
-        if (c && a > 0) logmsg("[performance] %s", perfSnapshot().dump().c_str());
+        if (current!=session) { session=current; budget={}; }
+        auto st=currentStream();
+        bool adaptive;
+        { std::lock_guard<std::mutex> guard(g_setLock); adaptive=g_set.adaptive; }
+        const bool active=current && gameActive() && !sentinelOn();
+        int delay=int(8000ull*bytes/std::max(1,budget.rate?budget.rate:st.bitrate));
+        queueKiB=int(bytes/1024); queueMs=delay; skips=drops;
+        int old=budget.rate;
+        target=budget.tick(st.bitrate,delay,drops,blocked,active,adaptive);
+        maximum=st.bitrate;
+        congested=budget.busy || drops || blocked>=2 || delay>90;
+        if (active && old && old!=budget.rate)
+            logmsg("[network] %d -> %d kbps, queue %d ms, %d stalls, %d dropped",old/1000,budget.rate/1000,delay,blocked,drops);
+        if (!active || !frames || nowNs()-latestRealFrame()>500000000ull) {
+            sampleGame(0,0,0,true);
+            continue;
+        }
+        auto perf=perfSnapshot();
+        sampleGame((int)perf["inputFps"].num(),(int)perf["saltados"].num(),perf["video"].num(),congested);
+        if (++ticks%5==0) logmsg("[performance] %s",perf.dump().c_str());
     }
 }
 
 void questStart() {
+    char fingerprint[RED_HUELLA];
+    if (red_identidad((dataDir()+L"\\identity.pem").c_str(), fingerprint) != 0) {
+        logmsg("[quest] Cannot load TLS identity in VRmin data folder");
+        return;
+    }
+    std::thread(fileServer).detach();
     std::thread(senderThread).detach();
     std::thread(beaconThread).detach();
     std::thread(listenThread).detach();

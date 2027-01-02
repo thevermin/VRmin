@@ -45,7 +45,7 @@ float seen(float s,vec2 span) { return smoothstep(span.x-.006,span.x+.006,s)*(1.
 void finish(vec3 c,float a) {
     c*=mix(1.,1.45,sky.z);
     c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
-    c=sqrt(clamp(c,0.,1.));
+    c=soften(sqrt(clamp(c,0.,1.)));
     c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;
     c=clamp(c,0.,1.);
     color=vec4(linearOutput?c*c:c,a);
@@ -116,8 +116,11 @@ vec3 heaven(vec3 d,float pix) {
 }
 vec3 haze(vec3 c,vec3 d,float dist,float low) {   // el aire del valle: azul de lejos; al amanecer y de noche, bruma sobre el agua
     float top=max(d.y*dist+62.,0.)/520., depth=dist/(15500.-5500.*sky.w)*(top>.01?(1.-exp(-top))/top:1.);
-    vec3 a=air(normalize(vec3(d.x,max(d.y*.35,.02),d.z)));
-    return mix(c,mix(a,a*vec3(.80,.95,1.16),.6*(1.-sky.w)),1.-exp(-depth-low));
+    depth*=1.+1.25*suave;
+    vec3 a=air(normalize(vec3(d.x,max(d.y*.35,.02),d.z))); a=mix(a,a*vec3(.80,.95,1.16),.6*(1.-sky.w));
+    float f=1.-exp(-depth-low), to=max(dot(d,S),0.);
+    a=mix(a,a*.80+sunC*vec3(1.,.86,.66)*(.035+.22*to*to*to),suave); f*=1.-.12*suave;   // (el aire toma la luz del sol)
+    return mix(c,a,f);
 }
 const vec4 FALLS_AT=vec4(880.,950.,1090.,1310.);
 const vec4 FALLS[4]=vec4[4](vec4(.4520,-.0721,.0640,.0125),vec4(.4562,.0645,.0954,.0079),vec4(.4604,.0935,.1259,.0069),vec4(.4554,.1275,.1661,.0057));
@@ -125,7 +128,8 @@ const vec4 FALLS[4]=vec4[4](vec4(.4520,-.0721,.0640,.0125),vec4(.4562,.0645,.095
 vec3 land(vec3 d,float az,float y,out float water,out float dist,out vec3 span) {
     vec2 st=vec2(az/2.9321531+.5,rowOf(y)); vec4 g=textureLod(farShape,st,0.); span=textureLod(farLight,st,0.).rgb;
     water=smoothstep(.42,.52,g.a); dist=60.*pow(400.,g.b);
-    vec2 nn=g.rg*2.-1.; vec3 n=vec3(nn.x,sqrt(max(.02,1.-dot(nn,nn))),nn.y), k=textureLod(farColor,st,0.).rgb; k*=k;
+    vec2 nn=g.rg*2.-1.; vec3 n=vec3(nn.x,sqrt(max(.02,1.-dot(nn,nn))),nn.y), k=textureLod(farColor,st,0.).rgb;
+    k*=k;
     float sun=max(0.,dot(n,S))*seen(sky.x,span.xy), moon=max(0.,dot(n,M))*seen(sky.y,span.xy), hemi=.5+.5*n.y;
     vec3 sum=sunC*sun+moonC*moon*1.6+(up*mix(.6,1.,hemi)+(skyline*.16+sunC*.05)*(1.-.7*hemi))*span.z*1.05;
     sum+=glow*.06*sky.w*span.z*max(0.,.45+.55*dot(n,vec3(S.x,.15,S.z)));
@@ -236,7 +240,7 @@ uniform mediump sampler2D rockMap;
 const vec3 LAMP=vec3(-1.950,.452,2.500);
 float hash3(highp vec3 p) { p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
 void main() {
-    highp vec3 gx=dFdx(pos), gy=dFdy(pos); highp float foot=.25*log2(dot(gx,gx)*dot(gy,gy)+1e-20)+10.;   // (cuánto mide el píxel en la roca: qué copia de la textura leer)
+    highp vec3 gx=dFdx(pos), gy=dFdy(pos); highp float foot=.25*log2(dot(gx,gx)*dot(gy,gy)+1e-20)+10.+1.3*suave;   // (cuánto mide el píxel en la roca: qué copia de la textura leer)
     highp vec3 v=pos-eye; float dist=length(v); vec3 d=v/dist, n=normalize(normal.xyz); float kind=floor(normal.w+.3), under=smoothstep(.10,.18,normal.w)*step(normal.w,.3);
 #ifdef CUT
     if(dot(d,aperture.xyz)<aperture.w) discard;

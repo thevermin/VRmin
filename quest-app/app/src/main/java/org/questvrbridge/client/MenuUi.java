@@ -467,12 +467,12 @@ final class MenuUi implements Link.Listener {
         bug.setBackground(Ui.hoverable(ctx, 0, 999, false));
         bug.setClickable(true);
         bug.setOnClickListener(v -> {
-            if (Link.I.state() == null) { Tutorials.confirm(rootView, I18n.t("Algo anda mal"), I18n.t("Conectate a tu Mac primero: el reporte lo arma VRmin Host con los registros de la Mac."), I18n.t("Ir a Conexión"), () -> setTab(TAB_MACS)); return; }
+            if (Link.I.state() == null) { Tutorials.confirm(rootView, I18n.t("Algo anda mal"), I18n.host("Conectate a tu Mac primero: el reporte lo arma VRmin Host con los registros de la Mac."), I18n.t("Ir a Conexión"), () -> setTab(TAB_MACS)); return; }
             Tutorials.confirm(rootView, I18n.t("Algo anda mal"),
-                    I18n.t("VRmin Host junta los registros de la Mac, del visor y de los juegos en un .zip en el Escritorio de la Mac. Mandalo cuando pidas ayuda y contá qué pasó. No incluye claves ni datos personales."),
+                    I18n.host("VRmin Host junta los registros de la Mac, del visor y de los juegos en un .zip en el Escritorio de la Mac. Mandalo cuando pidas ayuda y contá qué pasó. No incluye claves ni datos personales."),
                     I18n.t("Armar el reporte"), () -> {
                         Link.I.send("{\"type\":\"report\"}");
-                        rootView.postDelayed(() -> Tutorials.confirm(rootView, I18n.t("Algo anda mal"), I18n.t("Listo: VRmin Host armó un reporte en el Escritorio de la Mac («VRmin reporte…zip»). Mandalo cuando pidas ayuda y contá qué pasó."), I18n.t("Entendido"), () -> { }), 400);
+                        rootView.postDelayed(() -> Tutorials.confirm(rootView, I18n.t("Algo anda mal"), I18n.host("Listo: VRmin Host armó un reporte en el Escritorio de la Mac («VRmin reporte…zip»). Mandalo cuando pidas ayuda y contá qué pasó."), I18n.t("Entendido"), () -> { }), 400);
                     });
         });
         side.addView(bug, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -484,7 +484,7 @@ final class MenuUi implements Link.Listener {
         TextView quitApp = Ui.pill(ctx, I18n.t("Cerrar VRmin"));
         // (sin ícono: con un ícono a la izquierda y el botón a todo lo ancho, el texto queda corrido a la derecha)
         quitApp.setOnClickListener(v -> Tutorials.confirm(rootView, I18n.t("¿Cerrar VRmin?"),
-                I18n.t("La app se cierra del todo. Si hay un juego abierto en la Mac, sigue abierto."), I18n.t("Cerrar"), host::quitApp));
+                I18n.host("La app se cierra del todo. Si hay un juego abierto en la Mac, sigue abierto."), I18n.t("Cerrar"), host::quitApp));
         LinearLayout.LayoutParams qalp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         qalp.bottomMargin = dp(ctx, 8);
         side.addView(quitApp, qalp);
@@ -697,7 +697,7 @@ final class MenuUi implements Link.Listener {
         int k = prefs().getInt("imgPreset", 0);
         float[] v = k < IMG_PRESETS.length ? IMG_PRESETS[k] : customImage();
         host.setImage(v[0], v[1], v[2], v[3], v[4]);
-        host.setSgsr(prefs().getBoolean("gameSgsr", false));
+        // SGSR is applied by VrActivity.applyLiveVR, independently of the image preset.
     }
 
     private void setMode(boolean monitors) {
@@ -795,7 +795,7 @@ final class MenuUi implements Link.Listener {
         else if (tab == TAB_ROOM) renderRoom();
         else if (tab == TAB_SET) renderSettings(conn ? st : null);   // los ajustes del Quest se usan sin conectarse a la Mac
         else if (!conn || st == null) {
-            header(I18n.t("Sin conexión"), I18n.t("Primero elegí tu Mac en «Conexión»."));
+            header(I18n.t("Sin conexión"), I18n.host("Primero elegí tu Mac en «Conexión»."));
             TextView go = Ui.pill(ctx, I18n.t("Ir a Conexión"));
             go.setOnClickListener(v -> setTab(TAB_MACS));
             content.addView(go, wrap());
@@ -840,7 +840,7 @@ final class MenuUi implements Link.Listener {
 
     /// Emparejar: teclado numérico para el código que muestra la Mac
     private void renderPairing(String mac) {
-        header(I18n.t("Emparejar con ") + mac, I18n.t("Escribí el código de 6 números que aparece en la Mac. Solo hace falta la primera vez."));
+        header(I18n.t("Emparejar con ") + mac, I18n.host("Escribí el código de 6 números que aparece en la Mac. Solo hace falta la primera vez."));
         StringBuilder shown = new StringBuilder();
         for (int i = 0; i < 6; i++) { if (i > 0) shown.append("  "); shown.append(i < pairDigits.length() ? pairDigits.charAt(i) : '·'); }
         TextView code = Ui.label(ctx, shown.toString(), 40, Ui.TEXT, true);
@@ -848,7 +848,7 @@ final class MenuUi implements Link.Listener {
         content.addView(code);
         wasPairing = true;
         if (Link.I.pairWrong()) {
-            TextView w = Ui.label(ctx, I18n.t("Ese código no es. Fijate el que muestra la Mac y probá de nuevo."), 15, Ui.ACCENT, true);
+            TextView w = Ui.label(ctx, I18n.host("Ese código no es. Fijate el que muestra la Mac y probá de nuevo."), 15, Ui.ACCENT, true);
             content.addView(w);
             if (!shookWrong) {   // (una vez por error: el código tiembla de lado a lado)
                 shookWrong = true;
@@ -915,7 +915,7 @@ final class MenuUi implements Link.Listener {
         long nowP = android.os.SystemClock.uptimeMillis();
         if (wasPairing) { wasPairing = false; if (Link.I.isConnected() && pairSent.length() == 6) pairOkUntil = nowP + 1600; }
         if (nowP < pairOkUntil) { renderPairedOk(); return; }
-        header(I18n.t("Conexión"), I18n.t("Macs con VRmin Host abierto en tu red Wi-Fi."));
+        header(I18n.t("Conexión"), I18n.host("Macs con VRmin Host abierto en tu red Wi-Fi."));
         // Conexión: a mano, solo por cable (el mismo ajuste que en Ajustes › Conexión)
         toggle(content, null, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi). Sin cable no se conecta."),
                 prefs().getBoolean("cableOnly", false), on -> { prefs().edit().putBoolean("cableOnly", on).apply(); host.setCableOnly(on); });
@@ -925,7 +925,7 @@ final class MenuUi implements Link.Listener {
         if (t != null && !list.isEmpty() && list.stream().noneMatch(m -> m.name.equals(t.name))) list.add(0, t);
         if (list.isEmpty() && t != null) list.add(t);
         if (list.isEmpty()) {
-            TextView e = Ui.label(ctx, I18n.t("Buscando…\n\nAbrí VRmin Host en la Mac. El Quest y la Mac tienen que estar en la misma red."), 17, Ui.TEXT2, false);
+            TextView e = Ui.label(ctx, I18n.host("Buscando…\n\nAbrí VRmin Host en la Mac. El Quest y la Mac tienen que estar en la misma red."), 17, Ui.TEXT2, false);
             e.setPadding(0, dp(ctx, 20), 0, 0);
             content.addView(e);
             return;
@@ -933,7 +933,7 @@ final class MenuUi implements Link.Listener {
         for (Link.Mac m : list) {
             boolean mine = t != null && t.name.equals(m.name);
             final String where = m.usb ? I18n.t("por cable USB") : m.ip;
-            LinearLayout r = Ui.row(ctx, "laptop", m.name, mine ? (conn ? I18n.t("Conectado · ") + where : m.idle ? I18n.t("Encendiendo el servidor en la Mac…") : I18n.t("Conectando… · ") + where)
+            LinearLayout r = Ui.row(ctx, "laptop", m.name, mine ? (conn ? I18n.t("Conectado · ") + where : m.idle ? I18n.host("Encendiendo el servidor en la Mac…") : I18n.t("Conectando… · ") + where)
                     : m.idle ? (m.usb ? I18n.t("Lista por cable USB · se enciende sola al conectar") : I18n.t("Lista · se enciende sola al conectar")) : I18n.t("Servidor encendido · ") + where);
             TextView b = mine ? Ui.pill(ctx, I18n.t("Desconectar")) : Ui.primary(ctx, I18n.t("Conectar"));
             b.setOnClickListener(v -> {
@@ -948,11 +948,11 @@ final class MenuUi implements Link.Listener {
     }
 
     private void renderDesk(JSONObject st) {
-        header(I18n.t("Escritorio"), I18n.t("La pantalla de tu Mac y sus ventanas, cada una donde quieras."));
+        header(I18n.t("Escritorio"), I18n.host("La pantalla de tu Mac y sus ventanas, cada una donde quieras."));
         boolean desk = st.optBoolean("desk");
         String deskErr = st.optString("deskErr");
         content.addView(Ui.section(ctx, I18n.t("Pantalla principal")));
-        LinearLayout r = Ui.row(ctx, "display", I18n.t("Pantalla principal de la Mac"),
+        LinearLayout r = Ui.row(ctx, "display", I18n.host("Pantalla principal de la Mac"),
                 !deskErr.isEmpty() ? (onPc() ? deskErr : I18n.t("Falta el permiso de grabación de pantalla en la Mac (Ajustes del Sistema → Privacidad y seguridad)"))
                         : desk ? I18n.t("Se muestra en esta ventana · el botón del menú vuelve acá") : I18n.t("Se muestra en esta misma ventana"));
         TextView b = desk ? Ui.pill(ctx, I18n.t("Ocultar")) : Ui.primary(ctx, I18n.t("Mostrar"));
@@ -990,8 +990,8 @@ final class MenuUi implements Link.Listener {
             JSONObject next = nextMonitor(st);
             boolean virtOpen = host.isWindowOpen(WindowUi.MONITOR_ID);
             String err = st.optString("monitorErr");
-            String sub = next != null ? I18n.t("Siguiente: ") + next.optString("name") + I18n.t(" (monitor de la Mac · ") + next.optInt("w") + "×" + next.optInt("h") + ")"
-                    : !virtOpen ? (!err.isEmpty() ? err : n > 0 ? I18n.t("Ya están todos los monitores de la Mac. Siguiente: un monitor virtual")
+            String sub = next != null ? I18n.t("Siguiente: ") + next.optString("name") + I18n.host(" (monitor de la Mac · ") + next.optInt("w") + "×" + next.optInt("h") + ")"
+                    : !virtOpen ? (!err.isEmpty() ? err : n > 0 ? I18n.host("Ya están todos los monitores de la Mac. Siguiente: un monitor virtual")
                             : I18n.t("Siguiente: un monitor virtual (una pantalla más que solo existe en el Quest)"))
                     : I18n.t("Ya agregaste todos los monitores");
             LinearLayout add = Ui.row(ctx, "addDisplay", I18n.t("Agregar monitor"), sub);
@@ -1006,7 +1006,7 @@ final class MenuUi implements Link.Listener {
                 final int id = d.optInt("id"), w = d.optInt("w"), h = d.optInt("h");
                 if (!host.isWindowOpen(id)) continue;
                 final String name = d.optString("name");
-                LinearLayout row = Ui.row(ctx, "display", name, I18n.t("Agregado · monitor de la Mac · ") + w + "×" + h);
+                LinearLayout row = Ui.row(ctx, "display", name, I18n.host("Agregado · monitor de la Mac · ") + w + "×" + h);
                 row.setOnClickListener(v -> openMacWindow(id, name, "", w, h));
                 content.addView(row);
             }
@@ -1018,7 +1018,7 @@ final class MenuUi implements Link.Listener {
         } else {
             JSONArray ws = st.optJSONArray("windows");
             int n = ws == null ? 0 : ws.length();
-            if (n == 0) content.addView(Ui.label(ctx, I18n.t("No hay ventanas abiertas en la Mac (o falta el permiso de grabación de pantalla)."), 15, Ui.TEXT2, false));
+            if (n == 0) content.addView(Ui.label(ctx, I18n.host("No hay ventanas abiertas en la Mac (o falta el permiso de grabación de pantalla)."), 15, Ui.TEXT2, false));
             for (int i = 0; i < n; i++) {
                 JSONObject w = ws.optJSONObject(i);
                 final int id = w.optInt("id"), ww = w.optInt("w"), hh = w.optInt("h");
@@ -1036,7 +1036,7 @@ final class MenuUi implements Link.Listener {
             int mode = mode3D();
             option(content, I18n.t("Pantalla principal en 3D"),
                     mode == 1 && !ds.isEmpty() ? ds
-                            : mode == 1 ? I18n.t("IA: la Mac calcula la profundidad de cada imagen (también juegos planos)")
+                            : mode == 1 ? I18n.host("IA: la Mac calcula la profundidad de cada imagen (también juegos planos)")
                             : mode == 2 ? I18n.t("Para videos 3D lado a lado (SBS): cada ojo ve su mitad")
                             : mode == 3 ? I18n.t("Para videos 3D arriba/abajo: cada ojo ve su mitad")
                             : I18n.t("Cada ventana tiene además su propio botón 3D en su barra"),
@@ -1273,7 +1273,7 @@ final class MenuUi implements Link.Listener {
 
     private void laserToggle() {
         toggle(content, null, I18n.t("El láser toca las pantallas"),
-                I18n.t("Apagado, el láser solo funciona sobre el menú: así usás el mouse y el teclado de la Mac sin clics sin querer (el menú se abre mirando el borde de la mano o manteniendo el botón de menú izquierdo)."),
+                I18n.host("Apagado, el láser solo funciona sobre el menú: así usás el mouse y el teclado de la Mac sin clics sin querer (el menú se abre mirando el borde de la mano o manteniendo el botón de menú izquierdo)."),
                 laserTouch(), on -> { prefs().edit().putBoolean("laserTouch", on).apply(); host.setLaserNoTouch(!on); });
     }   // el portal no se guarda: se apaga al cerrar la app
 
@@ -1534,11 +1534,11 @@ final class MenuUi implements Link.Listener {
             if (host.inVR()) {
                 toggle(content, null, I18n.t("Solo por cable USB-C"), I18n.t("Los juegos y las pantallas van siempre por el cable (sin Wi-Fi). Sin cable no se conecta."),
                         prefs().getBoolean("cableOnly", false), on -> { prefs().edit().putBoolean("cableOnly", on).apply(); host.setCableOnly(on); });
-                toggle(content, null, I18n.t("Abrir el teclado solo"), I18n.t("Cuando tocás un lugar para escribir en la Mac. También está el botón del teclado en la barra de cada pantalla."),
+                toggle(content, null, I18n.t("Abrir el teclado solo"), I18n.host("Cuando tocás un lugar para escribir en la Mac. También está el botón del teclado en la barra de cada pantalla."),
                         prefs().getBoolean("kbAuto", true), on -> prefs().edit().putBoolean("kbAuto", on).apply());
             }
             content.addView(Ui.section(ctx, I18n.t("Calidad")));
-            navRow("games", "gamepad", I18n.t("Juegos VR"), online ? I18n.t("Calidad y rendimiento, para todos o para cada juego") : I18n.t("Con la Mac conectada"));
+            navRow("games", "gamepad", I18n.t("Juegos VR"), online ? I18n.t("Calidad y rendimiento, para todos o para cada juego") : I18n.host("Con la Mac conectada"));
             navRow("desk", "display", I18n.t("Video y sonido"), prefs().getInt("deskMaxW", 2560) + " px · " + prefs().getInt("deskFps", 60) + " fps");
             if (host.inVR()) {
                 content.addView(Ui.section(ctx, I18n.t("Comodidad")));
@@ -1552,7 +1552,7 @@ final class MenuUi implements Link.Listener {
                 toggle(content, "stats", I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Mbps y demora"), prefs().getBoolean("hud", false),
                         on -> { prefs().edit().putBoolean("hud", on).apply(); host.setHud(on); });
             }
-            TextView about = Ui.label(ctx, I18n.t("VRmin ") + version() + I18n.t(" · en la Mac: VRmin Host"), 13, Ui.TEXT3, false);
+            TextView about = Ui.label(ctx, I18n.t("VRmin ") + version() + I18n.host(" · en la Mac: VRmin Host"), 13, Ui.TEXT3, false);
             about.setPadding(dp(ctx, 6), dp(ctx, 26), 0, 0);
             content.addView(about);
             return;
@@ -1632,7 +1632,7 @@ final class MenuUi implements Link.Listener {
             case "games": {
                 pageHeader(I18n.t("Juegos VR"), I18n.t("Primero elegí si es para todos los juegos o para uno. Un juego con ajustes propios siempre usa los suyos."));
                 if (!online) {   // estos ajustes los guarda la Mac
-                    note(content, I18n.t("Estos ajustes se guardan en la Mac: conectate a tu Mac en «Conexión» para cambiarlos."));
+                    note(content, I18n.host("Estos ajustes se guardan en la Mac: conectate a tu Mac en «Conexión» para cambiarlos."));
                     TextView go = Ui.pill(ctx, I18n.t("Ir a Conexión"));
                     go.setOnClickListener(v -> setTab(TAB_MACS));
                     if(!embedded) content.addView(go, wrap());
@@ -1643,7 +1643,7 @@ final class MenuUi implements Link.Listener {
             }
 
             case "desk": {
-                pageHeader(I18n.t("Video y sonido"), online ? I18n.t("Se aplica al instante.") : I18n.t("Se guarda ahora y se aplica al conectarte a la Mac."));
+                pageHeader(I18n.t("Video y sonido"), online ? I18n.t("Se aplica al instante.") : I18n.host("Se guarda ahora y se aplica al conectarte a la Mac."));
                 content.addView(Ui.section(ctx,I18n.t("Imagen")));
                 option(content, I18n.t("Nitidez"), I18n.t("Ancho máximo de la imagen"), new String[]{I18n.t("1280 px\nNormal"), I18n.t("1920 px\nAlta"), I18n.t("2560 px\nMáxima")}, indexOf(D_MAXW, prefs().getInt("deskMaxW", 2560)),
                         i -> { prefs().edit().putInt("deskMaxW", D_MAXW[i]).apply(); sendDeskCfg(); });
@@ -1653,7 +1653,7 @@ final class MenuUi implements Link.Listener {
                         i -> { prefs().edit().putInt("deskMbps", D_MBPS[i]).apply(); sendDeskCfg(); });
                 content.addView(Ui.section(ctx,I18n.t("Sonido")));
                 String curA = prefs().getString("deskAudio", "mac");
-                option(content, I18n.t("Sonido de la Mac"), I18n.t("Fuera de los juegos (videos, música…)"), new String[]{audioName(0), audioName(1), audioName(2)},
+                option(content, I18n.host("Sonido de la Mac"), I18n.t("Fuera de los juegos (videos, música…)"), new String[]{audioName(0), audioName(1), audioName(2)},
                         curA.equals("quest") ? 0 : curA.equals("both") ? 2 : 1,
                         i -> { prefs().edit().putString("deskAudio", AUDIOS[i]).apply(); sendDeskCfg(); });
                 break;
@@ -1743,7 +1743,7 @@ final class MenuUi implements Link.Listener {
     /** Botón de la barra: agrega el próximo monitor (primero los físicos, después el virtual). Devuelve qué hizo. */
     String addMonitorFromBar() {
         JSONObject st = Link.I.state();
-        if (!Link.I.isConnected() || st == null) return I18n.t("Sin conexión con la Mac");
+        if (!Link.I.isConnected() || st == null) return I18n.host("Sin conexión con la Mac");
         JSONObject nx = nextMonitor(st);
         if (nx != null) {
             openMacWindow(nx.optInt("id"), nx.optString("name"), "", nx.optInt("w"), nx.optInt("h"));
@@ -1798,7 +1798,7 @@ final class MenuUi implements Link.Listener {
         String[] labels = new String[PRESETS.length + 1];
         for (int i = 0; i < PRESETS.length; i++) labels[i] = presetLabel(i);
         labels[PRESETS.length] = I18n.t("Personalizado\nElegí cada ajuste a tu gusto");
-        choice(content, I18n.t("Calidad"), I18n.t("Elegí uno según tu Mac"), labels, sel, i -> {
+        choice(content, I18n.t("Calidad"), I18n.host("Elegí uno según tu Mac"), labels, sel, i -> {
             qCustom = i == PRESETS.length;
             if (!qCustom) { selEye = PRESETS[i][0]; selFps = PRESETS[i][1]; selMbps = PRESETS[i][2]; }
             else if (custEye >= 0) { selEye = custEye; selFps = custFps; selMbps = custMbps; }
@@ -1837,7 +1837,7 @@ final class MenuUi implements Link.Listener {
         option(content, I18n.t("Calidad de imagen"), I18n.t("Más = menos manchas, pide más al Wi-Fi"), mn, mbps, pMbps);
         String[] fn = new String[FOV_NAMES.length];
         for (int i = 0; i < fn.length; i++) fn[i] = I18n.t(FOV_NAMES[i]);
-        option(content, I18n.t("Foveated encoding"), I18n.t("La Mac manda el centro de cada ojo completo y el borde más chico: menos demora y más nitidez en el centro con los mismos Mbps"),
+        option(content, I18n.t("Foveated encoding"), I18n.host("La Mac manda el centro de cada ojo completo y el borde más chico: menos demora y más nitidez en el centro con los mismos Mbps"),
                 fn, fov, pFov);
         if (fov > 0) {
             String[] cn = new String[FOVC_NAMES.length];
@@ -1978,12 +1978,12 @@ final class MenuUi implements Link.Listener {
         gameGrid(vr, busy);
         if (!flat.isEmpty()) {
             content.addView(Ui.section(ctx, I18n.t("Juegos planos")));
-            TextView fh = Ui.label(ctx, I18n.t("Se abren como una ventana de la Mac, acá en Studio (sin pasar al modo de juego)."), 14, Ui.TEXT2, false);
+            TextView fh = Ui.label(ctx, I18n.host("Se abren como una ventana de la Mac, acá en Studio (sin pasar al modo de juego)."), 14, Ui.TEXT2, false);
             fh.setPadding(dp(ctx, 4), 0, 0, 0);
             content.addView(fh);
             gameGrid(flat, busy);
         }
-        TextView tip = Ui.label(ctx, I18n.t("¿No está tu juego? Abrilo directamente desde Steam (en la Mac o desde el escritorio de la Mac acá en el visor)."), 14, Ui.TEXT3, false);
+        TextView tip = Ui.label(ctx, I18n.host("¿No está tu juego? Abrilo directamente desde Steam (en la Mac o desde el escritorio de la Mac acá en el visor)."), 14, Ui.TEXT3, false);
         tip.setPadding(dp(ctx, 4), dp(ctx, 18), 0, 0);
         content.addView(tip);
     }
@@ -2000,7 +2000,7 @@ final class MenuUi implements Link.Listener {
                 content.addView(rowL, lp);
             }
             JSONObject g = list.get(i);
-            rowL.addView(gameTile(g.optString("id"), g.optString("name"), busy, g.optBoolean("vr", true) ? g.optString("dir") : "", g.optString("icon", "")), tileParams(i % 3));
+            rowL.addView(gameTile(g.optString("id"), g.optString("name"), busy, g.optBoolean("vr", true) ? g.optString("dir") : "", g.optString("icon", ""), g.optJSONObject("warn")), tileParams(i % 3));
         }
         for (int i = n % 3; rowL != null && i != 0 && i < 3; i++) rowL.addView(new View(ctx), tileParams(i));
     }
@@ -2011,7 +2011,7 @@ final class MenuUi implements Link.Listener {
         return lp;
     }
 
-    private View gameTile(String id, String name, boolean busy, String dir, String icon) {
+    private View gameTile(String id, String name, boolean busy, String dir, String icon, JSONObject warn) {
         LinearLayout t = new LinearLayout(ctx);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 12));
@@ -2050,11 +2050,14 @@ final class MenuUi implements Link.Listener {
         l.setEllipsize(android.text.TextUtils.TruncateAt.END);
         l.setPadding(dp(ctx, 4), dp(ctx, 10), dp(ctx, 4), 0);
         t.addView(l);
-        Runnable play = () -> {
-            Link.I.send("{\"type\":\"launch\",\"game\":\"" + id + "\"}");
+        Runnable open = () -> {
+            Link.I.send("{\"type\":\"launch\",\"game\":\"" + id + "\"" + (warn == null ? "" : ",\"force\":true") + "}");
             // El juego necesita el visor en VR para dibujar: pasar ya a la parte inmersiva
             if (!host.inVR()) t.postDelayed(this::goVR, 300);
         };
+        // (la Mac puede pedir que se avise algo antes: VRChat)
+        Runnable play = warn == null ? open
+                : () -> Tutorials.confirm(rootView, warn.optString("title"), warn.optString("text"), I18n.t("Abrir igualmente"), open);
         if (!busy) {
             t.setOnClickListener(v -> play.run());
             TextView pb = Ui.primary(ctx, I18n.t("Jugar"));

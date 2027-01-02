@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
 src=(Path(__file__).resolve().parents[1]/'quest-app/app/src/main/cpp/main.cpp').read_text()
-chunk=src[src.index('static void decoderDestroy() {'):src.index('// Sonido: PCM')]
+chunk=src[src.index('static uint64_t gamePtsUs('):src.index('// Sonido: PCM')]
 test=r'''
 #include <cstdint>
 #include <cassert>
@@ -14,12 +14,14 @@ test=r'''
 #include <cstring>
 #include <future>
 using namespace std::chrono_literals;
+std::atomic<int> gameCodecHz{90};
+uint64_t queuedPts=0;
 struct Codec {};
 struct AMediaCodecBufferInfo {int flags;};
 constexpr int AMEDIA_OK=0,AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG=2,
  AMEDIACODEC_INFO_TRY_AGAIN_LATER=-1,AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED=-2,
  AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED=-3;
-std::atomic<bool> g_running{true},g_needKey{true},deleted{false},released{false};
+std::atomic<bool> gameCodecFailed{false},g_running{true},g_needKey{true},deleted{false},released{false};
 std::atomic<unsigned> g_framesDecoded{0},g_framesDropped{0},g_framesIn{0},g_waitKeyFrames{0},g_decodeErrors{0};
 std::mutex g_codecLock,g_outputLock;
 std::atomic<double> g_videoAt{0},ahora{0};
@@ -33,8 +35,9 @@ uint8_t data[8];
 std::promise<void> draining,resume;
 int AMediaCodec_dequeueInputBuffer(Codec*,int){ return full?-1:0; }
 uint8_t* AMediaCodec_getInputBuffer(Codec*,size_t,size_t*cap){ *cap=sizeof data; return data; }
-int AMediaCodec_queueInputBuffer(Codec*,size_t,int,size_t,uint64_t,int){ return fail?-1:0; }
+int AMediaCodec_queueInputBuffer(Codec*,size_t,int,size_t,uint64_t pts,int){ queuedPts=pts; return fail?-1:0; }
 int AMediaCodec_dequeueOutputBuffer(Codec*,AMediaCodecBufferInfo*,int){
+ if(fail) { g_running=false; return -10000; }
  draining.set_value(); resume.get_future().wait(); g_running=false; return 0;
 }
 int AMediaCodec_releaseOutputBuffer(Codec* c,size_t,bool show){
@@ -45,9 +48,14 @@ void AMediaCodec_delete(Codec*){ deleted=true; }
 void decoderOpen(){ g_codec=&inst; opened++; }
 '''+chunk+r'''
 int main(){
- uint8_t frame[17]={}; frame[8]=78;
+ for(int hz=60;hz<=144;hz++) {
+   for(uint32_t id: {0u,1u,89u,123456789u,UINT32_MAX})
+     assert(gamePoseId(gamePtsUs(id,hz)*1000,hz)==id);
+   assert(gamePtsUs(hz,hz)==1000000);
+ }
+ uint8_t frame[17]={}; frame[8]=78; frame[4]=90;
  decodeFrame(frame,9); assert(g_waitKeyFrames==1);
- frame[5]=1; decodeFrame(frame,9); assert(data[0]==78 && !g_needKey);
+ frame[5]=1; decodeFrame(frame,9); assert(data[0]==78 && !g_needKey && queuedPts==1000000);
  frame[5]=0; full=true; decodeFrame(frame,9);
  assert(g_needKey && g_framesDropped==1);
  full=false; decodeFrame(frame,9); assert(g_waitKeyFrames==2);
@@ -71,6 +79,13 @@ int main(){
  g_running=false; idle.join();
  assert(deleted && !g_codec && g_needKey);
  decodeFrame(frame,9); assert(opened==2 && !g_needKey);   // (otro juego)
+ deleted=false; fail=true; g_running=true;
+ decoderOutputLoop();
+ assert(gameCodecFailed && !deleted);
+ frame[5]=0; decodeFrame(frame,9);
+ assert(!gameCodecFailed && deleted && !g_codec && g_needKey);
+ fail=false; frame[5]=1; decodeFrame(frame,9);
+ assert(opened==3 && !g_needKey && g_codec);
 }
 '''
 with TemporaryDirectory() as tmp:

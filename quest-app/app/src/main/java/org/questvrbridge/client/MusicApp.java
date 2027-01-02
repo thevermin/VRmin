@@ -187,10 +187,14 @@ final class MusicApp {
     private void show(JSONObject o) {
         String st = o == null ? "" : o.optString("state");
         boolean has = "playing".equals(st) || "paused".equals(st);
-        if (o == null) status.setText(Link.I.isConnected() ? I18n.t("Preguntando a la Mac…") : I18n.t("Conectá la Mac para ver qué está sonando."));
-        else if ("permiso".equals(st)) status.setText(String.format(I18n.t("La Mac necesita permiso para manejar %s: aceptalo en la Mac (Ajustes del Sistema › Privacidad y seguridad › Automatización)."), o.optString("app")));
-        else if (!has) status.setText(I18n.t("Abrí Spotify o Música en tu Mac y poné algo."));
-        else status.setText(String.format(I18n.t("Sonando en tu Mac, en %s"), "Music".equals(o.optString("app")) ? I18n.t("Música") : o.optString("app")));
+        if (o == null) status.setText(Link.I.isConnected() ? I18n.host("Preguntando a la Mac…") : I18n.host("Conectá la Mac para ver qué está sonando."));
+        else if ("windows".equals(o.optString("os")) && o.has("err"))
+            status.setText(I18n.english()?"Windows media controls unavailable":"Controles multimedia de Windows no disponibles");
+        else if ("windows".equals(o.optString("os")) && !has)
+            status.setText(I18n.english()?"Play something on your PC":"Reproducí algo en la PC");
+        else if ("permiso".equals(st)) status.setText(String.format(I18n.host("La Mac necesita permiso para manejar %s: aceptalo en la Mac (Ajustes del Sistema › Privacidad y seguridad › Automatización)."), o.optString("app")));
+        else if (!has) status.setText(I18n.host("Abrí Spotify o Música en tu Mac y poné algo."));
+        else status.setText(String.format(I18n.host("Sonando en tu Mac, en %s"), "Music".equals(o.optString("app")) ? I18n.t("Música") : o.optString("app")));
         int size=dp(has?188:142);
         if(art.getLayoutParams().width!=size) art.setLayoutParams(new android.widget.FrameLayout.LayoutParams(size,size,Gravity.CENTER));
         if (!has) {

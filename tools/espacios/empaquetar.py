@@ -9,7 +9,7 @@ Deja un .zip por espacio en CARPETA. Van a la rama «espacios» del repositorio 
 import hashlib,sys,zipfile
 from pathlib import Path
 ASSETS=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/assets/panos'
-SPACES={'cueva':('cueva',),'siroco':('siroco.','siroco_cerca','siroco_horizonte','siroco_lejos'),'ciudad':('ciudad',),'orbita':('orbita',),'estudio':('estudio',)}   # (siroco_arena la usan tres: viene en la app)
+SPACES={'cueva':('cueva',),'siroco':('siroco.','siroco_cerca','siroco_horizonte','siroco_lejos'),'ciudad':('ciudad',),'orbita':('orbita',),'estudio':('estudio',),'tren':('tren',)}   # (siroco_arena la usan tres: viene en la app)
 def files(space): return sorted(f for f in ASSETS.iterdir() if f.name.startswith(SPACES[space]))
 def digest(space):   # nombre, tamaño y contenido de cada uno, en orden
     h=hashlib.sha256()

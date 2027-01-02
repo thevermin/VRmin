@@ -52,7 +52,7 @@ float seen(float s,vec2 span) { return smoothstep(span.x-.007,span.x+.007,s)*(1.
 // La calina: espesa en la calle, fina a tu altura; de lejos se come los edificios y se tiñe con lo que tiene abajo
 vec3 haze(vec3 c,highp vec3 d,highp float dist,float high) {
     highp float dy=d.y*dist, k=dy/85.; float mean=.098*(abs(k)>.01?(1.-exp(-k))/k:1.);
-    float depth=dist*(mean/185.+1./6200.)*mix(1.,1.45,sky.z), f=1.-exp(-depth);
+    float depth=dist*(mean/185.+1./6200.)*mix(1.,1.45,sky.z)*(1.+.6*suave), f=1.-exp(-depth);
     float low=clamp(-dy/210.,0.,1.); highp vec2 at=d.xz*dist;
     float hueAt=textureLod(grainMap,at.yx*.00052+.3,2.).b;
     vec3 neon=mix(vec3(.42,.075,.235),mix(vec3(.045,.215,.36),vec3(.46,.185,.055),smoothstep(.45,.75,hueAt)),smoothstep(.28,.55,hueAt));
@@ -84,7 +84,7 @@ void finish(vec3 c,float a) {
     c=vec3(dot(c,vec3(.59719,.35458,.04823)),dot(c,vec3(.07600,.90834,.01566)),dot(c,vec3(.02840,.13383,.83777)));
     c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);
     c=vec3(dot(c,vec3(1.60475,-.53108,-.07367)),dot(c,vec3(-.10208,1.10813,-.00605)),dot(c,vec3(-.00327,-.07276,1.07602)));
-    c=sqrt(clamp(c,0.,1.));
+    c=soften(sqrt(clamp(c,0.,1.)));
     c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;
     c=clamp(c,0.,1.);
     color=vec4(linearOutput?c*c:c,a);
@@ -220,7 +220,7 @@ void main() {
         vec3 shine=mix(lampColor(fract(h*13.)),fract(seed*.217+.4)<.22?vec3(.72,.90,1.10):fract(seed*.217+.4)<.66?vec3(1.20,.62,.24):vec3(1.12,.80,.46),.62)*mix(on*room,busy*.38,far)*1.05;
         vec3 wall=mix(vec3(.050,.050,.060),vec3(.30,.285,.275),t.r*(k<.5?.25:.75))*mix(vec3(1.),t*1.3,.35)*(.62+.55*grain)*(.75+.4*streak);
         if(dist<300.) {   // de cerca, el material y el filo del marco
-            highp vec2 q=vec2(pos.x+pos.z,pos.y)*.30; vec4 m=textureLod(materiaMap,vec3(q,k<.5?1.:0.),foot-1.74); float close=1.-smoothstep(120.,300.,dist);
+            highp vec2 q=vec2(pos.x+pos.z,pos.y)*.30; vec4 m=textureLod(materiaMap,vec3(q,k<.5?1.:0.),foot-1.74+1.6*suave); float close=1.-smoothstep(120.,300.,dist);
             vec2 e=(abs(f-.5*(R.xy+R.zw))-.5*(R.zw-R.xy))/vec2(1.,1.); float rim=smoothstep(.05,.0,max(e.x,e.y));
             wall*=mix(1.,(.45+1.05*m.a)*(1.+(m.g-.5)*1.4),close)*(1.+close*.55*rim*(1.-far)*(f.y<R.y?1.:-.7));
         }
@@ -259,7 +259,7 @@ void main() {
         vec3 T=abs(n.x)>.5?vec3(0.,0.,1.):vec3(1.,0.,0.), B=abs(n.y)>.5?vec3(0.,0.,1.):vec3(0.,1.,0.); float layer=kind.w; bool turned=layer==2. && abs(n.y)>.5 && seed!=12.;
         highp vec2 q=vec2(dot(pos,T),dot(pos,B)), qx=vec2(dot(px3,T),dot(px3,B)), qy=vec2(dot(py3,T),dot(py3,B)); if(turned) { q=q.yx; qx=qx.yx; qy=qy.yx; vec3 o=T; T=B; B=o; }
         float scale=layer==4.?1.4:layer==3.?.62:.67; highp vec2 shift=vec2(fract(seed*.37),fract(seed*.61)), tile=layer==3.?floor(q/1.1+vec2(0.,.5)):vec2(0.); if(layer==3.) shift=vec2(hash(tile),hash(tile+7.));
-        vec4 m=textureLod(materiaMap,vec3(q*scale+shift,layer),foot+(layer==4.?.49:-.6)); vec2 slope=(m.rg-.5)*(layer==4.?.9:layer==1.?.9:1.5);
+        vec4 m=textureLod(materiaMap,vec3(q*scale+shift,layer),foot+(layer==4.?.49:-.6)+1.6*suave); vec2 slope=(m.rg-.5)*(layer==4.?.9:layer==1.?.9:1.5);
         float rough=m.b, metal=0., water=0., fan=1., gap=1.; vec3 albedo=t*m.a*1.45;
         if(k<9.5) {     // el piso: baldosas de piedra con su junta, y charcos que copian la ciudad
             highp vec2 g=abs(fract(q/1.1+vec2(0.,.5))-.5)*1.1, wl=max(abs(qx)+abs(qy),vec2(.002)); highp float ex=.55-g.x, ey=.55-g.y; vec2 side=sign(fract(q/1.1+vec2(0.,.5))-.5);

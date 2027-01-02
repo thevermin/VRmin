@@ -130,9 +130,10 @@ final class DeskUi implements Link.Listener {
         }
         hint.setText(pending && state==-1 ? (I18n.english()?"This headset does not support direct OpenXR video.":"Este visor no admite video directo de OpenXR.")
                 : pending && state==-2 ? (I18n.english()?"Couldn’t start direct video. Retrying…":"No se pudo iniciar el video directo. Reintentando…")
-                : !Link.I.isConnected() ? I18n.t("Conectate a tu Mac desde la app Mac.")
+                : !Link.I.isConnected() ? I18n.host("Conectate a tu Mac desde la app Mac.")
+                : !err.isEmpty() && Link.I.windowsHost() ? (I18n.english() ? "Could not capture the Windows desktop. Check the display in Host." : "No se pudo capturar el escritorio de Windows. Revisá la pantalla en Host.")
                 : !err.isEmpty() ? I18n.t("Falta el permiso de grabación de pantalla en la Mac (Ajustes del Sistema → Privacidad y seguridad)")
-                : I18n.t("Conectando con la pantalla de la Mac…"));
+                : I18n.host("Conectando con la pantalla de la Mac…"));
         hint.setVisibility(show ? View.GONE : View.VISIBLE);
         if (show == showing) return;
         showing = show;

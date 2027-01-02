@@ -10,9 +10,10 @@ case "${1:-}" in
     bash mac/probar_lab.sh host
     echo "===== VISOR Y HOST LISTOS ====="
     exit 0 ;;
-  host) exec bash mac/crear_app.sh ;;
-  apk|compilar) ;;
-  *) echo 'Usá bash mac/probar_lab.sh todo, host, compilar o apk.'; exit 2 ;;
+  host) export VRMIN_LAB_ALVR="${VRMIN_LAB_ALVR:-1}"
+        exec bash mac/crear_app.sh ;;
+  apk|compilar|wifi) ;;
+  *) echo 'Usá bash mac/probar_lab.sh todo, host, compilar, apk o wifi.'; exit 2 ;;
 esac
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 ADB="$ANDROID_HOME/platform-tools/adb"
@@ -21,17 +22,37 @@ if [[ ! -x "$AAPT" || ! -d "$ANDROID_HOME/platforms/android-34" ]]; then
   echo 'En el SDK Manager de Android Studio instalá Android SDK Platform 34 y Build-Tools 34.0.0.'
   exit 1
 fi
-if [[ "$1" == apk && ! -x "$ADB" ]]; then
+if [[ "$1" != compilar && ! -x "$ADB" ]]; then
   echo 'Instalá Android SDK Platform-Tools desde Android Studio.'
   exit 1
 fi
-if [[ "$1" == apk ]]; then
+# El visor: por cable si está (-d) y, si no, por Wi-Fi. «wifi», con el cable puesto una vez, le abre al visor la instalación
+# por la red (solo para esta Mac, que ya autorizaste) y anota su dirección; dura hasta que el visor se reinicia
+VISOR_WIFI="$HOME/Library/Caches/VRminOS/visor-wifi"
+visor=(-d)
+if [[ "$1" != compilar ]]; then
   estado="$("$ADB" -d get-state 2>/dev/null || true)"
+  if [[ "$estado" != device && "$1" == apk && -s "$VISOR_WIFI" ]]; then
+    visor=(-s "$(cat "$VISOR_WIFI")")
+    "$ADB" connect "${visor[1]}" >/dev/null 2>&1 || true
+    estado="$("$ADB" "${visor[@]}" get-state 2>/dev/null || true)"
+    [[ "$estado" == device ]] && echo "Visor por Wi-Fi (${visor[1]})"
+  fi
   if [[ "$estado" != device ]]; then
     echo 'Conectá un solo visor por USB, aceptá la depuración dentro del visor y volvé a ejecutar el comando.'
+    [[ -s "$VISOR_WIFI" ]] && echo 'Por Wi-Fi no contestó: prendelo (en la misma red que la Mac). Si lo reiniciaste, conectá el cable y ejecutá: bash mac/probar_lab.sh wifi'
     "$ADB" devices || true
     exit 1
   fi
+fi
+if [[ "$1" == wifi ]]; then
+  ip="$("$ADB" -d shell ip -f inet addr show wlan0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"
+  [[ -n "$ip" ]] || { echo 'El visor no está en una red Wi-Fi.'; exit 1; }
+  "$ADB" -d tcpip 5555
+  mkdir -p "$(dirname "$VISOR_WIFI")"; echo "$ip:5555" > "$VISOR_WIFI"
+  sleep 3; "$ADB" connect "$ip:5555"
+  echo 'Listo: ya podés desconectar el cable. Las próximas instalaciones van por Wi-Fi, hasta que el visor se reinicie.'
+  exit 0
 fi
 # Gradle 8.9 no puede ejecutarse con Java 25. Verificar el JDK real,
 # incluso cuando java_home devuelve la versión predeterminada.
@@ -76,7 +97,8 @@ if [[ ! -x "$gradle" ]]; then
   rm "$tmp/gradle.zip"
   rmdir "$tmp"
 fi
-"$gradle" "-Dorg.gradle.java.home=$JAVA_HOME" -p quest-app -PvrminLab=true :app:assembleRelease
+# (--no-daemon: si no, Gradle queda abierto horas después de compilar, con ~800 MB de memoria)
+"$gradle" --no-daemon "-Dorg.gradle.java.home=$JAVA_HOME" -p quest-app -PvrminLab=true :app:assembleRelease
 apks=(quest-app/app/build/outputs/apk/release/VRmin-*.apk)
 [[ ${#apks[@]} == 1 && -f "${apks[0]}" ]] || { echo 'No hay un único APK. Revisá la carpeta de compilación.'; exit 1; }
 apk="${apks[0]}"
@@ -84,6 +106,6 @@ datos="$("$AAPT" dump badging "$apk")"
 [[ "$datos" == "package: name='com.vrmin.app.lab'"* ]] || { echo 'El paquete no es VRminOS Lab. Instalación cancelada.'; exit 1; }
 echo "APK verificado en $PWD/$apk"
 if [[ "$1" == apk ]]; then
-  "$ADB" -d get-state
-  "$ADB" -d install -r "$apk"
+  "$ADB" "${visor[@]}" get-state
+  "$ADB" "${visor[@]}" install -r "$apk"
 fi

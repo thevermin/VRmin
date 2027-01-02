@@ -296,6 +296,7 @@ void sentinelSet(bool on) {
         std::thread(cableProximity, true).detach();
         logmsg("[sentinel] Sentinel Mode: the game shows on the PC");
     } else {
+        closeTracking();
         HWND w = g_win;
         if (w) PostMessageW(w, WM_APP + 3, 0, 0);
         { std::lock_guard<std::mutex> f(fLock); fNew = false; }

@@ -78,7 +78,9 @@ static void shrink(const uint8_t *src, int w, int h, std::vector<uint8_t> &out) 
 }
 
 /// Profundidad de una imagen ya achicada → al Quest
-static void run(uint32_t sid, const std::vector<uint8_t> &img) {
+static void run(uint32_t sid, const std::vector<uint8_t> &img, std::vector<uint8_t> *photo=nullptr,int *pw=nullptr,int *ph=nullptr) {
+    static std::mutex inference;
+    std::lock_guard<std::mutex> guard(inference);
     std::pair<float, float> r;
     { std::lock_guard<std::mutex> g(lock); auto it = range.find(sid); r = it == range.end() ? std::make_pair(0.f, 1.f) : it->second; }
     // (normalizada como pide el modelo: ImageNet, en planos R, G, B)
@@ -113,12 +115,15 @@ static void run(uint32_t sid, const std::vector<uint8_t> &img) {
         for (int i = 0; i < w * h; i++) { mn = std::min(mn, vals[i]); mx = std::max(mx, vals[i]); }
         float lo = r.first + (mn - r.first) * 0.3f, hi = r.second + (mx - r.second) * 0.3f;
         { std::lock_guard<std::mutex> g(lock); range[sid] = {lo, hi}; }
+        if (photo) { lo=mn; hi=mx; }
         float span = std::max(hi - lo, 1e-4f);
         // A la mitad de tamaño alcanza (el relieve es suave)
         int ow = w / 2, oh = h / 2;
         std::vector<uint8_t> px((size_t)ow * oh);
         for (int yy = 0; yy < oh; yy++)
             for (int xx = 0; xx < ow; xx++) px[(size_t)yy * ow + xx] = (uint8_t)std::max(0.f, std::min(255.f, (vals[(size_t)(yy * 2) * w + xx * 2] - lo) / span * 255));
+        if (photo) { *photo=std::move(px); *pw=ow; *ph=oh; return ort->ReleaseValue(y); }
+        if (!sid && deskRelief(px,ow,oh)) return ort->ReleaseValue(y);
         size_t zn = 0;
         if (!questConnected()) return ort->ReleaseValue(y);
         void *z = tdefl_compress_mem_to_heap(px.data(), px.size(), &zn, 128);   // (deflate «crudo», sin cabecera: lo que espera el Quest)
@@ -311,4 +316,22 @@ void depthSelfTest() {
     for (int i = 0; i < 5; i++) run(1, small);
     auto r = range[1];
     logmsg("[selftest] 3D: %.0f ms per image, depth range %.3f..%.3f", (nowNs() - t0) / 5e6, r.first, r.second);
+}
+
+bool photoDepth(const std::vector<uint8_t>& bgra,int w,int h,std::vector<uint8_t>& gray,int& ow,int& oh,uint64_t sessionId) {
+    if (gameActive()) return false;
+    depthPrepare();
+    for (int i=0;i<1200;i++) {
+        if (questSession()!=sessionId || gameActive()) return false;
+        bool available;
+        { std::lock_guard<std::mutex> g(lock); available=ready; if (!ready && !loading) return false; }
+        if (available) {
+            std::vector<uint8_t> input;
+            shrink(bgra.data(),w,h,input);
+            run(0xfffffffe,input,&gray,&ow,&oh);
+            return !gray.empty();
+        }
+        Sleep(100);
+    }
+    return false;
 }

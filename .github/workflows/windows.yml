@@ -5,7 +5,7 @@ name: VRmin para Windows
 on:
   push:
     branches: [main]
-    paths: ['windows/**', 'mac/openxr/questvrbridge_openxr.c', 'mac/opencomposite/*.dll', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'mac/openxr/questvrbridge_openxr.c', 'mac/steamvr/**', 'mac/display_lock.h', 'comun/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 jobs:
   build:
@@ -17,6 +17,14 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq g++-mingw-w64-x86-64 gcc-mingw-w64-i686 zip >/dev/null
           git clone -q --depth 1 --branch release-1.1.43 https://github.com/KhronosGroup/OpenXR-SDK.git "$RUNNER_TEMP/openxr"
           git clone -q --depth 1 --branch v1.3.296 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan"
+      - name: Windows Host protocol and tracking tests
+        run: |
+          c++ -std=c++17 -O2 windows/host/tests/protocol.cpp -o "$RUNNER_TEMP/protocol"
+          "$RUNNER_TEMP/protocol"
+          c++ -std=c++17 -O2 windows/host/tests/adaptive.cpp -o "$RUNNER_TEMP/adaptive"
+          "$RUNNER_TEMP/adaptive"
+          node windows/host/tests/tracking.js
+          node windows/host/tests/ui.js
       - name: Runtime de OpenXR (64 y 32 bits)
         run: |
           set -e

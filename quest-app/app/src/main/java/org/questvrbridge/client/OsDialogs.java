@@ -40,8 +40,8 @@ final class OsDialogs {
         device.setSingleLine(true);
         device.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         card.addView(device);
-        card.addView(message(c, wrong ? I18n.t("Ese código no es. Fijate el que muestra la Mac y probá de nuevo.")
-                : checking ? I18n.t("Comprobando…") : I18n.t("Escribí el código de 6 números que aparece en la Mac.")));
+        card.addView(message(c, wrong ? I18n.host("Ese código no es. Fijate el que muestra la Mac y probá de nuevo.")
+                : checking ? I18n.t("Comprobando…") : I18n.host("Escribí el código de 6 números que aparece en la Mac.")));
         // las 6 casillas
         LinearLayout boxes = new LinearLayout(c);
         boxes.setOrientation(LinearLayout.HORIZONTAL);
@@ -134,9 +134,9 @@ final class OsDialogs {
     private static View buttons(Context c, String cancel, String ok, boolean okOn, Runnable onCancel, Runnable onOk) {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        r.addView(button(c, cancel, false, true, v -> onCancel.run()), new LinearLayout.LayoutParams(0, dp(c, 46), 1f));
+        if (cancel != null) r.addView(button(c, cancel, false, true, v -> onCancel.run()), new LinearLayout.LayoutParams(0, dp(c, 46), 1f));   // (null: un aviso, con un solo botón)
         LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(0, dp(c, 46), 1f);
-        ol.leftMargin = dp(c, 12);
+        if (cancel != null) ol.leftMargin = dp(c, 12);
         r.addView(button(c, ok, true, okOn, okOn ? v -> onOk.run() : null), ol);
         return r;
     }

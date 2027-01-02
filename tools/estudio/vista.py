@@ -5,9 +5,9 @@ from PIL import Image
 import astc_encoder as A
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from astc import decode, context, SW
-from luz import Light, uniforms
+from luz import LOOK, Light, uniforms
 cpp=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/cpp'
-G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'estudio_glsl.h').read_text(),re.S)); V='#version 300 es\n'
+G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'estudio_glsl.h').read_text(),re.S)); V='#version 300 es\n'; G['ESTUDIO_COMMON']=LOOK+G['ESTUDIO_COMMON']
 UNITS=dict(skyLight=0,lampLight=1,wayMap=2,garden0=3,garden1=4,garden2=5,envMap=6,materiaMap=7,garden3=8,dropMap=9,sunMap=10)
 FACES=[((0,0,-1),(0,-1,0),(1,0,0)),((0,0,1),(0,-1,0),(-1,0,0)),((1,0,0),(0,0,1),(0,1,0)),((1,0,0),(0,0,-1),(0,-1,0)),((1,0,0),(0,-1,0),(0,0,1)),((-1,0,0),(0,-1,0),(0,0,-1))]
 def unpack(b,w,h):
@@ -15,7 +15,7 @@ def unpack(b,w,h):
 def scene(folder):
     d=Path(folder); R=lambda n:(d/n).read_bytes(); ctx=gl.create_standalone_context(backend='egl')
     spare=ctx.simple_framebuffer((1,1)); spare.use(); light=Light(ctx,G['ESTUDIO_LIGHT'])
-    P=lambda vs,fs,common='ESTUDIO_COMMON':ctx.program(vertex_shader=V+uniforms(G['ESTUDIO_LIGHT'])+G['ESTUDIO_SUN']+G[vs],fragment_shader=V+'precision mediump float;\nprecision mediump sampler2DArray;\nprecision mediump sampler2DShadow;\n'+uniforms(G['ESTUDIO_LIGHT'])+(G[common] if common else 'out vec4 color;')+G[fs])
+    P=lambda vs,fs,common='ESTUDIO_COMMON':ctx.program(vertex_shader=V+uniforms(G['ESTUDIO_LIGHT'])+G['ESTUDIO_SUN']+G[vs],fragment_shader=V+'precision mediump float;\nprecision mediump sampler2DArray;\nprecision mediump sampler2DShadow;\n'+uniforms(G['ESTUDIO_LIGHT'])+(G[common] if common else LOOK+'out vec4 color;')+G[fs])
     dress,cast=P('ESTUDIO_GARDEN_VS','ESTUDIO_GARDEN_FS',None),P('ESTUDIO_SUN_VS','ESTUDIO_SUN_FS',None)
     sky,room=P('ESTUDIO_SKY_VS','ESTUDIO_SKY_FS'),P('ESTUDIO_VS','ESTUDIO_FS')
     b=R('estudio.malla'); nv,ni,_=(int(x) for x in np.frombuffer(b[:12],'<u4')); ib=ctx.buffer(b[32+36*nv:])

@@ -5,7 +5,8 @@ from PIL import Image
 root=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/cpp/siroco_glsl.h'
 G=dict(re.findall(r'(SIROCO_\w+) = R"\((.*?)\)";',root.read_text(),re.S)); V='#version 300 es\n'
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from luz import Light, uniforms
+from luz import LOOK, Light, uniforms
+G['SIROCO_COMMON']=LOOK+G['SIROCO_COMMON']
 SUN=uniforms(G['SIROCO_LIGHT'])
 def scene(folder):
     d=Path(folder); ctx=gl.create_standalone_context(backend='egl'); draft=(d/'siroco_lejos').stat().st_size<9e6; FAR=(2048,288) if draft else (8192,576); NEAR=(1024,512) if draft else (2048,1024); R=lambda n:(d/n).read_bytes()

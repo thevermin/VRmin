@@ -156,6 +156,7 @@ final class I18nEn {
         m.put("Cerrar VRmin", "Quit VRmin");
         m.put("Algo anda mal", "Something's wrong");
         m.put("Entendido", "Got it");
+        m.put("Falta un permiso en tu Mac", "Your Mac needs a permission");
         m.put("‹ Juegos", "‹ Games");
         m.put("Ajustes de %s", "Settings for %s");
         m.put("Solo para este juego. La calidad (nitidez, Hz, Mbps) es la misma para todos y está en la lista de juegos.", "Just for this game. Quality (sharpness, Hz, Mbps) is the same for all games and is in the game list.");
@@ -844,6 +845,8 @@ final class I18nEn {
         m.put("Controles", "Controllers");
         m.put("Emular controles de Valve Index", "Emulate Valve Index controllers");
         m.put("Emular controles de HTC Vive", "Emulate HTC Vive controllers");
+        m.put("Abrir igualmente", "Open anyway");
+        m.put("VRChat se abre con un motor propio y con Steam para Mac: tarda más que los otros juegos. Solo hay que esperar.", "VRChat opens with its own engine and Steam for Mac, so it takes longer than other games. Just wait.");
         m.put("Se está abriendo SteamVR: el juego va a tardar un poco más. Solo hay que esperar.", "SteamVR is opening: the game will take a little longer. Just wait.");
         m.put("Con SteamVR real los controles los maneja SteamVR (sus perfiles de controles, en su menú).", "With real SteamVR, the controllers are handled by SteamVR (its controller profiles, in its menu).");
         m.put("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)", "For games made for Vive controllers: the thumbstick acts as the trackpad (move it to slide, press it to click)");
@@ -951,6 +954,8 @@ final class I18nEn {
         m.put("Observatorio orbital", "Orbital observatory");
         m.put("Estudio con lluvia", "Rainy studio");
         m.put("Altillo frente a un jardín bajo la lluvia", "Attic overlooking a garden in the rain");
+        m.put("Tren al valle", "Valley train");
+        m.put("Coche salón que cruza un valle", "Lounge car crossing a valley");
         m.put("Video en 3D", "3D video");
         m.put("Si ves dos imágenes juntas, elegí SBS. Si están apiladas, elegí Arriba/abajo. Si el relieve está al revés, tocá Invertir ojos.", "For side-by-side images, select SBS. For stacked images, select Top/bottom. If depth looks reversed, tap Swap eyes.");
         m.put("En Espacios elegí Órbita. Mové la cabeza de lado a lado para ver cómo cambia la perspectiva del observatorio.", "Select Orbit in Environments. Move your head sideways to see the change in perspective inside the observatory.");

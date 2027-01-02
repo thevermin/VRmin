@@ -3,15 +3,17 @@
 #   cerrar_juego.sh            cualquier juego abierto (SteamVR no cuenta; si está abierto solo, sin juego, se cierra él)
 #   cerrar_juego.sh <carpeta>  solo ese juego (su carpeta en steamapps/common)
 source "$(dirname "$0")/entorno.sh"
+case "${1:-VRChat}" in VRChat) cerrar_vrchat && { say "Juego cerrado." "Game closed."; exit 0; } ;; esac
 # (por Steam la ruta es de Windows, con «\»; abierto directo es de la Mac, con «/»)
 export FILTRO="steamapps\\common\\${1:-}" FILTRO2="steamapps/common/${1:-}"   # (awk lo lee de ENVIRON: sin procesar las barras)
 # Sin carpeta, SteamVR (también en steamapps/common) no es un juego: con un juego abierto desde su menú se cierra el
 # juego y se vuelve a la sala de SteamVR, como en un Valve Index
 export SIN=""; [ -z "${1:-}" ] && SIN="steamvr"
-juegos() { ps -axo pid=,command= | awk 'BEGIN { f = tolower(ENVIRON["FILTRO"]); g = tolower(ENVIRON["FILTRO2"]); s = ENVIRON["SIN"] }
+todos() { ps -axo pid=,command= | awk 'BEGIN { f = tolower(ENVIRON["FILTRO"]); g = tolower(ENVIRON["FILTRO2"]); s = ENVIRON["SIN"] }
   { cmd = tolower(substr($0, index($0, $2))) }
   (index(cmd, f) || index(cmd, g)) && !(s != "" && (index(cmd, f s "\\") || index(cmd, g s "/"))) { print $1 "\t" cmd }'; }
-juego() { juegos | cut -f1; }
+juego() { todos | cut -f1 | de_vrmin; }   # (los juegos abiertos en CrossOver no se tocan)
+juegos() { todos | awk -F'\t' -v ids=" $(juego | tr '\n' ' ')" 'index(ids, " " $1 " ")'; }
 P1=$(juego)
 # VRmin: los juegos propios (juegos_propios.json) no están en steamapps/common,
 # así que el filtro de arriba no los ve. Buscar por la carpeta que jugar.sh

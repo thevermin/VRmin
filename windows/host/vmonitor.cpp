@@ -16,6 +16,12 @@ static const char *NEFCON_SHA256 = "a15557da24a9efca203158de3b43b0eaf982db231f01
 static const uint32_t DISPLAY_BIT = 0x40000000;
 
 static std::mutex vLock;
+static std::recursive_mutex topology;
+static std::atomic<double> g_primaryAspect{0};
+static uint32_t previous=0;
+static std::string wideErr;
+double wideAspect() { return g_primaryAspect.load(); }
+std::string wideError() { std::lock_guard<std::recursive_mutex> guard(topology); return wideErr; }
 static bool g_on = false;
 static std::string g_err, g_busy;
 
@@ -48,6 +54,7 @@ static double g_off = 0;
 /// Lo pone en el escritorio o lo saca. La resolución: la que ofrezca el driver con la forma más parecida a la pedida
 /// (1920×1080 en la normal); el lugar: pegado a la pantalla principal del visor del mismo lado que en el visor
 static bool attach(const std::wstring &dev, bool on) {
+    if (dev.empty()) return false;
     DEVMODEW dm{};
     dm.dmSize = sizeof dm;
     dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
@@ -60,11 +67,13 @@ static bool attach(const std::wstring &dev, bool on) {
         DEVMODEW m{};
         m.dmSize = sizeof m;
         for (DWORD i = 0; EnumDisplaySettingsW(dev.c_str(), i, &m); i++) {
+            if (aspect>2 && m.dmPelsHeight && std::fabs(double(m.dmPelsWidth)/m.dmPelsHeight/aspect-1)>0.06) continue;
             if (m.dmPelsWidth > 5120 || m.dmPelsHeight < 720) continue;
             // (la forma manda; entre las de la misma forma, la de altura más cerca de 1080)
             double cost = std::fabs(std::log((double)m.dmPelsWidth / m.dmPelsHeight / aspect)) * 10 + std::fabs((double)m.dmPelsHeight - 1080) / 1080;
             if (cost < best - 1e-6) { best = cost; bw = m.dmPelsWidth; bh = m.dmPelsHeight; }
         }
+        if (aspect>2 && !bw) return false;
         dm.dmPelsWidth = bw ? bw : 1920;
         dm.dmPelsHeight = bh ? bh : 1080;
         const RECT mb = deskBoundsNow();
@@ -88,6 +97,8 @@ static bool attach(const std::wstring &dev, bool on) {
 
 /// El visor cambió la forma del monitor (normal, wide, ultrawide): otra resolución del driver
 void vmonFit(double aspect) {
+    std::lock_guard<std::recursive_mutex> guard(topology);
+    if (g_primaryAspect>0) return;
     {
         std::lock_guard<std::mutex> g(vLock);
         if (std::fabs(aspect - g_aspect) < 0.01) return;
@@ -99,6 +110,8 @@ void vmonFit(double aspect) {
 
 /// El visor movió el monitor a otro lado de la pantalla principal: en la PC también, así el mouse cruza por el mismo borde
 void vmonArrange(const std::string &side, double off) {
+    std::lock_guard<std::recursive_mutex> guard(topology);
+    if (g_primaryAspect>0) return;
     {
         std::lock_guard<std::mutex> g(vLock);
         if (side == g_side && std::fabs(off - g_off) < 0.02) return;
@@ -114,6 +127,13 @@ static void setOurs(bool v) {
 }
 
 void vmonSet(bool on) {
+    std::lock_guard<std::recursive_mutex> guard(topology);
+    if (g_primaryAspect>0) {
+        if (!on) { wideSet(0); return; }
+        std::lock_guard<std::mutex> lock(vLock);
+        g_err=tr("Volvé a Normal para liberar el monitor virtual","Switch to Normal to free the virtual monitor");
+        return;
+    }
     std::wstring dev = vddDevice();
     {
         std::lock_guard<std::mutex> g(vLock);
@@ -127,8 +147,8 @@ void vmonSet(bool on) {
         g_err.clear();
     }
     bool ok = attach(dev, on);
-    if (on && !ok) { std::lock_guard<std::mutex> g(vLock); g_on = false; g_err = tr("Windows no dejó agregar el monitor virtual", "Windows didn't let VRmin add the virtual monitor"); }
-    setOurs(on && ok);
+    if (!ok) { std::lock_guard<std::mutex> g(vLock); g_on = !on; g_err = tr("Windows no dejó agregar el monitor virtual", "Windows didn't let VRmin add the virtual monitor"); }
+    setOurs(ok ? on : !on);
     uiRefresh();
 }
 bool vmonOn() { std::lock_guard<std::mutex> g(vLock); return g_on; }
@@ -241,4 +261,41 @@ bool vmonInstall() {
     }
     if (att && !vmonOn()) attach(dev, false);
     return done(true, "Done: the virtual monitor is installed. Open it from the headset (Add monitor)");
+}
+
+// Only use an unoccupied Virtual Display Driver output. Never resize the physical monitor.
+void wideSet(double aspect) {
+    std::lock_guard<std::recursive_mutex> guard(topology);
+    wideErr.clear();
+    double old=g_primaryAspect.load();
+    if (aspect==0) {
+        if (old==0) return;
+        deskSetDisplay(previous);
+        g_primaryAspect=0;
+        vmonSet(false);
+        if (vmonOn()) { g_primaryAspect=old; deskSetDisplay(vmonDisplayId()); wideErr=tr("No se pudo quitar el monitor","Could not detach the display"); return; }
+        vmonFit(16./9);
+        return;
+    }
+    if (!std::isfinite(aspect) || aspect<2 || aspect>4) { wideErr=tr("Formato inválido","Invalid aspect ratio"); return; }
+    bool attached=false;
+    auto dev=vddDevice(&attached);
+    if (dev.empty()) { wideErr=tr("Instalá Virtual Display Driver en el Host","Install Virtual Display Driver in Host"); return; }
+    if (!old && (vmonOn() || attached)) { wideErr=tr("El monitor virtual está ocupado","The virtual monitor is in use"); return; }
+    if (!old) previous=deskDisplayId();
+    else deskSetDisplay(previous);
+    { std::lock_guard<std::mutex> g(vLock); g_aspect=aspect; g_err.clear(); }
+    bool ok;
+    if (old) ok=attach(dev,true);
+    else { vmonSet(true); ok=vmonOn(); }
+    uint32_t id=vmonDisplayId();
+    if (!ok || !id) {
+        { std::lock_guard<std::mutex> g(vLock); g_aspect=old?old:16./9; }
+        if (old) { attach(dev,true); deskSetDisplay(vmonDisplayId()); }
+        else if (vmonOn()) vmonSet(false);
+        wideErr=tr("El driver no ofrece esa resolución. Revisá los modos de VDD.","Resolution unavailable. Check VDD display modes.");
+        return;
+    }
+    g_primaryAspect=aspect;
+    deskSetDisplay(id);
 }

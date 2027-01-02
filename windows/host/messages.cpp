@@ -34,14 +34,25 @@ int pcVram() { return pcVramMb; }
 std::string pcGpuName() { return g_gpu.empty() ? "?" : g_gpu + " (" + std::to_string(pcVramMb) + " MB)"; }
 bool lobbyInGame() { return gameActive(); }
 
-static std::string g_wideErr;
+
 static std::mutex unseenLock;
 static std::set<uint32_t> g_unseen;
 /// Esa pantalla (0: la principal) no se ve ahora en el visor: alcanza con 4 cuadros por segundo
 bool streamUnseen(uint32_t id) { std::lock_guard<std::mutex> g(unseenLock); return g_unseen.count(id) > 0; }
 
-void questOnConnect() { { std::lock_guard<std::mutex> g(unseenLock); g_unseen.clear(); } mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
-void questOnDisconnect() {}
+void questOnConnect() { steamReady(true); deskFx(Json()); winReset(); { std::lock_guard<std::mutex> g(unseenLock); g_unseen.clear(); } mode2D = false; uiInHeadset = false; hiddenSent = false; deskRequestKey(); }
+void questOnDisconnect() { steamReady(false); closeTracking(); deskSetOn(false); winReset(); }
+void liveSetting(const std::string &key, bool value) {
+    if (key!="displayLock" && key!="gameSgsr" && key!="mixedHands" && key!="gameCompanion") return;
+    {
+        std::lock_guard<std::mutex> lock(g_setLock);
+        if (g_set.liveVR.has(key) && g_set.liveVR[key].boolean()==value) return;
+        g_set.liveVR.set(key,value);
+    }
+    saveSettings();
+    uiRefresh();
+}
+static std::atomic<int> volumeRequest{-1};
 
 void settingsApply(const Json &m) {
     {
@@ -69,7 +80,16 @@ void handleQuestMessage(const std::string &line) {
     Json m = Json::parse(line);
     std::string t = m["type"].str();
     if (t == "pose") { sentinelPose(); gameSendLine(line); return; }
-    if (t == "key") questRequestKey();
+    if (t=="liveVR" && m["on"].t==Json::Bool) liveSetting(m["msg"].str(),m["on"].boolean());
+    else if (t=="macvolume" && m["u"].t==Json::Num && m["u"].num()>=0 && m["u"].num()<=1)
+        volumeRequest=int(m["u"].num()*100+0.5);
+    else if (t=="deskfx" && !gameActive()) deskFx(m["xr"]);
+    else if (t=="files") receiveFile(m);
+    else if (t=="music") musicRequest(m);
+    else if (t=="photos") photosRequest(m);
+    else if (t=="notes") notesRequest(m);
+    else if (t=="overlayList") winRefresh();
+    else if (t == "key") questRequestKey();
     else if (t == "deskkey") deskRequestKey();
     else if (t == "log") logmsg("[headset] %s", m["msg"].str().c_str());
     else if (t == "framegen") { g_halfRate = m["on"].boolean(false); gameConfigChanged(); }
@@ -108,16 +128,18 @@ void handleQuestMessage(const std::string &line) {
         std::thread([] { reportMake(true); }).detach();
     } else if (t == "deskdisp") {
         // «Cambiar de monitor» en la pantalla principal del Quest
+        wideSet(0);
         deskSetDisplay((uint32_t)m["id"].num(0));
     } else if (t == "desk") {
+        if (m.has("on") && !m["on"].boolean()) wideSet(0);
         if (m.has("on")) deskSetOn(m["on"].boolean());
         if (m["on"].boolean()) deskRequestKey();
     } else if (t == "mouse") {
         deskMouse((float)m["u"].num(0.5), (float)m["v"].num(0.5), m["down"], (float)m["scroll"].num(0));
     } else if (t == "win") {
-        winOpen((uint32_t)m["id"].num(0), m["on"].boolean(false));
-    } else if (t == "winkey") {
-        winOpen((uint32_t)m["id"].num(0), true);   // (ya abierta: manda una imagen completa)
+        winOpen((uint32_t)m["id"].num(0), m["on"].boolean(false),m["overlay"].boolean());
+    } else if (t=="winkey" || t=="winpause" || t=="winfps") {
+        winControl((uint32_t)m["id"].num(0),t,(int)m["fps"].num(-1));
     } else if (t == "wmouse") {
         winMouse((uint32_t)m["id"].num(0), (float)m["u"].num(0.5), (float)m["v"].num(0.5), m["down"], (float)m["scroll"].num(0));
     } else if (t == "wsize") {
@@ -136,7 +158,7 @@ void handleQuestMessage(const std::string &line) {
         if (sid) { depthSetWindow(sid, on); logmsg("[3D] Window %u in 3D: %s", sid, on ? "on" : "off"); }
         else { depthSetDesktop(on); logmsg("[3D] Desktop in 3D: %s", on ? "on" : "off"); }
     } else if (t == "monitor") {
-        vmonSet(m["on"].boolean(false));
+        if (!wideAspect() || m["on"].boolean()) vmonSet(m["on"].boolean(false));
     } else if (t == "unseen") {   // (las pantallas que no se ven en el visor: se mandan a 4 por segundo)
         std::set<uint32_t> l;
         for (auto &x : m["unseen"].a) l.insert((uint32_t)x.num(0));
@@ -145,16 +167,15 @@ void handleQuestMessage(const std::string &line) {
     } else if (t == "clip") {
         clipSet(m["text"].str());
     } else if (t == "ultrawide") {
-        // (en la Mac la pantalla principal pasa a ultrawide con una pantalla virtual; en Windows el driver tiene una
-        // sola y la usa el monitor virtual)
-        g_wideErr = m["aspect"].num(0) > 0 ? tr("La pantalla principal ultrawide todavía no está en Windows", "The ultrawide main screen isn't available on Windows yet") : "";
+        wideSet(m["aspect"].num());
     } else if (t == "monpos") {
         vmonArrange(m["side"].str("r"), m["off"].num(0));
     } else if (t == "vmouse") {
-        vmouseMessage(m);
+        if (!gameActive()) vmouseMessage(m);
     } else if (t == "bye") {   // (se cerró la app del visor: la pantalla y el monitor virtual se apagan)
         logmsg("[room] The headset app closed");
         deskSetOn(false);
+        winReset();
         if (vmonOn()) vmonSet(false);
     }
 }
@@ -168,11 +189,14 @@ static void lobbyThread() {
         DWORD n = 256;
         pcModel = GetComputerNameW(b, &n) ? utf8(std::wstring(b, n)) : "PC";
     }
+    int outputLevel=-1;
+    uint64_t volumeAt=0;
     findGpu();
     while (true) {
         Sleep(200);
         if (!questConnected()) { last.clear(); continue; }
         bool active = gameActive();
+        vmouseSetActive(!active && deskOn());
         if (active) {
             if (!hiddenSent) { hiddenSent = true; questSendText("{\"type\":\"panels\",\"lobby\":false}"); }
         } else if (hiddenSent) { hiddenSent = false; deskRequestKey(); }
@@ -200,14 +224,20 @@ static void lobbyThread() {
         Json others = Json::array();
         uint32_t vmon = vmonDisplayId();
         for (auto &d : disps) {
-            if (d.id == vmon) continue;   // (el monitor virtual va aparte)
+            if (d.id == vmon && !wideAspect()) continue;   // (el monitor virtual va aparte)
             Json j = Json::object().set("id", (double)d.id).set("name", d.primary ? pcModel : d.name).set("w", (int)(d.r.right - d.r.left)).set("h", (int)(d.r.bottom - d.r.top));
-            if (d.primary) mainD = j; else others.push(j);
+            if (wideAspect()?d.id==vmon:d.primary) mainD = j; else others.push(j);
         }
         Json o = Json::object();
+        int requested=volumeRequest.exchange(-1);
+        if (requested>=0 || (!active && nowNs()-volumeAt>1000000000ull)) {
+            outputLevel=pcVolume(requested/100.f);
+            volumeAt=nowNs();
+        }
+        o.set("liveVR",s.liveVR).set("outputLevel",outputLevel);
         o.set("type", "lobby2d").set("launching", gamesLaunchingInfo(active)).set("game", active).set("gameName", active ? gamesRunningName() : std::string())
          .set("macModel", pcModel).set("busy", gamesBusy()).set("status", gamesStatus()).set("desk", deskOn()).set("deskErr", deskError())
-         .set("depth3d", depthEnabled()).set("depthStatus", depthStatus()).set("cfg", cfg).set("games", games).set("monitor", vmonOn()).set("ultrawideErr", g_wideErr).set("mouseErr", vmouseProblem())
+         .set("depth3d", depthEnabled()).set("depthStatus", depthStatus()).set("cfg", cfg).set("games", games).set("monitor", vmonOn() && !wideAspect()).set("ultrawide",wideAspect()).set("ultrawideErr", wideError()).set("mouseErr", vmouseProblem())
          .set("monitorErr", vmonError()).set("displays", others)
          .set("mainDisplay", mainD).set("deskDisplay", (double)deskDisplayId()).set("monitorId", (double)vmonDisplayId()).set("typing", typingActive()).set("vigia", sentinelOn()).set("ll", Json::array())
          .set("perf", active ? perfSnapshot() : Json::object()).set("adv", profilesState()).set("windows", windowsListJson()).set("os", "windows")

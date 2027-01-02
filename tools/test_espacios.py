@@ -9,6 +9,7 @@ assert packs.keys()==e.SPACES.keys()
 for name in packs: assert packs[name][1]==e.digest(name),f'{name}: cambió. Corré tools/espacios/empaquetar.py y anotá la versión nueva en Panos.java'
 gradle=(root/'quest-app/app/build.gradle').read_text(); rules=re.findall(r"'panos/([^']+)'",gradle); assert rules
 def skipped(n): return any(fnmatch.fnmatchcase(n,r) for r in rules)
+for card in re.findall(r'"(\w+)"',re.search(r'String card = (.*);',java)[1]): assert (e.ASSETS/f'{card}_mini.jpg').exists() and not skipped(f'{card}_mini.jpg'),card   # (la foto de cada uno, en la app publicada)
 for f in e.ASSETS.iterdir(): assert skipped(f.name)==any(f in e.files(s) for s in e.SPACES),f.name
 with tempfile.TemporaryDirectory() as t:
     t=Path(t); subprocess.run([sys.executable,str(root/'tools/espacios/empaquetar.py'),str(t/'z')],check=True,stdout=subprocess.DEVNULL)

@@ -155,69 +155,7 @@ ajustes_steamvr() {
   fi
   rm -f "$Q/.steam_sin_d3d11"
   mkdir -p "$Q/openvr/config"
-  # Lo nuestro se escribe siempre (también la resolución: 100 %, la de VRmin, salvo que SteamVR la elija); lo demás que
-  # guarda SteamVR se conserva
-  "$PY" - "$Q/openvr/config/steamvr.vrsettings" "$([ -f "$P/steamvr_resolucion" ] && echo steamvr)" <<'PY'
-import json, sys
-f = sys.argv[1]
-try:
-    s = json.load(open(f))
-except Exception:
-    s = {}
-fijo = {
-    "driver_null": {"enable": False},
-    # (drivers de otros visores: SteamVR los carga igual aunque use solo el de VRmin, y el de Lighthouse le agrega una
-    #  ventana oculta para emparejar controles de Valve, con su propio proceso de navegador de ~400 MB)
-    "driver_lighthouse": {"enable": False}, "driver_oculus": {"enable": False},
-    "driver_oculus_legacy": {"enable": False}, "driver_vrlink": {"enable": False},
-    "dashboard": {"useNewDesktop": False, "showDesktop": False},
-    "collisionBounds": {"CollisionBoundsColorGammaA": 0, "CollisionBoundsFadeDistance": 0},
-    "steamvr": {"requireHmd": True, "forcedDriver": "vrmin", "activateMultipleDrivers": False, "enableHomeApp": False,
-                "showMirrorView": False, "startMonitorFromAppLaunch": False, "startOverlayAppsFromDashboard": False,
-                "allowDisplayLockedMode": True, "enableSafeMode": False},
-}
-# Si SteamVR se cerró de golpe, la vez siguiente bloquea los drivers («modo seguro»: «Debido a un cierre inesperado,
-# algunos complementos se bloquearon») y su botón para volver a activarlos abre una ventana que en VRmin no se usa:
-# sin el de VRmin no hay visor. Se vuelve a activar siempre, y el modo seguro queda apagado (enableSafeMode): si no, lo
-# bloqueaba de nuevo al arrancar, después de esto, y el juego siguiente (AirCar después de Google Earth) no encontraba visor.
-s.setdefault("driver_vrmin", {}).update({"enable": True, "blocked_by_safe_mode": False})
-# (de versiones anteriores de VRmin)
-s.get("dashboard", {}).pop("enableDashboard", None)
-s.get("dashboard", {}).pop("cefMaxFrameRate", None)   # (era 30: las animaciones del menú se veían trabadas)
-s.get("dashboard", {}).pop("allowDashboardAutoLaunchWithSteamVRHome", None)
-s.get("steamvr", {}).pop("forceCEFMode", None)
-s.get("steamvr", {}).pop("allowDashboardAutoLaunchWithSteamVRHome", None)
-s.pop("VRWebHelper", None)
-for sec, v in fijo.items():
-    s.setdefault(sec, {}).update(v)
-# (la resolución es la de VRmin para cada juego, que el driver le da a SteamVR como la del visor: SteamVR la dibuja al
-#  100 %. Con «SteamVR elige la resolución» en VRmin Host, la suya: arranca en 25 % y después se conserva)
-#  («resolucionVRmin»: el 100 % lo puso VRmin, no vos: al pasar a la de SteamVR se vuelve a 25 %)
-if sys.argv[2] == "steamvr":
-    if s["driver_vrmin"].pop("resolucionVRmin", False):
-        s["steamvr"].pop("supersampleScale", None)
-    for k, v in {"supersampleManualOverride": True, "supersampleScale": 0.25}.items():
-        s["steamvr"].setdefault(k, v)
-else:
-    s["steamvr"].update({"supersampleManualOverride": True, "supersampleScale": 1.0})
-    s["driver_vrmin"]["resolucionVRmin"] = True
-json.dump(s, open(f, "w"), indent=3)
-PY
-  # La ventana de ajustes de SteamVR en el escritorio (que en VRmin no se usa) se crea al abrirla y no al arrancar,
-  # oculta: es otro proceso de navegador de ~400 MB. Se revisa cada vez porque las actualizaciones de SteamVR lo vuelven
-  # a poner
-  "$PY" - "$STEAMLIB/common/SteamVR/resources/webhelperoverlays.json" <<'PY'
-import json, sys
-f = sys.argv[1]
-try:
-    s = json.load(open(f))
-except Exception:
-    sys.exit(0)
-w = s.get("settings_desktop", {})
-if w.get("preload"):
-    w["preload"] = False
-    json.dump(s, open(f, "w"), indent="\t")
-PY
+  "$PY" "$RES/ajustes_steamvr.py" "$Q/openvr/config/steamvr.vrsettings" "$([ -f "$P/steamvr_resolucion" ] && echo steamvr)" "$STEAMLIB/common/SteamVR"
 }
 
 # SteamVR real, abierto antes que el juego y con el visor y los controles de VRmin ya agregados: si lo abre el juego,
@@ -241,7 +179,7 @@ abrir_steamvr() {
     sleep 0.5
   done
   grep -q "Right controller activated" "$Q/driver_vrmin.log" 2>/dev/null \
-    || { say "SteamVR tardó en abrir; abro el juego igual" "SteamVR took long to open; opening the game anyway"; return 0; }
+    || { say "SteamVR no activó el driver de VRmin en 60 s. Revisá driver_vrmin.log" "SteamVR did not activate the VRmin driver within 60 s. Check driver_vrmin.log"; return 1; }
   # El juego se abre cuando el menú ya cargó: cargando a la vez, el menú (páginas web que sirve SteamVR) tardaba casi
   # un minuto en aparecer y el juego ya había empezado
   for i in $(seq 1 120); do
@@ -306,6 +244,43 @@ cerrar_steamvr_con_el_juego() {
   disown 2>/dev/null || true
 }
 
+# La app de EA (Titanfall 2 y otros la abren) queda abierta al cerrar el juego, con 3 GB o más de memoria: si la abrió el
+# juego, se cierra cuando el juego lleva 15 segundos cerrado (mientras, sube las partidas). Si ya estaba abierta no se toca.
+# (EABackgroundService queda: es chico y es el que la app busca al abrirse)
+procesos_ea() {
+  ps -axo pid=,command= | awk '{ c = tolower($0) }
+    index(c, "\\electronic arts\\ea desktop\\") && !index(c, "eabackgroundservice") { print $1 }' | de_vrmin
+}
+cerrar_ea_con_el_juego() {
+  local carpeta="$1" v
+  [ -n "$carpeta" ] && [ -d "$WINEPREFIX/drive_c/Program Files/Electronic Arts" ] || return 0
+  v="$(cat "$Q/.vigia_ea" 2>/dev/null)"
+  if [ -n "$v" ] && ps -o command= -p "$v" 2>/dev/null | grep -q jugar.sh && kill "$v" 2>/dev/null; then :   # (la abrió el juego anterior: ahora es de este)
+  elif [ -n "$(procesos_ea)" ]; then return 0
+  fi
+  (
+    export FILTRO="steamapps\\common\\$carpeta\\" FILTRO2="steamapps/common/$carpeta/"
+    abierto() { ps -axo command= | awk 'BEGIN { f = tolower(ENVIRON["FILTRO"]); g = tolower(ENVIRON["FILTRO2"]) } index(tolower($0), f) || index(tolower($0), g) { n++ } END { exit !n }'; }
+    visto=0; sin=0; desde=$(date +%s)
+    while [ $sin -lt 15 ]; do
+      sleep 5
+      if abierto; then visto=1; sin=0
+      elif [ $visto = 1 ]; then sin=$((sin + 5))
+      elif [ $(( $(date +%s) - desde )) -gt 600 ]; then break   # (no llegó a abrirse: la de EA queda, puede estar pidiendo la clave)
+      fi
+    done
+    if [ $visto = 1 ] && [ -n "$(procesos_ea)" ]; then
+      WINEDEBUG=-all "$WINE" taskkill /IM EADesktop.exe &
+      sleep 5
+      p=$(procesos_ea); [ -n "$p" ] && kill $p && sleep 2
+      p=$(procesos_ea); [ -n "$p" ] && kill -9 $p
+    fi
+    rm -f "$Q/.vigia_ea"
+  ) > /dev/null 2>&1 < /dev/null &
+  echo $! > "$Q/.vigia_ea"
+  disown 2>/dev/null || true
+}
+
 preparar_runtime() {
   local modo="$1" antes
   antes="$(cat "$Q/.runtime" 2>/dev/null)"
@@ -320,6 +295,7 @@ preparar_runtime() {
       echo "Runtime: OpenXR → VRmin · OpenVR → OpenComposite → VRmin"
       ;;
     steamvr)
+      [ -f "$STEAMLIB/common/SteamVR/bin/win64/vrstartup.exe" ] || { say "Falta SteamVR. Instalalo en Steam." "SteamVR is missing. Install it in Steam."; return 1; }
       poner_driver_steamvr || return 1
       ajustes_steamvr
       escribir_vrpath "$STEAMVR_WIN" 'C:\questvrbridge\driver_vrmin'

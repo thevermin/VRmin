@@ -9,6 +9,8 @@ ctx=gl.create_standalone_context(backend='egl')
 def program(name):
     src=(root/'cpp'/name).read_text()
     v,f=re.findall(r'R"\((#version .*?)\)"',src,re.S)[:2]
+    look=re.search(r'SOFT_LOOK = R"\((.*?)\)";',(root/'cpp/soft_look.h').read_text(),re.S)[1]
+    mark='uniform bool bakeSky' if name=='aurora.h' else 'out vec4 color;'; f=f.replace(mark,look+mark,1)
     return ctx.program(vertex_shader=v,fragment_shader=f)
 sky=program('aurora.h')
 mesh=program('places.h')

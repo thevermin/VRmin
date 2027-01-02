@@ -1,0 +1,1061 @@
+diff --git a/mesa/src/virtio/neptune/meson.build b/mesa/src/virtio/neptune/meson.build
+index 393e086..4e4909d 100644
+--- a/mesa/src/virtio/neptune/meson.build
++++ b/mesa/src/virtio/neptune/meson.build
+@@ -103,6 +103,7 @@ if npt_is_windows
+       'npt_renderer_wine_common.c',
+       'npt_common_wine.c',
+     )
++    npt_common_src += files('npt_process_share.c')
+     npt_c_args += ['-D__WINE__']
+     if get_option('npt_wsi') == 'wsd'
+       npt_c_args += ['-DNPT_WSI_WSD']
+diff --git a/mesa/src/virtio/neptune/neptune-protocol/npt_protocol_client_id3d11devicechild.c b/mesa/src/virtio/neptune/neptune-protocol/npt_protocol_client_id3d11devicechild.c
+index b25d32f..d6d665b 100644
+--- a/mesa/src/virtio/neptune/neptune-protocol/npt_protocol_client_id3d11devicechild.c
++++ b/mesa/src/virtio/neptune/neptune-protocol/npt_protocol_client_id3d11devicechild.c
+@@ -9,6 +9,7 @@
+  * interface in this family.
+  */
+ 
++#include "../npt_process_share.h"
+ #include "npt_protocol_client_id3d11devicechild.h"
+ #include "npt_com.h"
+ 
+@@ -58,6 +59,15 @@ npt_id3d11devicechild_default_Release(void *self)
+ void NPT_STDMETHODCALLTYPE
+ npt_id3d11devicechild_default_GetDevice(void *self, ID3D11Device ** ppDevice)
+ {
++    /* VRmin, not generated: the device that made it, always the same
++     * pointer, as on Windows.  A new wrapper per call made SteamVR's client
++     * think that the game had changed devices, and start over every frame. */
++    void *device = npt_d3d11_device_of(self);
++    if (device && ppDevice) {
++        npt_com_default_addref(device);
++        *ppDevice = device;
++        return;
++    }
+     ID3D11Device *_raw_ppDevice = NULL;
+     /* Redirect each single-output pointer to a local _raw_ slot so the
+      * encoder's stashed guest_id lands somewhere we can read after the
+diff --git a/mesa/src/virtio/neptune/npt_overrides_d3d11_device.c b/mesa/src/virtio/neptune/npt_overrides_d3d11_device.c
+index e3abb45..a456246 100644
+--- a/mesa/src/virtio/neptune/npt_overrides_d3d11_device.c
++++ b/mesa/src/virtio/neptune/npt_overrides_d3d11_device.c
+@@ -17,6 +17,7 @@
+ #include "npt_dispatch.h"
+ #include "npt_object.h"
+ #include "npt_overrides.h"
++#include "npt_process_share.h"
+ #include "npt_resource.h"
+ 
+ /* Per-device storage: caches the immediate-context wrapper so repeat
+@@ -281,6 +282,36 @@ dev_CreateTexture1D_override(void *self,
+    return hr;
+ }
+ 
++#define NPT_SHARED_MISC (D3D11_RESOURCE_MISC_SHARED | \
++                         D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | \
++                         D3D11_RESOURCE_MISC_SHARED_NTHANDLE)
++
++/* An async create that fails leaves an id nothing stands for, and its
++ * first use ends the context.  Two kinds do fail in working programs,
++ * which then try something else: a sample count the GPU lacks (SteamVR's
++ * compositor measures the GPU with 8, Apple's have 4), and a shared
++ * texture that is not one linear plane.  Those wait for the answer. */
++static bool
++create_may_fail(UINT samples, UINT misc_flags)
++{
++   return samples > 1 || (misc_flags & NPT_SHARED_MISC);
++}
++
++/* What the host is asked for: it has no NT handles, which are the
++ * guest's business (npt_process_share.c).  False: cannot be shared. */
++static bool
++shared_desc_for_host(UINT mip_levels, UINT *misc_flags)
++{
++   if (!(*misc_flags & NPT_SHARED_MISC))
++      return true;
++   if (mip_levels != 1)
++      return false;
++   *misc_flags &= ~(UINT)D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
++   if (!(*misc_flags & NPT_SHARED_MISC))
++      *misc_flags |= D3D11_RESOURCE_MISC_SHARED;
++   return true;
++}
++
+ static HRESULT NPT_STDMETHODCALLTYPE
+ dev_CreateTexture2D_override(void *self,
+                               const D3D11_TEXTURE2D_DESC *pDesc,
+@@ -293,12 +324,22 @@ dev_CreateTexture2D_override(void *self,
+    /* Sync/async policy: see dev_CreateBuffer_override. */
+    ID3D11Texture2D *raw = NULL;
+    HRESULT hr;
+-   if (dev->multi_ring_enabled) {
++   D3D11_TEXTURE2D_DESC host_desc;
++   if (pDesc) {
++      host_desc = *pDesc;
++      if (!shared_desc_for_host(pDesc->MipLevels, &host_desc.MiscFlags)) {
++         if (ppTexture2D)
++            *ppTexture2D = NULL;
++         return NPT_E_INVALIDARG;
++      }
++   }
++   if (dev->multi_ring_enabled ||
++       (pDesc && create_may_fail(pDesc->SampleDesc.Count, pDesc->MiscFlags))) {
+       hr = npt_call_ID3D11Device_CreateTexture2D(
+-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
++         npt_device_method_ring(dev), self_id, pDesc ? &host_desc : NULL, NULL, &raw);
+    } else {
+       npt_async_ID3D11Device_CreateTexture2D(
+-         npt_device_method_ring(dev), self_id, pDesc, NULL, &raw);
++         npt_device_method_ring(dev), self_id, pDesc ? &host_desc : NULL, NULL, &raw);
+       hr = (HRESULT)0;
+    }
+ 
+@@ -383,12 +424,22 @@ dev3_CreateTexture2D1_override(void *self,
+ 
+    ID3D11Texture2D1 *raw = NULL;
+    HRESULT hr;
+-   if (dev->multi_ring_enabled) {
++   D3D11_TEXTURE2D_DESC1 host_desc;
++   if (pDesc1) {
++      host_desc = *pDesc1;
++      if (!shared_desc_for_host(pDesc1->MipLevels, &host_desc.MiscFlags)) {
++         if (ppTexture2D)
++            *ppTexture2D = NULL;
++         return NPT_E_INVALIDARG;
++      }
++   }
++   if (dev->multi_ring_enabled ||
++       (pDesc1 && create_may_fail(pDesc1->SampleDesc.Count, pDesc1->MiscFlags))) {
+       hr = npt_call_ID3D11Device3_CreateTexture2D1(
+-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
++         npt_device_method_ring(dev), self_id, pDesc1 ? &host_desc : NULL, NULL, &raw);
+    } else {
+       npt_async_ID3D11Device3_CreateTexture2D1(
+-         npt_device_method_ring(dev), self_id, pDesc1, NULL, &raw);
++         npt_device_method_ring(dev), self_id, pDesc1 ? &host_desc : NULL, NULL, &raw);
+       hr = (HRESULT)0;
+    }
+ 
+@@ -493,6 +544,18 @@ npt_d3d11_device_aux_destroy(void *aux_raw)
+    free(aux);
+ }
+ 
++void *
++npt_d3d11_device_of(void *self)
++{
++   void *device = NULL;
++   /* The outermost: Device1 and later are aliases of the first one. */
++   for (struct npt_com_base *com = self; com; com = com->base.parent) {
++      if (com->aux_destroy == npt_d3d11_device_aux_destroy)
++         device = com;
++   }
++   return device;
++}
++
+ static void
+ npt_d3d11_device_aux_init(struct npt_com_base *com,
+                           struct npt_device *dev, uint64_t host_id)
+@@ -613,6 +676,9 @@ dev_GetDeviceRemovedReason_override(void *self)
+ void
+ npt_overrides_d3d11_device_init(void)
+ {
++#ifdef __WINE__
++   npt_process_share_init_overrides();
++#endif
+    NPT_REGISTER_OVERRIDE_D3D11_DEVICE (CreateBuffer,
+                                        dev_CreateBuffer_override);
+    NPT_REGISTER_OVERRIDE_D3D11_DEVICE (CreateTexture1D,
+diff --git a/mesa/src/virtio/neptune/npt_process_share.c b/mesa/src/virtio/neptune/npt_process_share.c
+new file mode 100644
+index 0000000..ea95786
+--- /dev/null
++++ b/mesa/src/virtio/neptune/npt_process_share.c
+@@ -0,0 +1,580 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * D3D11 textures shared between processes of the same Wine prefix.
++ *
++ * On Windows a shared HANDLE names a kernel object.  Here every process
++ * has its own render context in the server, and a shared texture is one
++ * linear plane of shared memory.  The process that creates it exports it
++ * as a server resource; whoever opens it attaches that resource to its
++ * own context and imports it (SHARED_OPEN_RES).
++ *
++ * What both sides need to agree on lives in a named section of the
++ * prefix: the description, the resource id and the keyed mutex.  The
++ * legacy HANDLE is the number in the section's name, good in any
++ * process; the NT HANDLE is the section itself, so DuplicateHandle and
++ * CloseHandle work on it.
++ *
++ * The GPU work of two contexts has no common order.  ReleaseSync arms an
++ * event for when its device's GPU finishes what was submitted, and the
++ * next AcquireSync from another device waits for it.
++ */
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "npt_com.h"
++#include "npt_common.h"
++#include "npt_device.h"
++#include "npt_dispatch.h"
++#include "npt_process_share.h"
++#include "npt_renderer.h"
++#include "npt_resource.h"
++#include "npt_shared_texture.h"
++#include "npt_swapchain_common.h"
++#include "npt_transport_defs.h"
++
++#include "neptune-protocol/npt_protocol_client_id3d11device.h"
++#include "neptune-protocol/npt_protocol_client_id3d11devicecontext.h"
++#include "neptune-protocol/npt_protocol_client_id3d11fence.h"
++#include "neptune-protocol/npt_protocol_client_id3d11texture2d.h"
++#include "neptune-protocol/npt_protocol_client_idxgikeyedmutex.h"
++#include "neptune-protocol/npt_protocol_client_idxgiresource.h"
++#include "neptune-protocol/npt_protocol_defs.h"
++
++#define SHARE_MAGIC 0x53525456u /* 'VTRS' */
++#define SHARE_FLAGS (D3D11_RESOURCE_MISC_SHARED | \
++                     D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | \
++                     D3D11_RESOURCE_MISC_SHARED_NTHANDLE)
++
++struct share_section {
++   uint32_t magic;
++   uint32_t token;
++   uint32_t res_id;
++   uint32_t pid;          /* whose context the resource belongs to */
++   uint32_t misc_flags;   /* as the application asked for them */
++   struct npt_shared_texture_desc desc;
++   /* Keyed mutex.  holder: 0 free, else the device that has it. */
++   volatile LONG64 holder;
++   volatile LONG64 key;
++   volatile LONG64 last;  /* the device whose GPU work `done` is about */
++};
++
++struct npt_process_share {
++   HANDLE map, wake, done;
++   struct share_section *s;
++   struct npt_device *dev;
++   uint32_t res_id;       /* the resource to give back, if it is ours */
++   /* ReleaseSync: one wrapper reference each, made on first use. */
++   void *dc4, *fence;
++   uint64_t dc4_id, fence_id, value;
++   bool no_fence;
++};
++
++static SRWLOCK g_share_lock = SRWLOCK_INIT;
++
++static void
++share_name(char out[48], uint32_t token, const char *what)
++{
++   snprintf(out, 48, "Local\\npt_share_%08x_%s", token, what);
++}
++
++static bool
++share_events(struct npt_process_share *share, uint32_t token)
++{
++   char name[48];
++   share_name(name, token, "wake");
++   share->wake = CreateEventA(NULL, FALSE, FALSE, name);
++   /* Signaled: no GPU work to wait for yet. */
++   share_name(name, token, "done");
++   share->done = CreateEventA(NULL, TRUE, TRUE, name);
++   return share->wake && share->done;
++}
++
++void
++npt_process_share_destroy(struct npt_process_share *share)
++{
++   if (!share)
++      return;
++   npt_gsc_release_held(share->dev, &share->fence, &share->fence_id);
++   npt_gsc_release_held(share->dev, &share->dc4, &share->dc4_id);
++   if (share->res_id)
++      share->dev->renderer->ops.unshare_blob(share->dev->renderer,
++                                             share->res_id);
++   if (share->s)
++      UnmapViewOfFile(share->s);
++   if (share->map)
++      CloseHandle(share->map);
++   if (share->wake)
++      CloseHandle(share->wake);
++   if (share->done)
++      CloseHandle(share->done);
++   free(share);
++}
++
++/* The texture behind any of its interfaces. */
++static struct npt_com_base *
++texture_of(void *self)
++{
++   struct npt_com_base *com = self;
++   while (com && !npt_d3d11_texture_cast(com))
++      com = com->base.parent;
++   return com;
++}
++
++static bool
++share_make_section(struct npt_process_share *share)
++{
++   static volatile LONG counter;
++   for (uint32_t tries = 0; tries < 64; tries++) {
++      const uint32_t mix = GetCurrentProcessId() * 2654435761u ^
++         (uint32_t)InterlockedIncrement(&counter) * 40503u << 6;
++      /* Even and with the high bit clear, as Windows' own. */
++      const uint32_t token = (mix & 0x3fffffc0u) | 0x40000002u;
++      char name[48];
++      share_name(name, token, "map");
++      HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL,
++                                      PAGE_READWRITE, 0,
++                                      sizeof(struct share_section), name);
++      if (!map)
++         return false;
++      if (GetLastError() == ERROR_ALREADY_EXISTS) {
++         CloseHandle(map);
++         continue;
++      }
++      share->map = map;
++      share->s = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0,
++                               sizeof(struct share_section));
++      if (!share->s || !share_events(share, token))
++         return false;
++      share->s->token = token;
++      return true;
++   }
++   return false;
++}
++
++static struct npt_process_share *
++share_create(struct npt_com_base *texture)
++{
++   struct npt_d3d11_texture_aux *aux = texture->aux;
++   struct npt_device *dev = texture->base.device;
++   if (!dev || !dev->renderer || !dev->renderer->ops.share_blob ||
++       !(aux->misc_flags & SHARE_FLAGS))
++      return NULL;
++
++   struct npt_shared_texture_desc desc;
++   memset(&desc, 0, sizeof(desc));
++   if (!npt_shared_texture_export_blob(texture, &desc))
++      return NULL;
++   desc.width = aux->width;
++   desc.height = aux->height;
++   desc.mip_levels = 1;
++   desc.array_size = 1;
++   desc.format = aux->format;
++   desc.sample_count = 1;
++   desc.usage = aux->usage;
++   desc.bind_flags = aux->bind_flags;
++   desc.cpu_access_flags = aux->cpu_access_flags;
++   desc.misc_flags = aux->misc_flags & ~D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
++
++   struct npt_process_share *share = calloc(1, sizeof(*share));
++   if (!share)
++      return NULL;
++   share->dev = dev;
++   share->res_id = dev->renderer->ops.share_blob(
++      dev->renderer, desc.blob_id,
++      (desc.planes[0].offset + desc.allocation_size + 4095u) & ~4095ull);
++   if (!share->res_id || !share_make_section(share)) {
++      npt_log("share: could not share a %ux%u fmt %u texture", desc.width,
++              desc.height, desc.format);
++      npt_process_share_destroy(share);
++      return NULL;
++   }
++   share->s->res_id = share->res_id;
++   share->s->pid = GetCurrentProcessId();
++   share->s->misc_flags = aux->misc_flags;
++   share->s->desc = desc;
++   MemoryBarrier();
++   share->s->magic = SHARE_MAGIC;
++   npt_debug("share: %ux%u fmt %u flags 0x%x is handle 0x%x (res %u)",
++             desc.width, desc.height, desc.format, aux->misc_flags,
++             share->s->token, share->res_id);
++   return share;
++}
++
++static struct npt_process_share *
++share_of(void *self)
++{
++   struct npt_com_base *texture = texture_of(self);
++   if (!texture)
++      return NULL;
++   struct npt_d3d11_texture_aux *aux = texture->aux;
++   AcquireSRWLockExclusive(&g_share_lock);
++   if (!aux->share)
++      aux->share = share_create(texture);
++   struct npt_process_share *share = aux->share;
++   ReleaseSRWLockExclusive(&g_share_lock);
++   return share;
++}
++
++/* ------------------------------------------------------------------ */
++/* IDXGIResource                                                       */
++/* ------------------------------------------------------------------ */
++
++static HRESULT NPT_STDMETHODCALLTYPE
++resource_GetSharedHandle(void *self, HANDLE *out)
++{
++   if (!out)
++      return NPT_E_INVALIDARG;
++   *out = (HANDLE)0;
++   struct npt_com_base *buffer = ((struct npt_com_base *)self)->base.parent;
++   if (npt_d3d11_buffer_cast(buffer)) {
++      /* A buffer has a number of its own but cannot be opened: SteamVR's
++       * compositor will not start without one, and nobody opens it. */
++      *out = (HANDLE)(uintptr_t)(0x40000000u |
++                                 ((uint32_t)buffer->base.id << 6 & 0x3fffffffu));
++      return NPT_S_OK;
++   }
++   struct npt_process_share *share = share_of(self);
++   if (!share || (share->s->misc_flags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
++      return NPT_E_INVALIDARG;
++   *out = (HANDLE)(uintptr_t)share->s->token;
++   return NPT_S_OK;
++}
++
++static HRESULT NPT_STDMETHODCALLTYPE
++resource1_CreateSharedHandle(void *self, const SECURITY_ATTRIBUTES *attributes,
++                             DWORD access, const WCHAR *name, HANDLE *out)
++{
++   (void)attributes;
++   (void)access;
++   if (!out)
++      return NPT_E_INVALIDARG;
++   *out = (HANDLE)0;
++   if (name) {
++      npt_log("share: named shared handles are not supported");
++      return NPT_E_INVALIDARG;
++   }
++   struct npt_process_share *share = share_of(self);
++   if (!share || !(share->s->misc_flags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
++      return NPT_E_INVALIDARG;
++   return DuplicateHandle(GetCurrentProcess(), share->map, GetCurrentProcess(),
++                          out, 0, FALSE, DUPLICATE_SAME_ACCESS)
++             ? NPT_S_OK : NPT_E_FAIL;
++}
++
++/* ------------------------------------------------------------------ */
++/* ID3D11Device                                                        */
++/* ------------------------------------------------------------------ */
++
++/* Takes `map`. */
++static HRESULT
++open_section(void *self, HANDLE map, const IID *iid, void **out)
++{
++   struct npt_device *dev = npt_com_self_device(self);
++   struct npt_renderer *r = dev->renderer;
++   struct npt_process_share *share = calloc(1, sizeof(*share));
++   if (!share) {
++      CloseHandle(map);
++      return NPT_E_OUTOFMEMORY;
++   }
++   share->map = map;
++   share->dev = dev;
++   share->s = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0,
++                            sizeof(struct share_section));
++   HRESULT hr = NPT_E_INVALIDARG;
++   if (!share->s || share->s->magic != SHARE_MAGIC || !r->ops.attach_res ||
++       !share_events(share, share->s->token))
++      goto fail;
++
++   const struct npt_shared_texture_desc *d = &share->s->desc;
++   struct npt_cmd_shared_open_res cmd;
++   memset(&cmd, 0, sizeof(cmd));
++   cmd.mint_object_id = npt_com_allocate_next_id();
++   cmd.res_id = share->s->res_id;
++   cmd.width = d->width;
++   cmd.height = d->height;
++   cmd.mip_levels = d->mip_levels;
++   cmd.array_size = d->array_size;
++   cmd.format = d->format;
++   cmd.sample_count = d->sample_count;
++   cmd.usage = d->usage;
++   cmd.bind_flags = d->bind_flags;
++   cmd.cpu_access_flags = d->cpu_access_flags;
++   cmd.misc_flags = d->misc_flags;
++   cmd.export_info.modifier = d->modifier;
++   cmd.export_info.allocation_size = d->allocation_size;
++   cmd.export_info.plane_count = d->plane_count;
++   cmd.export_info.texture_layout = d->texture_layout;
++   for (uint32_t i = 0; i < d->plane_count; i++) {
++      cmd.export_info.planes[i].offset = d->planes[i].offset;
++      cmd.export_info.planes[i].pitch = d->planes[i].pitch;
++   }
++
++   /* The import keeps its own reference to the memory: the resource only
++    * has to be in this context meanwhile.  In the process that created
++    * the texture it always is, and has to stay. */
++   static SRWLOCK open_lock = SRWLOCK_INIT;
++   const bool foreign = share->s->pid != GetCurrentProcessId();
++   AcquireSRWLockExclusive(&open_lock);
++   if (!foreign || r->ops.attach_res(r, cmd.res_id, true)) {
++      hr = npt_dispatch_shared_open_res(npt_device_method_ring(dev),
++                                        npt_com_self_id(self), &cmd);
++      if (foreign)
++         r->ops.attach_res(r, cmd.res_id, false);
++   }
++   ReleaseSRWLockExclusive(&open_lock);
++   if (NPT_FAILED(hr))
++      goto fail;
++
++   struct npt_com_base *texture = npt_com_get_or_wrap_or_release(
++      dev, &NPT_IID_ID3D11Texture2D, cmd.mint_object_id, self);
++   if (!npt_d3d11_texture_cast(texture)) {
++      if (texture)
++         npt_com_default_release(texture);
++      hr = NPT_E_OUTOFMEMORY;
++      goto fail;
++   }
++   const struct npt_d3d11_texture_desc td = {
++      .width = d->width, .height = d->height, .depth = 1u,
++      .mip_levels = 1u, .array_size = 1u, .format = (DXGI_FORMAT)d->format,
++      .sample_count = 1u, .usage = d->usage, .bind_flags = d->bind_flags,
++      .cpu_access_flags = d->cpu_access_flags,
++      .misc_flags = share->s->misc_flags,
++   };
++   npt_d3d11_texture_set_desc((struct npt_d3d11_texture *)texture, &td);
++   ((struct npt_d3d11_texture_aux *)texture->aux)->share = share;
++
++   const struct npt_id3d11texture2d_client_vtbl *v =
++      (const void *)texture->lpVtbl;
++   hr = v->QueryInterface(texture, iid, out);
++   v->Release(texture);
++   return hr;
++
++fail:
++   npt_log("share: could not open handle 0x%x (0x%x)",
++           share->s ? share->s->token : 0, hr);
++   npt_process_share_destroy(share);
++   return hr;
++}
++
++static HRESULT NPT_STDMETHODCALLTYPE
++device_OpenSharedResource(void *self, HANDLE handle, const IID *iid, void **out)
++{
++   if (!out)
++      return NPT_E_INVALIDARG;
++   *out = NULL;
++   if (!iid || !handle)
++      return NPT_E_INVALIDARG;
++   char name[48];
++   share_name(name, (uint32_t)(uintptr_t)handle, "map");
++   HANDLE map = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
++   if (!map) {
++      npt_log("share: no texture has handle 0x%x",
++              (uint32_t)(uintptr_t)handle);
++      return NPT_E_INVALIDARG;
++   }
++   return open_section(self, map, iid, out);
++}
++
++static HRESULT NPT_STDMETHODCALLTYPE
++device1_OpenSharedResource1(void *self, HANDLE handle, const IID *iid,
++                            void **out)
++{
++   if (!out)
++      return NPT_E_INVALIDARG;
++   *out = NULL;
++   HANDLE map;
++   if (!iid || !DuplicateHandle(GetCurrentProcess(), handle,
++                                GetCurrentProcess(), &map, 0, FALSE,
++                                DUPLICATE_SAME_ACCESS))
++      return NPT_E_INVALIDARG;
++   return open_section(self, map, iid, out);
++}
++
++/* ------------------------------------------------------------------ */
++/* IDXGIKeyedMutex                                                     */
++/* ------------------------------------------------------------------ */
++
++static LONG64
++share_self(struct npt_com_base *texture)
++{
++   return (LONG64)((uint64_t)GetCurrentProcessId() << 32 |
++                   (uint32_t)texture->base.parent->base.id);
++}
++
++static DWORD
++time_left(ULONGLONG start, DWORD timeout)
++{
++   if (timeout == INFINITE)
++      return INFINITE;
++   const ULONGLONG waited = GetTickCount64() - start;
++   return waited < timeout ? timeout - (DWORD)waited : 0;
++}
++
++/* The process of a device ended: nobody will give back its turn, nor say
++ * that its GPU work finished. */
++static bool
++device_gone(LONG64 device)
++{
++   const DWORD pid = (DWORD)((uint64_t)device >> 32);
++   if (!pid || pid == GetCurrentProcessId())
++      return false;
++   HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
++   if (!process)
++      return true;
++   const bool gone = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
++   CloseHandle(process);
++   return gone;
++}
++
++static HRESULT NPT_STDMETHODCALLTYPE
++mutex_AcquireSync(void *self, UINT64 key, DWORD timeout)
++{
++   struct npt_process_share *share = share_of(self);
++   if (!share)
++      return NPT_E_FAIL;
++   struct share_section *s = share->s;
++   const LONG64 me = share_self(texture_of(self));
++   if (s->holder == me)
++      return NPT_DXGI_ERROR_INVALID_CALL;
++
++   const ULONGLONG start = GetTickCount64();
++   HRESULT hr = NPT_S_OK;
++   for (uint32_t naps = 1;; naps++) {
++      const LONG64 holder = InterlockedCompareExchange64(&s->holder, me, 0);
++      if (!holder) {
++         if ((UINT64)s->key == key)
++            break;
++         InterlockedExchange64(&s->holder, 0);
++      } else if (naps % 64 == 0 && device_gone(holder) &&
++                 InterlockedCompareExchange64(&s->holder, me, holder) ==
++                    holder) {
++         hr = WAIT_ABANDONED;
++         break;
++      }
++      const DWORD left = time_left(start, timeout);
++      if (!left)
++         return WAIT_TIMEOUT;
++      if (naps == 2000)
++         npt_log("share: waiting for the turn: key %llu wanted, %llu there, "
++                 "held by %llx, last %llx, this is %llx",
++                 (unsigned long long)key, (unsigned long long)s->key,
++                 (unsigned long long)s->holder, (unsigned long long)s->last,
++                 (unsigned long long)me);
++      /* `wake` frees one waiter, who may not be the one the key is for:
++       * none sleeps long. */
++      WaitForSingleObject(share->wake, left < 2 ? left : 2);
++   }
++
++   for (uint32_t naps = 1; s->last != me; naps++) {
++      const DWORD left = time_left(start, timeout);
++      if (naps == 60)
++         npt_log("share: waiting for the GPU of %llx, this is %llx",
++                 (unsigned long long)s->last, (unsigned long long)me);
++      if (WaitForSingleObject(share->done, left < 50 ? left : 50) ==
++             WAIT_OBJECT_0 || device_gone(s->last))
++         break;
++      if (!time_left(start, timeout)) {
++         InterlockedExchange64(&s->holder, 0);
++         SetEvent(share->wake);
++         return WAIT_TIMEOUT;
++      }
++   }
++   return hr;
++}
++
++static void
++share_make_fence(struct npt_process_share *share, struct npt_com_base *texture)
++{
++   share->no_fence = true;
++   struct npt_com_base *device = texture->base.parent;
++   const struct npt_id3d11device_client_vtbl *v = (const void *)device->lpVtbl;
++   ID3D11DeviceContext *dc = NULL;
++   void *dc4 = NULL, *device5 = NULL, *fence = NULL;
++   v->GetImmediateContext(device, &dc);
++   if (dc) {
++      const struct npt_id3d11devicecontext_client_vtbl *cv =
++         (const void *)((struct npt_com_base *)dc)->lpVtbl;
++      cv->QueryInterface(dc, &NPT_IID_ID3D11DeviceContext4, &dc4);
++      cv->Release(dc);
++   }
++   if (dc4)
++      v->QueryInterface(device, &NPT_IID_ID3D11Device5, &device5);
++   if (device5) {
++      const struct npt_id3d11device5_client_vtbl *v5 =
++         (const void *)((struct npt_com_base *)device5)->lpVtbl;
++      v5->CreateFence(device5, 0, D3D11_FENCE_FLAG_NONE, &NPT_IID_ID3D11Fence,
++                      &fence);
++      v5->Release(device5);
++   }
++   if (!fence) {
++      npt_log("share: no fence for the keyed mutex");
++      if (dc4)
++         npt_com_default_release(dc4);
++      return;
++   }
++   share->dc4 = dc4;
++   share->dc4_id = npt_com_self_id(dc4);
++   share->fence = fence;
++   share->fence_id = npt_com_self_id(fence);
++}
++
++static HRESULT NPT_STDMETHODCALLTYPE
++mutex_ReleaseSync(void *self, UINT64 key)
++{
++   struct npt_process_share *share = share_of(self);
++   if (!share)
++      return NPT_E_FAIL;
++   struct share_section *s = share->s;
++   struct npt_com_base *texture = texture_of(self);
++   const LONG64 me = share_self(texture);
++   if (s->holder != me)
++      return NPT_DXGI_ERROR_INVALID_CALL;
++
++   if (!share->fence && !share->no_fence)
++      share_make_fence(share, texture);
++   if (share->fence) {
++      const struct npt_id3d11devicecontext4_client_vtbl *cv =
++         (const void *)((struct npt_com_base *)share->dc4)->lpVtbl;
++      const struct npt_id3d11fence_client_vtbl *fv =
++         (const void *)((struct npt_com_base *)share->fence)->lpVtbl;
++      ResetEvent(share->done);
++      cv->Signal(share->dc4, share->fence, ++share->value);
++      cv->Flush(share->dc4);
++      if (NPT_FAILED(fv->SetEventOnCompletion(share->fence, share->value,
++                                              share->done)))
++         SetEvent(share->done);
++   }
++   s->last = me;
++   InterlockedExchange64(&s->key, (LONG64)key);
++   InterlockedExchange64(&s->holder, 0);
++   SetEvent(share->wake);
++   return NPT_S_OK;
++}
++
++void
++npt_process_share_init_overrides(void)
++{
++   NPT_REGISTER_OVERRIDE(idxgiresource, GetSharedHandle, resource_GetSharedHandle);
++   NPT_REGISTER_OVERRIDE(idxgiresource1, GetSharedHandle, resource_GetSharedHandle);
++   NPT_REGISTER_OVERRIDE(idxgiresource1, CreateSharedHandle, resource1_CreateSharedHandle);
++   NPT_REGISTER_OVERRIDE(idxgikeyedmutex, AcquireSync, mutex_AcquireSync);
++   NPT_REGISTER_OVERRIDE(idxgikeyedmutex, ReleaseSync, mutex_ReleaseSync);
++   NPT_REGISTER_OVERRIDE(id3d11device, OpenSharedResource, device_OpenSharedResource);
++#define DEVICE(n) \
++   NPT_REGISTER_OVERRIDE(id3d11device##n, OpenSharedResource, device_OpenSharedResource); \
++   NPT_REGISTER_OVERRIDE(id3d11device##n, OpenSharedResource1, device1_OpenSharedResource1)
++   DEVICE(1);
++   DEVICE(2);
++   DEVICE(3);
++   DEVICE(4);
++   DEVICE(5);
++#undef DEVICE
++}
+diff --git a/mesa/src/virtio/neptune/npt_process_share.h b/mesa/src/virtio/neptune/npt_process_share.h
+new file mode 100644
+index 0000000..2de09fb
+--- /dev/null
++++ b/mesa/src/virtio/neptune/npt_process_share.h
+@@ -0,0 +1,23 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * D3D11 textures shared between processes of the same Wine prefix
++ * (see npt_process_share.c).
++ */
++
++#ifndef NPT_PROCESS_SHARE_H
++#define NPT_PROCESS_SHARE_H
++
++struct npt_process_share;
++
++/* Also closes what it holds; NULL is fine. */
++void npt_process_share_destroy(struct npt_process_share *share);
++
++/* IDXGIResource, IDXGIKeyedMutex and ID3D11Device::OpenSharedResource. */
++void npt_process_share_init_overrides(void);
++
++/* The ID3D11Device wrapper that `self` comes from, without a reference, or
++ * NULL (npt_overrides_d3d11_device.c). */
++void *npt_d3d11_device_of(void *self);
++
++#endif /* NPT_PROCESS_SHARE_H */
+diff --git a/mesa/src/virtio/neptune/npt_renderer.h b/mesa/src/virtio/neptune/npt_renderer.h
+index 30c44bc..ed72375 100644
+--- a/mesa/src/virtio/neptune/npt_renderer.h
++++ b/mesa/src/virtio/neptune/npt_renderer.h
+@@ -135,6 +135,16 @@ struct npt_renderer_ops {
+    int (*create_host_blob)(struct npt_renderer *renderer,
+                            uint64_t blob_id, uint64_t size);
+ 
++   /* Sharing with another process (vtest protocol 5; absent otherwise).
++    * share_blob claims a pending blob and returns its resource id, which
++    * any client of the server may attach; 0 on failure.  unshare_blob
++    * gives it back. */
++   uint32_t (*share_blob)(struct npt_renderer *renderer,
++                          uint64_t blob_id, uint64_t size);
++   void (*unshare_blob)(struct npt_renderer *renderer, uint32_t res_id);
++   bool (*attach_res)(struct npt_renderer *renderer, uint32_t res_id,
++                      bool attach);
++
+    /* Attach an existing VM-global virtio resource (a shared texture's
+     * blob, created by another process/device) to THIS TRANSPORT
+     * CONTEXT, so the host worker receives the resource's dmabuf via
+diff --git a/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.c b/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.c
+index 3e34374..8ef0d3b 100644
+--- a/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.c
++++ b/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.c
+@@ -213,6 +213,22 @@ npt_vtest_vcmd_resource_unref(struct npt_vtest_protocol *p, uint32_t res_id)
+    npt_vtest_proto_write(p, d, sizeof(d));
+ }
+ 
++bool
++npt_vtest_vcmd_resource_attach(struct npt_vtest_protocol *p, uint32_t res_id,
++                               bool attach)
++{
++   uint32_t h[VTEST_HDR_SIZE], d[VCMD_RESOURCE_ATTACH_SIZE], found = 0;
++   h[VTEST_CMD_LEN] = VCMD_RESOURCE_ATTACH_SIZE;
++   h[VTEST_CMD_ID] = VCMD_RESOURCE_ATTACH;
++   d[VCMD_RESOURCE_ATTACH_RES_HANDLE] = res_id;
++   d[VCMD_RESOURCE_ATTACH_ATTACH] = attach;
++   npt_vtest_proto_write(p, h, sizeof(h));
++   npt_vtest_proto_write(p, d, sizeof(d));
++   npt_vtest_proto_read(p, h, sizeof(h));
++   npt_vtest_proto_read(p, &found, sizeof(found));
++   return !p->dead && found;
++}
++
+ void
+ npt_vtest_vcmd_submit_cmd(struct npt_vtest_protocol *p, const void *data, size_t sz)
+ {
+diff --git a/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.h b/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.h
+index 05b63d2..33bc98e 100644
+--- a/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.h
++++ b/mesa/src/virtio/neptune/npt_renderer_vtest_protocol.h
+@@ -66,6 +66,11 @@ uint32_t npt_vtest_vcmd_resource_create_blob(struct npt_vtest_protocol *p,
+ void npt_vtest_vcmd_resource_unref(struct npt_vtest_protocol *p,
+                                    uint32_t res_id);
+ 
++/* Protocol 5: see VCMD_RESOURCE_ATTACH. */
++bool
++npt_vtest_vcmd_resource_attach(struct npt_vtest_protocol *p, uint32_t res_id,
++                               bool attach);
++
+ void npt_vtest_vcmd_submit_cmd(struct npt_vtest_protocol *p,
+                                const void *data, size_t sz);
+ 
+diff --git a/mesa/src/virtio/neptune/npt_renderer_vtest_wine.c b/mesa/src/virtio/neptune/npt_renderer_vtest_wine.c
+index ccf0dc4..c6b5080 100644
+--- a/mesa/src/virtio/neptune/npt_renderer_vtest_wine.c
++++ b/mesa/src/virtio/neptune/npt_renderer_vtest_wine.c
+@@ -178,6 +178,41 @@ npt_vtest_create_host_blob(struct npt_renderer *r,
+    return fd;
+ }
+ 
++static uint32_t
++npt_vtest_share_blob(struct npt_renderer *r, uint64_t blob_id, uint64_t size)
++{
++   struct npt_vtest *v = (struct npt_vtest *)r;
++   int fd;
++   EnterCriticalSection(&v->sock_cs);
++   uint32_t res_id = npt_vtest_vcmd_resource_create_blob(
++      &v->proto, VCMD_BLOB_TYPE_HOST3D,
++      VCMD_BLOB_FLAG_MAPPABLE | VCMD_BLOB_FLAG_SHAREABLE, size, blob_id, &fd);
++   npt_vtest_leave(v);
++   if (fd < 0)
++      return 0;
++   npt_wine_unixlib_close(fd);
++   return res_id;
++}
++
++static void
++npt_vtest_unshare_blob(struct npt_renderer *r, uint32_t res_id)
++{
++   struct npt_vtest *v = (struct npt_vtest *)r;
++   EnterCriticalSection(&v->sock_cs);
++   npt_vtest_vcmd_resource_unref(&v->proto, res_id);
++   npt_vtest_leave(v);
++}
++
++static bool
++npt_vtest_attach_res(struct npt_renderer *r, uint32_t res_id, bool attach)
++{
++   struct npt_vtest *v = (struct npt_vtest *)r;
++   EnterCriticalSection(&v->sock_cs);
++   const bool ok = npt_vtest_vcmd_resource_attach(&v->proto, res_id, attach);
++   npt_vtest_leave(v);
++   return ok;
++}
++
+ static bool
+ npt_vtest_submit_cmd(struct npt_renderer *r, const void *data, size_t sz)
+ {
+@@ -326,6 +361,11 @@ npt_renderer_create_vtest(void)
+    /* The TCP recv already blocks end-to-end. */
+    v->base.ops.submit_cmd_sync = npt_vtest_submit_cmd;
+    v->base.ops.create_host_blob = npt_vtest_create_host_blob;
++   if (v->proto.protocol_version >= 5) {
++      v->base.ops.share_blob = npt_vtest_share_blob;
++      v->base.ops.unshare_blob = npt_vtest_unshare_blob;
++      v->base.ops.attach_res = npt_vtest_attach_res;
++   }
+    v->base.ops.submit_present_fence = npt_vtest_submit_present_fence;
+    v->base.ops.check_alive = npt_vtest_check_alive;
+    npt_wine_install_wsi_ops(&v->base.ops);
+diff --git a/mesa/src/virtio/neptune/npt_resource.c b/mesa/src/virtio/neptune/npt_resource.c
+index e072f5a..1cebcb4 100644
+--- a/mesa/src/virtio/neptune/npt_resource.c
++++ b/mesa/src/virtio/neptune/npt_resource.c
+@@ -6,6 +6,7 @@
+ #include "npt_com.h"
+ #include "npt_device.h"
+ #include "npt_renderer.h"
++#include "npt_process_share.h"
+ #include "npt_resource.h"
+ #include "npt_ring.h"
+ #include "npt_shmem_pool.h"
+@@ -460,6 +461,9 @@ npt_d3d11_texture_aux_destroy(void *aux_raw)
+ {
+    struct npt_d3d11_texture_aux *aux = aux_raw;
+    npt_d3d_map_ring_fini(&aux->map_ring);
++#ifdef __WINE__
++   npt_process_share_destroy(aux->share);
++#endif
+    free(aux);
+ }
+ 
+diff --git a/mesa/src/virtio/neptune/npt_resource.h b/mesa/src/virtio/neptune/npt_resource.h
+index cf6ea53..cd9df4c 100644
+--- a/mesa/src/virtio/neptune/npt_resource.h
++++ b/mesa/src/virtio/neptune/npt_resource.h
+@@ -331,6 +331,8 @@ struct npt_d3d11_texture_aux {
+    uint32_t last_map_row_pitch;
+    uint32_t last_map_byte_size;
+    struct npt_d3d_map_ring map_ring;
++   /* Shared with another process or device (npt_process_share.c). */
++   struct npt_process_share *share;
+ };
+ 
+ void npt_d3d11_texture_aux_init(struct npt_com_base *com,
+diff --git a/mesa/src/virtio/vtest/vtest_protocol.h b/mesa/src/virtio/vtest/vtest_protocol.h
+index 1bd515c..b9eb2d8 100644
+--- a/mesa/src/virtio/vtest/vtest_protocol.h
++++ b/mesa/src/virtio/vtest/vtest_protocol.h
+@@ -27,7 +27,7 @@
+ 
+ #define VTEST_DEFAULT_SOCKET_NAME "/tmp/.virgl_test"
+ 
+-#define VTEST_PROTOCOL_VERSION 4
++#define VTEST_PROTOCOL_VERSION 5
+ 
+ /* 32-bit length field */
+ /* 32-bit cmd field */
+@@ -94,6 +94,15 @@
+ #define VCMD_DRM_SYNC_TRANSFER 37
+ #define VCMD_RESOURCE_EXPORT_FD 38
+ 
++/* since protocol version 5: gives this context a resource that another
++ * client created (ATTACH 1), or takes it back (0).  Resource ids are the
++ * server's, so they mean the same to every client.  Replies 1 when the
++ * resource exists. */
++#define VCMD_RESOURCE_ATTACH 39
++#define VCMD_RESOURCE_ATTACH_SIZE 2
++#define VCMD_RESOURCE_ATTACH_RES_HANDLE 0
++#define VCMD_RESOURCE_ATTACH_ATTACH 1
++
+ #define VCMD_RES_CREATE_SIZE 10
+ #define VCMD_RES_CREATE_RES_HANDLE 0 /* must be 0 since protocol version 3 */
+ #define VCMD_RES_CREATE_TARGET 1
+diff --git a/virglrenderer/vtest/vtest.h b/virglrenderer/vtest/vtest.h
+index 9c900a7..09d2897 100644
+--- a/virglrenderer/vtest/vtest.h
++++ b/virglrenderer/vtest/vtest.h
+@@ -114,6 +114,7 @@ int vtest_drm_sync_timeline_wait(uint32_t length_dw);
+ int vtest_drm_sync_query(uint32_t length_dw);
+ int vtest_drm_sync_transfer(uint32_t length_dw);
+ int vtest_resource_export_fd(uint32_t length_dw);
++int vtest_resource_attach(uint32_t length_dw);
+ 
+ void vtest_set_max_length(uint32_t length);
+ 
+diff --git a/virglrenderer/vtest/vtest_protocol.h b/virglrenderer/vtest/vtest_protocol.h
+index 1bd515c..b9eb2d8 100644
+--- a/virglrenderer/vtest/vtest_protocol.h
++++ b/virglrenderer/vtest/vtest_protocol.h
+@@ -27,7 +27,7 @@
+ 
+ #define VTEST_DEFAULT_SOCKET_NAME "/tmp/.virgl_test"
+ 
+-#define VTEST_PROTOCOL_VERSION 4
++#define VTEST_PROTOCOL_VERSION 5
+ 
+ /* 32-bit length field */
+ /* 32-bit cmd field */
+@@ -94,6 +94,15 @@
+ #define VCMD_DRM_SYNC_TRANSFER 37
+ #define VCMD_RESOURCE_EXPORT_FD 38
+ 
++/* since protocol version 5: gives this context a resource that another
++ * client created (ATTACH 1), or takes it back (0).  Resource ids are the
++ * server's, so they mean the same to every client.  Replies 1 when the
++ * resource exists. */
++#define VCMD_RESOURCE_ATTACH 39
++#define VCMD_RESOURCE_ATTACH_SIZE 2
++#define VCMD_RESOURCE_ATTACH_RES_HANDLE 0
++#define VCMD_RESOURCE_ATTACH_ATTACH 1
++
+ #define VCMD_RES_CREATE_SIZE 10
+ #define VCMD_RES_CREATE_RES_HANDLE 0 /* must be 0 since protocol version 3 */
+ #define VCMD_RES_CREATE_TARGET 1
+diff --git a/virglrenderer/vtest/vtest_renderer.c b/virglrenderer/vtest/vtest_renderer.c
+index 35a0861..3a27749 100644
+--- a/virglrenderer/vtest/vtest_renderer.c
++++ b/virglrenderer/vtest/vtest_renderer.c
+@@ -3112,6 +3112,31 @@ out:
+    return ret;
+ }
+ 
++int vtest_resource_attach(UNUSED uint32_t length_dw)
++{
++   struct vtest_context *ctx = vtest_get_current_context();
++   uint32_t args[VCMD_RESOURCE_ATTACH_SIZE];
++   uint32_t resp_buf[VTEST_HDR_SIZE + 1];
++   struct virgl_renderer_resource_info info;
++
++   int ret = ctx->input->read(ctx->input, args, sizeof(args));
++   if (ret != sizeof(args))
++      return -1;
++
++   const uint32_t res_id = args[VCMD_RESOURCE_ATTACH_RES_HANDLE];
++   const bool found = !virgl_renderer_resource_get_info(res_id, &info);
++   if (found && args[VCMD_RESOURCE_ATTACH_ATTACH])
++      virgl_renderer_ctx_attach_resource(ctx->ctx_id, res_id);
++   else if (found)
++      virgl_renderer_ctx_detach_resource(ctx->ctx_id, res_id);
++
++   resp_buf[VTEST_CMD_LEN] = 1;
++   resp_buf[VTEST_CMD_ID] = VCMD_RESOURCE_ATTACH;
++   resp_buf[VTEST_CMD_DATA_START] = found;
++   ret = vtest_block_write(ctx->out_fd, resp_buf, sizeof(resp_buf));
++   return ret < 0 ? ret : 0;
++}
++
+ void vtest_set_max_length(uint32_t length)
+ {
+    renderer.max_length = length;
+diff --git a/virglrenderer/vtest/vtest_server.c b/virglrenderer/vtest/vtest_server.c
+index 5e01697..739945d 100644
+--- a/virglrenderer/vtest/vtest_server.c
++++ b/virglrenderer/vtest/vtest_server.c
+@@ -836,6 +836,8 @@ static const struct vtest_command {
+    HANDLER(DRM_SYNC_TRANSFER,           drm_sync_transfer,         true   ),
+ #endif /* ENABLE_DRM */
+    HANDLER(RESOURCE_EXPORT_FD,          resource_export_fd,        true   ),
++   /* since protocol version 5 */
++   HANDLER(RESOURCE_ATTACH,             resource_attach,           true   ),
+ };
+ 
+ static int vtest_client_dispatch_commands(struct vtest_client *client)

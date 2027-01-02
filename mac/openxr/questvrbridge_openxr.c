@@ -162,6 +162,8 @@ typedef struct {
     double tms;                  /* tiempo del Quest (ms) */
     int64_t rx;                  /* cuándo llegó (reloj de este runtime, ns) */
 } Track;
+#include "../display_lock.h"
+static VrDisplayClock g_clock;
 static Track g_track;            /* protegido por g_lock */
 static int g_eyeW = 1024, g_eyeH = 1024, g_fps = 72;
 /* Ajustes avanzados por juego (los manda la Mac al saber qué juego es, en la línea "config" con "pv"):
@@ -330,6 +332,8 @@ static void parse_pose_line(const char *line) {
             t.lin[k] = lv; t.ang[k] = av;
         }
     }
+    const char *dl = strstr(line, "\"lockHz\":");
+    vr_clock_pose(&g_clock, t.rx, dl ? atoi(dl + 9) : 0);
     g_track = t;
     LeaveCriticalSection(&g_lock);
 }
@@ -2798,7 +2802,12 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitFrame(XrSession session, const XrFrameWa
     int64_t period = 1000000000LL / g_fps;
     int64_t now = now_ns();
     if (g_nextFrame == 0 || g_nextFrame < now - period) g_nextFrame = now;
-    else g_nextFrame += period;
+    else {
+        EnterCriticalSection(&g_lock);
+        VrDisplayClock clock = g_clock;
+        LeaveCriticalSection(&g_lock);
+        g_nextFrame = vr_clock_deadline(&clock, now, g_nextFrame + period, period);
+    }
     while (now_ns() < g_nextFrame - 1500000) { gpu_poll(); Sleep(1); }
     while (now_ns() < g_nextFrame) { gpu_poll(); /* espera activa breve */ }
     { int64_t e = now_ns(); g_sumWait += (e - now) / 1e6; g_nWait++; g_waitEnd = e; }
@@ -4105,7 +4114,11 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
     else if (g_lastEndFrame - g_perfT0 > 1000000000LL) {
         double secs = (g_lastEndFrame - g_perfT0) / 1e9;
         char js[256];
-        int n = snprintf(js, sizeof js, "{\"fps\":%.0f,\"hz\":%d,\"espera\":%.2f,\"juego\":%.2f,\"copia\":%.2f,\"gpu\":%.2f}",
+        int n = snprintf(js, sizeof js, "{"
+#ifdef VRMIN_GPTK3
+                         "\"backend\":\"gptk3\","
+#endif
+                         "\"fps\":%.0f,\"hz\":%d,\"espera\":%.2f,\"juego\":%.2f,\"copia\":%.2f,\"gpu\":%.2f}",
                          g_perfFrames / secs, g_fps, g_nWait ? g_sumWait / g_nWait : 0.0, g_nGame ? g_sumGame / g_nGame : 0.0, g_nCopy ? g_sumCopy / g_nCopy : 0.0, g_nCopy ? g_sumMap / g_nCopy : 0.0);
         if (n > 0) send_packet(7, js, (uint32_t)n, NULL, 0);
         g_perfFrames = 0; g_sumWait = g_sumGame = g_sumCopy = g_sumMap = 0; g_nWait = g_nGame = g_nCopy = 0;

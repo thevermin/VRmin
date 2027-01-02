@@ -3,6 +3,7 @@ import moderngl as gl
 import re
 s=open('quest-app/app/src/main/cpp/aurora.h').read()
 v,f=re.findall(r'R"\((#version .*?)\)"',s,re.S)
+look=re.search(r'SOFT_LOOK = R"\((.*?)\)";',open('quest-app/app/src/main/cpp/soft_look.h').read(),re.S)[1]; f=f.replace('uniform bool bakeSky',look+'uniform bool bakeSky',1)
 ctx=gl.create_standalone_context(backend='egl')
 p=ctx.program(vertex_shader=v,fragment_shader=f)
 tex=ctx.texture((6144,320),4,open('quest-app/app/src/main/assets/panos/aurora.rgba','rb').read()); tex.repeat_y=False; tex.use(); p['hasTerrain'].value=True

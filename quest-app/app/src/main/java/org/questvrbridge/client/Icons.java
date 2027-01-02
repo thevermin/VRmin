@@ -318,6 +318,10 @@ final class Icons {
                         line(c, 12 + 7f * (float) Math.cos(a), 12 + 7f * (float) Math.sin(a), 12 + 9.5f * (float) Math.cos(a), 12 + 9.5f * (float) Math.sin(a));
                     }
                     break;
+                case "rotate":   // girar el lugar
+                    c.drawArc(new android.graphics.RectF(4, 4, 20, 20), -60, 300, false, stroke);
+                    line(c, 16, 5.1f, 15.4f, 1.8f); line(c, 16, 5.1f, 12.8f, 6.2f);
+                    break;
                 case "bulb":   // un consejo
                     p.moveTo(9, 16); p.cubicTo(9, 13.5f, 6, 12.5f, 6, 9); p.cubicTo(6, 2, 18, 2, 18, 9); p.cubicTo(18, 12.5f, 15, 13.5f, 15, 16); p.close();
                     c.drawPath(p, stroke);

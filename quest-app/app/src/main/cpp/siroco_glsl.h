@@ -86,14 +86,14 @@ vec3 lit(vec3 albedo,vec3 n,vec3 span) {
 vec3 haze(vec3 c,vec3 d,float dist,float drift) {
     float top=max(d.y*dist,0.)/260.;
     float depth=dist/(6900.-2100.*sky.w)*(top>.01?(1.-exp(-top))/top:1.);
-    float f=1.-exp(-depth*(1.+drift));
+    float f=1.-exp(-depth*(1.+drift)*(1.+.45*suave));
     vec3 flat_=normalize(vec3(d.x,max(d.y*.35,.012),d.z));
     return mix(c,air(flat_),f);
 }
 void finish(vec3 c) {
     c*=mix(1.,1.35,sky.z);
     c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
-    c=sqrt(clamp(c,0.,1.));
+    c=soften(sqrt(clamp(c,0.,1.)));
     c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;   // (sin escalones en el cielo)
     c=clamp(c,0.,1.);
     color=vec4(linearOutput?c*c:c,1.);

@@ -72,7 +72,7 @@ MARKER="gptk3 $GPTK_VERSION $(cut -d' ' -f1 "$OVERLAY.sha256" 2>/dev/null | cut 
 CURRENT_MARKER=$(cat "$G/gptk3/.version" 2>/dev/null | tr -d '\r' || true)
 
 if [ "$REINSTALL" != 1 ] && [ "$CURRENT_MARKER" = "$MARKER" ] \
-    && [ -f "$LOCAL/libd3dshared.dylib" ] && [ -x "$NW/bin/wine" ]; then
+    && gptk_instalado; then
   say "GPTK 3 $GPTK_VERSION ya está instalado: $LOCAL" "GPTK 3 $GPTK_VERSION is already installed: $LOCAL"
   exit 0
 fi

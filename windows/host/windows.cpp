@@ -73,6 +73,15 @@ static std::vector<WinInfo> windowsNow() {
     }
     return g_wins;
 }
+Json windowForTear(HWND window) {
+    std::vector<WinInfo> found;
+    enumWin(window,(LPARAM)&found);
+    if (found.empty()) return Json();
+    auto &w=found.front();
+    return Json::object().set("type","tear").set("id",(double)w.id).set("app",w.app)
+        .set("title",w.title).set("w",int(w.r.right-w.r.left)).set("h",int(w.r.bottom-w.r.top));
+}
+void winRefresh() { std::lock_guard<std::mutex> g(listLock); g_listAt=0; g_wins.clear(); }
 Json windowsListJson() {
     Json a = Json::array();
     for (auto &w : windowsNow())
@@ -111,7 +120,9 @@ static void giveBack(Enc e) {
 }
 
 struct WinStream {
-    std::atomic<bool> run{true};
+    std::atomic<bool> run{true}, overlay{false}, paused{false};
+    std::atomic<int> fps{0};
+    bool visible() const { return !paused && (!gameActive() || overlay); }
     std::atomic<uint32_t> target{0};   // (monitores: el que muestra; «Cambiar de monitor» lo cambia)
     VideoEncoder *enc = nullptr;
     Enc pooled;
@@ -148,10 +159,13 @@ static void windowLoop(uint32_t sid, std::shared_ptr<WinStream> st) {
     std::vector<uint8_t> crop, scaled, nv;
     uint64_t last = 0;
     logmsg("[windows] Showing window %u in the Quest", sid);
+    bool suspended=false;
     while (st->run && questConnected()) {
+        if (!st->visible()) { suspended=true; Sleep(30); continue; }
+        if (suspended) { st->enc->requestKey(); suspended=false; }
         Settings s;
         { std::lock_guard<std::mutex> g(g_setLock); s = g_set; }
-        int fps = streamUnseen(sid) ? 4 : std::min(s.deskFps, 30);
+        int fps = windowRate(sid, std::min(s.deskFps, 30));
         uint64_t now = nowNs();
         if (now - last < 1000000000ull / (uint64_t)fps) { Sleep(2); continue; }
         last = now;
@@ -219,7 +233,29 @@ static void windowLoop(uint32_t sid, std::shared_ptr<WinStream> st) {
     finished(sid, st);
 }
 
-void winOpen(uint32_t sid, bool on) {
+void winReset() {
+    std::lock_guard<std::mutex> lock(streamsLock);
+    for (auto &it:g_streams) it.second->run=false;
+    g_streams.clear();
+}
+void winControl(uint32_t sid, const std::string &cmd, int fps) {
+    std::lock_guard<std::mutex> lock(streamsLock);
+    auto it=g_streams.find(sid);
+    if (it==g_streams.end()) return;
+    auto &st=*it->second;
+    if (cmd=="winpause") { st.overlay=false; st.paused=true; }
+    if (cmd=="winkey") st.enc->requestKey();
+    if (cmd=="winfps" && (fps==0 || fps==15 || fps==30 || fps==60)) st.fps=fps;
+}
+int windowRate(uint32_t sid,int fallback) {
+    if (streamUnseen(sid)) return 4;
+    std::lock_guard<std::mutex> lock(streamsLock);
+    auto it=g_streams.find(sid);
+    int fps=it==g_streams.end()?0:it->second->fps.load();
+    if (!fps) fps=fallback;
+    return gameActive()?std::min(fps,30):fps;
+}
+void winOpen(uint32_t sid, bool on, bool overlay) {
     std::shared_ptr<WinStream> st;
     {
         std::lock_guard<std::mutex> g(streamsLock);
@@ -228,9 +264,10 @@ void winOpen(uint32_t sid, bool on) {
             if (it != g_streams.end()) { it->second->run = false; g_streams.erase(it); logmsg("[windows] Stopped showing %u", sid); }
             return;
         }
-        if (it != g_streams.end()) { it->second->enc->requestKey(); return; }   // (ya se manda: una imagen completa)
+        if (it != g_streams.end()) { it->second->overlay=overlay; it->second->paused=false; it->second->enc->requestKey(); return; }   // (ya se manda: una imagen completa)
         if (!isDisplay(sid) && !hwndOf(sid)) return;
         st = std::make_shared<WinStream>();
+        st->overlay=overlay;
         st->target = sid;
         st->pooled = takeEncoder(sid);
         st->enc = st->pooled.enc;
@@ -244,7 +281,7 @@ void winOpen(uint32_t sid, bool on) {
             DisplayCapture c;
             c.sid = sid;
             c.enc = st->enc;
-            c.want = [st, virt] { return st->run && questConnected() && (!virt || vmonDisplayId()); };
+            c.want = [st, virt] { return st->run && st->visible() && questConnected() && (!virt || vmonDisplayId()); };
             c.stop = [st] { return !st->run || !questConnected(); };
             c.target = [st, virt] { return virt ? vmonDisplayId() : (uint32_t)st->target; };
             displayCaptureLoop(c);

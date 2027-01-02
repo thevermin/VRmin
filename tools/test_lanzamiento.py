@@ -63,3 +63,29 @@ assert v.resolver_juego(A,dict(det,exe='X/Binaries/Win64/X-Win64-Shipping.exe'))
 (Path(v.PERFILES)).mkdir(parents=True); (Path(v.PERFILES)/'546560.json').write_text(json.dumps({'exe':'game/bin/win64/hlvrcfg.exe'}))
 r=v.resolver_juego(A,det); assert r['exe'].endswith('hlvrcfg.exe') and r['args']==['-novid','+name','a b']
 print('Abrir directo como Steam: ejecutable, argumentos y opciones de inicio OK')
+
+# VRChat must go through Steam's official launcher even in SteamVR mode.
+chat=dict(A,id='438100',nombre='VRChat')
+r=v.resolver_juego(chat,dict(det,exe='VRChat.exe',motor='unity'))
+assert r['runtime']=='steamvr' and r['lanzar']=='steam' and not r['args'],r
+assert 'Easy Anti-Cheat' in r['nota']
+
+# A missing driver or old Vulkan support must never redirect these titles.
+v.driver_steamvr_listo=v.steamvr_instalado=v.vulkan_steamvr_listo=lambda: False
+hl=dict(A,id="658920",nombre="HL2 VR")
+for title in (hl,chat):
+    r=v.resolver_juego(title,dict(det,solo_vulkan=True))
+    assert r["runtime"]=="steamvr" and r["avisos"],r
+wk=Path(v.STEAMAPPS)/"workshop"
+wk.mkdir(parents=True,exist_ok=True)
+(wk/"appworkshop_658920.acf").write_text('"WorkshopItemsInstalled" { "42" { "size" "14748566821" } } "WorkshopItemDetails" { "43" { "size" "10" } }')
+before=v.workshop_faltante("658920")
+assert len(before)==1 and "14.75 GB" in before[0] and before[0].endswith("id=42")
+(wk/"content/658920/42").mkdir(parents=True)
+assert v.workshop_faltante("658920")==before
+(wk/"content/658920/42/test.vpk").write_bytes(b"ok")
+assert not v.workshop_faltante("658920")
+print("SteamVR y diagnóstico de Workshop OK")
+for title in (hl,chat):
+    (Path(v.PERFILES)/(title["id"]+".json")).write_text(json.dumps({"runtime":"openvr"}))
+    assert v.resolver_juego(title,det)["runtime"]=="steamvr"

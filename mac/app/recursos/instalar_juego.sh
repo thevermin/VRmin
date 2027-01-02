@@ -21,7 +21,7 @@ if [ "$QUE" = install ]; then
     fi
   done < <("$PY" "$RES/vrjuegos.py" bibliotecas)
   # Dónde: la carpeta de Steam de VRmin, u otra que se elige en VRmin Host (los de GameHub no se tocan)
-  LIB="$STEAMLIB"
+  LIB="$STEAMLIB"; nueva=0
   if [ -n "$DONDE" ]; then
     case "$DONDE" in *"/GameHub"|*"/GameHub/"*) say "Esa es la carpeta de GameHub: elegí otra." "That's GameHub's folder: choose another one."; exit 1;; esac
     [ -d "$DONDE" ] && [ -w "$DONDE" ] || { say "No se puede escribir en $DONDE." "Can't write to $DONDE."; exit 1; }
@@ -36,7 +36,7 @@ if [ "$QUE" = install ]; then
         bash "$RES/cerrar.sh" > /dev/null
       fi
       "$PY" "$RES/vrjuegos.py" agregar_biblioteca "$DONDE" || { say "No se pudo sumar $DONDE a Steam." "Couldn't add $DONDE to Steam."; exit 1; }
-      say "$DONDE ahora es una carpeta de juegos de Steam." "$DONDE is now a Steam game folder."
+      nueva=1; touch "$P/.biblioteca_nueva"   # (más abajo se mira si Steam se la quedó)
     fi
   fi
   if es_tuyo "$ID" && ! ps -axo command= | grep -qi '[s]teamapps.common'; then
@@ -49,6 +49,18 @@ if [ "$QUE" = install ]; then
       bash "$RES/cerrar.sh" > /dev/null
     fi
     bash "$RES/abrir_steam.sh" || exit 1
+    # Carpeta nueva: Steam rehace su lista al abrirse, y saca las que no puede usar. Se espera a eso antes de decir que baja
+    if [ "$nueva" = 1 ]; then
+      for i in $(seq 1 60); do [ "$STEAMLIB/libraryfolders.vdf" -nt "$P/.biblioteca_nueva" ] && break; sleep 2; done
+      rm -f "$P/.biblioteca_nueva"
+      if ! "$PY" "$RES/vrjuegos.py" bibliotecas | grep -qixF "$LIB"; then
+        rm -f "$LIB/appmanifest_$ID.acf"
+        say "Steam no pudo usar $DONDE. Mirá que VRmin Host tenga permiso para el disco (Ajustes del Sistema > Privacidad y seguridad > Archivos y carpetas) y que el disco sea APFS." \
+            "Steam couldn't use $DONDE. Check that VRmin Host may use the drive (System Settings > Privacy & Security > Files and Folders) and that the drive is APFS."
+        exit 1
+      fi
+      say "$DONDE ahora es una carpeta de juegos de Steam." "$DONDE is now a Steam game folder."
+    fi
     say "Bajando $NOMBRE: el avance se ve en la barra de abajo (empieza cuando Steam termina de abrir)." \
         "Downloading $NOMBRE: you can follow it in the bar at the bottom (it starts once Steam finishes opening)."
     exit 0
@@ -63,7 +75,10 @@ if ! steam_abierto; then
 fi
 WINEDEBUG=-all "$WINE" "C:\\Program Files (x86)\\Steam\\steam.exe" "steam://$QUE/$ID" >/dev/null 2>&1 < /dev/null &
 disown
-if [ "$QUE" = uninstall ]; then
+if [ "$QUE" = validate ]; then
+  say "Steam está revisando los archivos de $NOMBRE. Lo que falte se baja solo, y se ve en la barra de abajo." \
+      "Steam is checking $NOMBRE's files. Anything missing downloads by itself, and shows in the bar at the bottom."
+elif [ "$QUE" = uninstall ]; then
   say "Steam pregunta en la Mac si desinstalar $NOMBRE." "Steam asks on the Mac whether to uninstall $NOMBRE."
 else
   # Biblioteca de VRmin: de Steam solo queda a la vista la ventanita de instalar (o la de comprar); si además se abre

@@ -127,9 +127,10 @@ void main(){
         }
     }
     c=clamp(c,0.,1.);
+    c=soften(c);
     color=vec4(linearOutput?pow(c,vec3(2.2)):c,1.);
 })";
-        GLuint v=compileShader(GL_VERTEX_SHADER,vs),f=compileShader(GL_FRAGMENT_SHADER,fs);
+        GLuint v=compileShader(GL_VERTEX_SHADER,vs),f=compileShader(GL_FRAGMENT_SHADER,withSoft(fs,"out vec4 color;").c_str());
         m.prog=glCreateProgram();
         glAttachShader(m.prog,v); glAttachShader(m.prog,f); glLinkProgram(m.prog);
         glDeleteShader(v); glDeleteShader(f);

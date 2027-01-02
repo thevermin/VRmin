@@ -13,6 +13,29 @@
 static std::mutex vmLock;
 static bool g_active = false, g_inVR = false, g_onMon = false;   // (g_onMon: el mouse está en el monitor virtual)
 static double g_push = 0;
+struct DragSource { HWND window=nullptr; RECT bounds{}; POINT start{}; DWORD process=0; };
+static DragSource drag;
+static void beginDrag(POINT p) {
+    drag={};
+    HWND h=GetAncestor(WindowFromPoint(p),GA_ROOT);
+    RECT r;
+    DWORD pid=0;
+    if (!h || !GetWindowThreadProcessId(h,&pid) || pid==GetCurrentProcessId() ||
+        !GetWindowRect(h,&r) || p.y<r.top || p.y>r.top+GetSystemMetrics(SM_CYCAPTION)*2+12) return;
+    drag={h,r,p,pid};
+}
+static bool draggingWindow() {
+    GUITHREADINFO info{}; info.cbSize=sizeof info;
+    RECT r;
+    DWORD pid=0;
+    if (!drag.window || !(GetAsyncKeyState(VK_LBUTTON)&0x8000) ||
+        !GetGUIThreadInfo(0,&info) || !(info.flags&GUI_INMOVESIZE) || info.hwndMoveSize!=drag.window ||
+        !GetWindowThreadProcessId(drag.window,&pid) || pid!=drag.process || !GetWindowRect(drag.window,&r)) return false;
+    // Exclude a resize from the top border.
+    return r.right-r.left==drag.bounds.right-drag.bounds.left &&
+           r.bottom-r.top==drag.bounds.bottom-drag.bounds.top;
+}
+
 static float g_pendX = 0, g_pendY = 0;
 static int g_moved = 0;
 static HHOOK g_mHook = nullptr, g_kHook = nullptr;
@@ -110,6 +133,22 @@ static void rawMove(long dx, long dy) {
     g_push += along;
     if (g_push < (bottom ? 70 : 40)) return;
     g_push = 0;
+    bool held=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
+    if (held) {
+        if (mon || !draggingWindow()) return;
+        auto info=windowForTear(drag.window);
+        if (info.t!=Json::Obj) return;
+        auto original=drag.bounds;
+        const int width=std::max(1L,original.right-original.left);
+        info.set("grabX",int(1000.*(drag.start.x-original.left)/width)).set("sh",(int)(b.bottom-b.top));
+        if (!PostMessageW(drag.window,WM_CANCELMODE,0,0)) return;
+        SetWindowPos(drag.window,nullptr,original.left,original.top,0,0,SWP_ASYNCWINDOWPOS|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        drag={};
+        enterVR(b,p,false);
+        questSendText("{\"type\":\"vmouse\",\"btn\":1,\"down\":true}");
+        questSendText(info.dump());
+        return;
+    }
     enterVR(b, p, mon);
 }
 
@@ -119,6 +158,8 @@ static LRESULT CALLBACK mouseHook(int code, WPARAM w, LPARAM l) {
         bool active, inVR, mon;
         { std::lock_guard<std::mutex> g(vmLock); active = g_active; inVR = g_inVR; mon = g_onMon; }
         const MSLLHOOKSTRUCT *m = (const MSLLHOOKSTRUCT *)l;
+        if (w==WM_LBUTTONUP) drag={};
+        if (active && !inVR && w==WM_LBUTTONDOWN && !(m->flags & LLMHF_INJECTED)) beginDrag(m->pt);
         if (active && inVR && !(m->flags & LLMHF_INJECTED)) {
             switch (w) {
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP: {

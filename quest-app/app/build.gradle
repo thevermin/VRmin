@@ -17,8 +17,8 @@ android {
         manifestPlaceholders = [vrminName: laboratorio ? 'VRminOS Lab' : 'VRmin']
         minSdk 29
         targetSdk 34   // (la tienda de Meta lo pide para las apps creadas desde marzo de 2026)
-        versionCode 167
-        versionName '1.67'
+        versionCode 168
+        versionName '1.68'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared' } }
         // App ID de la tienda (Developer Dashboard → Development → API). Vacío = sin verificar la compra (versiones de prueba)
@@ -53,7 +53,7 @@ android {
     // Los espacios que se bajan (tools/espacios/empaquetar.py): la app publicada no los trae; la de Lab, sí
     if (!laboratorio) tasks.configureEach { t ->
         if (t.name ==~ /merge.*Assets/) t.doLast {
-            delete fileTree(t.outputDir) { include 'panos/cueva*', 'panos/ciudad*', 'panos/siroco.*', 'panos/siroco_cerca*', 'panos/siroco_horizonte', 'panos/siroco_lejos*', 'panos/orbita*', 'panos/estudio*' }
+            delete fileTree(t.outputDir) { include 'panos/cueva*', 'panos/ciudad*', 'panos/siroco.*', 'panos/siroco_cerca*', 'panos/siroco_horizonte', 'panos/siroco_lejos*', 'panos/orbita*', 'panos/estudio*', 'panos/tren*' }
         }
     }
     applicationVariants.all { v ->

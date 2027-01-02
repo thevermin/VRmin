@@ -13,11 +13,17 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 #include "json.h"
 
 #define VRMIN_WIN_VERSION "0.6"
+#ifdef VRMIN_LAB
+#define VRMIN_ANDROID_ID L"com.vrmin.app.lab"
+#else
+#define VRMIN_ANDROID_ID L"com.vrmin.app"
+#endif
 
 // ---------- Textos y registro ----------
 extern bool IDIOMA_ES;
@@ -41,6 +47,8 @@ struct Settings {
     std::string deskAudio = "mac";
     std::string mic = "pc";             // micrófono de los juegos: "pc" (el de Windows) o "quest" (el del visor, por VB-CABLE)
     std::string lang;                   // idioma de la ventana: "es", "en" o "" (el de Windows)
+    Json liveVR=Json::object();
+    bool adaptive=true;
     bool keepAwake = true;              // no suspender la PC mientras el Quest la usa
     bool beta = false;                  // recibir también las versiones beta
     bool recQuest = true;               // al grabar, también el visor (si está por cable con adb)
@@ -79,16 +87,33 @@ void applySettings();                   // recalcula g_run, rearma el codificado
 // ---------- Conexión con el Quest ----------
 void questStart();
 bool questConnected();
-void questSend(std::vector<uint8_t> &&p);       // [tipo][...] (el largo lo agrega)
-void questSendText(const std::string &json);
+uint64_t questSession();
+void fileServer();
+void sendFile();
+bool sendFiles(const std::vector<std::wstring>& files,uint64_t session);
+void receiveFile(const Json &m);
+void musicRequest(const Json &m);
+void photosRequest(const Json &m);
+void photosFolder();
+bool photoDepth(const std::vector<uint8_t>&,int,int,std::vector<uint8_t>&,int&,int&,uint64_t);
+void notesRequest(const Json &m);
+void questSend(std::vector<uint8_t> &&p,uint64_t session=0);       // [tipo][...] (el largo lo agrega)
+void questSendText(const std::string &json,uint64_t session=0);
 void questRequestKey();                         // pedir un cuadro completo del juego
 extern std::atomic<int> g_pairCode;             // código para emparejar que se muestra en la ventana (-1: ninguno)
 extern std::atomic<bool> g_questWifi;
 extern std::string g_questName;
 
 // ---------- Conexión con el juego (el runtime de OpenXR) ----------
+int gameBitrate(int cap);
+void sampleGame(int fps,int drops,double encodeMs,bool congested);
+void addLinkStats(Json &o);
 void gameStart();
 void gameSendLine(const std::string &line);
+bool steamDriverConnected();
+uint64_t latestRealFrame();
+uint64_t latestEncodedFrame();
+uint64_t latestSentFrame();
 bool gameActive();                               // llegó un cuadro del juego hace menos de medio segundo
 void gameConfigChanged();                        // mandar la línea config nueva al juego
 void gameQualityChanged();                       // rearmar lo que procesa los cuadros
@@ -114,7 +139,7 @@ public:
     VideoEncoder(const char *name, Out out) : name_(name), out_(std::move(out)) {}
     ~VideoEncoder();
     // nv12: w*h + w*h/2 bytes. tag: lo que vuelve con el cuadro codificado. No bloquea: si está ocupado, descarta.
-    bool encode(const uint8_t *nv12, int w, int h, int fps, int bitrate, bool hevc, bool forceKey, uint64_t tag);
+    bool encode(const uint8_t *nv12, int w, int h, int fps, int bitrate, bool hevc, bool forceKey, uint64_t tag, std::shared_ptr<struct GpuFrame> gpu={});
     void requestKey() { key_ = true; }
     void setBitrate(int b);
     bool busy() const { return pending_.load() >= 2; }
@@ -122,7 +147,6 @@ public:
     void reset();
     struct Impl;
 private:
-    Impl *impl_ = nullptr;
     std::mutex lock_;
     std::string name_;
     Out out_;
@@ -142,6 +166,8 @@ void warpEyes(const uint8_t *src, int ew, int eh, bool rgba, const Stream &st, s
 
 // ---------- Escritorio, mouse y teclado ----------
 void deskStart();
+void deskFx(const Json &values);
+bool deskRelief(const std::vector<uint8_t>&,int,int);
 void deskSetOn(bool on);
 bool deskOn();
 void deskRequestKey();
@@ -162,8 +188,15 @@ bool streamUnseen(uint32_t id);   // esa pantalla (0: la principal) no se ve en 
 void mouseAt(const RECT &r, float u, float v, const Json &down, float scroll);   // el mouse del Quest en ese rectángulo de la pantalla
 
 // ---------- Ventanas sueltas (windows.cpp): cada ventana o monitor de la PC en su propia pantalla del Quest ----------
+Json windowForTear(HWND window);
 Json windowsListJson();                                  // [{id, app, title, w, h}]
-void winOpen(uint32_t sid, bool on);
+void winOpen(uint32_t sid, bool on, bool overlay=false);
+void winReset();
+void winRefresh();
+void winControl(uint32_t sid, const std::string &cmd, int fps);
+int windowRate(uint32_t sid,int fallback);
+int pcVolume(float level=-1);
+void liveSetting(const std::string &key, bool value);
 void winMouse(uint32_t sid, float u, float v, const Json &down, float scroll);
 void winResize(uint32_t sid, int qw, int qh);
 void winSwap(uint32_t sid, uint32_t to);
@@ -193,14 +226,20 @@ std::vector<GameEntry> gamesList();
 void gamesLaunch(const std::string &id);
 void gamesQuit();
 std::string gamesRunningName();
+std::string pendingGameDir();
+void addEncoderStats(Json &o);
+void startGpuTest();
+int gpuTestState();
 Json gamesLaunchingInfo(bool active);
 std::string gamesStatus();
 bool gamesBusy();
 
 // ---------- Preparar Windows: runtime de OpenXR y OpenComposite ----------
+std::wstring steamVRRoot();
+void steamReady(bool on);
 struct SetupState { bool runtimeOk = false; bool ocOk = false; std::string runtimeNow; std::string msg; };
 SetupState setupCheck();
-bool setupActivate();          // pide permiso de administrador una vez (OpenXR) y activa OpenComposite
+bool setupActivate();
 bool setupRestoreSteamVR();    // deja SteamVR como estaba
 void setupOnExit();
 
@@ -214,6 +253,9 @@ std::wstring adbPath();
 std::string runCapture(const std::wstring &exe, const std::wstring &args, int timeoutMs, int *code);
 bool sentinelOn();
 void sentinelSet(bool on);
+void closeTracking();
+void configureHeadset(const std::string &model);
+void syncSteamVR();
 void sentinelSay(const std::string &code);
 void sentinelPose();
 bool sentinelFrame(const uint8_t *src, bool rgba, int ew, int eh);   // true: también va al visor
@@ -255,6 +297,9 @@ std::string vmouseProblem();                  // (para el visor, si no se pudo)
 
 // ---------- Monitor virtual (vmonitor.cpp, con Virtual Display Driver) ----------
 static const uint32_t VMON_SID = 0x7FFF0002;   // la ventana del Quest del monitor virtual (como en la Mac)
+void wideSet(double aspect);
+double wideAspect();
+std::string wideError();
 void vmonStart();
 void vmonCleanup();                           // (al cerrar) sacarlo del escritorio si lo puso VRmin
 void vmonSet(bool on);

@@ -415,9 +415,10 @@ void main() {
         }
     }
     c = clamp(c,0.,1.);
+    c = soften(c);
     color = vec4(linearOutput ? c*c : c,1.);
 })";
-        GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, fs);
+        GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, withSoft(fs,"uniform bool bakeSky").c_str());
         a.program = glCreateProgram();
         glAttachShader(a.program,v); glAttachShader(a.program,f);
         glLinkProgram(a.program);

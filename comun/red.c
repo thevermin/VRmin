@@ -1,14 +1,23 @@
 #include "red.h"
 #include <errno.h>
 #include <fcntl.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <io.h>
+#define fsync _commit
+#else
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/socket.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -28,9 +37,11 @@
 #endif
 #define MAXFD 4096
 
+#ifndef _WIN32
 typedef struct { mbedtls_ssl_context ssl; pthread_mutex_t traba; int fd; } Canal;
 static Canal *canales[MAXFD];
 static pthread_mutex_t trabaCanales = PTHREAD_MUTEX_INITIALIZER;
+#endif
 static pthread_mutex_t trabaRng = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t una = PTHREAD_ONCE_INIT;
 static mbedtls_entropy_context entropia;
@@ -70,13 +81,18 @@ static void hex(const mbedtls_x509_crt *c, char huella[RED_HUELLA]) {
 }
 
 /* Clave P-256 y certificado, en un archivo que solo puede leer el usuario */
-static int crear(const char *archivo) {
+static int crear(const red_path *archivo) {
     mbedtls_pk_context k; mbedtls_x509write_cert w;
     mbedtls_pk_init(&k); mbedtls_x509write_crt_init(&w);
     unsigned char serie[16], pemK[1024], pemC[2048];
     int r = -1, fd = -1;
+#ifdef _WIN32
+    wchar_t nuevo[MAX_PATH + 16];
+    if (swprintf(nuevo, MAX_PATH + 16, L"%ls.nuevo", archivo) < 0) goto fin;
+#else
     char nuevo[1024];
     if (snprintf(nuevo, sizeof nuevo, "%s.nuevo", archivo) >= (int)sizeof nuevo) goto fin;
+#endif
     if (mbedtls_pk_setup(&k, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) ||
         mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(k), azar, &rng) || azar(&rng, serie, sizeof serie)) goto fin;
     serie[0] = (serie[0] & 0x7f) | 1;
@@ -88,13 +104,22 @@ static int crear(const char *archivo) {
         mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20991231235959") ||
         mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) ||
         mbedtls_x509write_crt_pem(&w, pemC, sizeof pemC, azar, &rng) || mbedtls_pk_write_key_pem(&k, pemK, sizeof pemK)) goto fin;
+#ifdef _WIN32
+    _wunlink(nuevo);
+    fd = _wopen(nuevo, O_CREAT | O_EXCL | O_WRONLY | O_BINARY, _S_IREAD | _S_IWRITE);
+#else
     unlink(nuevo);
     fd = open(nuevo, O_CREAT | O_EXCL | O_WRONLY, 0600);
+#endif
     if (fd < 0) goto fin;
     size_t a = strlen((char *)pemK), b = strlen((char *)pemC);
     if (write(fd, pemK, a) != (ssize_t)a || write(fd, pemC, b) != (ssize_t)b || fsync(fd)) goto fin;
     close(fd); fd = -1;
+#ifdef _WIN32
+    r = _wrename(nuevo, archivo);
+#else
     r = rename(nuevo, archivo);
+#endif
 fin:
     if (fd >= 0) close(fd);
     memset(pemK, 0, sizeof pemK);
@@ -102,12 +127,17 @@ fin:
     return r;
 }
 
-int red_identidad(const char *archivo, char huella[RED_HUELLA]) {
+int red_identidad(const red_path *archivo, char huella[RED_HUELLA]) {
     pthread_once(&una, iniciar);
     if (!listo || conIdentidad) return -1;
     /* (solo si no existe: con uno que no se puede leer no se crea otro, porque los visores ya no reconocerían a esta Mac) */
+#ifdef _WIN32
+    if (_waccess(archivo, 0) != 0 && (errno != ENOENT || crear(archivo))) return -1;
+    FILE *f = _wfopen(archivo, L"rb");
+#else
     if (access(archivo, F_OK) != 0 && (errno != ENOENT || crear(archivo))) return -1;
     FILE *f = fopen(archivo, "rb");
+#endif
     if (!f) return -1;
     char pem[4096]; size_t n = fread(pem, 1, sizeof pem - 1, f); fclose(f); pem[n] = 0;
     int r = mbedtls_pk_parse_key(&clave, (unsigned char *)pem, n + 1, NULL, 0, azar, &rng) || mbedtls_x509_crt_parse(&cert, (unsigned char *)pem, n + 1)
@@ -119,6 +149,9 @@ int red_identidad(const char *archivo, char huella[RED_HUELLA]) {
     return 0;
 }
 
+#ifdef _WIN32
+const mbedtls_ssl_config *red_config_servidor(void) { return conIdentidad ? &confServidor : NULL; }
+#else
 static int64_t ahora(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 /* Espera a que se pueda leer o escribir. 1 sí · 0 se acabó el tiempo · -1 error (hasta: -1, sin límite) */
 static int esperar(int fd, short que, int64_t hasta) {
@@ -273,3 +306,5 @@ void red_cerrar(int fd) {
     }
     close(fd);
 }
+
+#endif

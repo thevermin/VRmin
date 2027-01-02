@@ -40,7 +40,7 @@ LOGC="$Q/openvr/logs/vrcompositor.txt"
 antes=$(stat -f %z "$LOGC" 2>/dev/null || echo 0)
 nuevo() { local s; s=$(stat -f %z "$LOGC" 2>/dev/null || echo 0)
   if [ "$s" -lt "$antes" ]; then cat "$LOGC"; else tail -c +$((antes + 1)) "$LOGC"; fi; }
-abrir_steamvr
+abrir_steamvr || exit 1
 [ $ya = 1 ] && exit 0
 # ¿Llega la imagen de SteamVR? Su pantalla (vrcompositor) necesita el DXMT de VRmin con búferes y texturas compartidos
 # (shared-buffer-handle, keyed-mutex…): con uno anterior se cierra al arrancar, una y otra vez, y en el visor no se ve

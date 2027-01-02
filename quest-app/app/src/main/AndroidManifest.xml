@@ -46,7 +46,7 @@
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s" />
         <!-- Al abrir la sala VR, la pantalla de carga del Quest muestra tu cuarto (no negro) si venías con passthrough -->
         <meta-data android:name="com.oculus.ossplash.background" android:value="passthrough-contextual" />
-        <meta-data android:name="com.oculus.handtracking.frequency" android:value="HIGH" />
+        <meta-data android:name="com.oculus.handtracking.frequency" android:value="LOW" />
         <meta-data android:name="com.oculus.handtracking.version" android:value="V2.0" />
 
         <!-- Ventana normal del Quest: lista de juegos y escritorio de la Mac -->

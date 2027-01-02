@@ -41,7 +41,7 @@ final class NotesApp {
         status.setText(readError || writeError ? tr("No se pudo guardar. Revisá el almacenamiento.","Save failed. Check storage.") :
             !sending.isEmpty()?tr("Esperando confirmación…","Waiting for confirmation…"):
             dirty?tr("Guardado local · Tocar para sincronizar","Saved locally · Tap to sync"):
-            Link.I.isConnected()?I18n.t("Sincronizadas con la Mac"):tr("Guardado en el visor","Saved on headset"));
+            Link.I.isConnected()?I18n.host("Sincronizadas con la Mac"):tr("Guardado en el visor","Saved on headset"));
     }
     void reconnect() {
         if(!closed && Link.I.isConnected()) Link.I.send("{\"type\":\"notes\",\"msg\":\"list\"}");
@@ -150,8 +150,8 @@ final class NotesApp {
         });
         side.addView(undo);
         if(readError) { editor.setEnabled(false); add.setEnabled(false); state(); return; }
-        if (Link.I.isConnected()) { status.setText(I18n.t("Buscando las notas de la Mac…")); Link.I.send("{\"type\":\"notes\",\"msg\":\"list\"}"); }
-        else status.setText(I18n.t("Conectá la Mac para ver sus notas."));
+        if (Link.I.isConnected()) { status.setText(I18n.host("Buscando las notas de la Mac…")); Link.I.send("{\"type\":\"notes\",\"msg\":\"list\"}"); }
+        else status.setText(I18n.host("Conectá la Mac para ver sus notas."));
     }
 
     /** Lo que contesta la Mac: sus notas (se suman o se actualizan), o que guardó una */
@@ -238,7 +238,7 @@ final class NotesApp {
             for (int i = 0; i < notes.length(); i++) if (notes.getJSONObject(i).optString("lid").equals(cur)) at = i;
             open(cur.isEmpty() ? newestIndex() : at);
             state();
-        } catch (Exception e) { status.setText(I18n.t("No se pudieron leer las notas de la Mac.")); }
+        } catch (Exception e) { status.setText(I18n.host("No se pudieron leer las notas de la Mac.")); }
     }
 
     private void pushCurrent() {

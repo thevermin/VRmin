@@ -4,9 +4,9 @@ from pathlib import Path
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from astc import decode as unpack
-from luz import Light, uniforms, desk
+from luz import LOOK, Light, uniforms, desk
 cpp=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/cpp'
-G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'ciudad_glsl.h').read_text()+(cpp/'cueva_glsl.h').read_text(),re.S)); V='#version 300 es\n'
+G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',(cpp/'ciudad_glsl.h').read_text()+(cpp/'cueva_glsl.h').read_text(),re.S)); V='#version 300 es\n'; G['CIUDAD_COMMON']=LOOK+G['CIUDAD_COMMON']
 UNITS=dict(sunMap=0,neonMap=1,signMap=2,grainMap=3,envMap=4,mirror0=5,mirror1=6,materiaMap=7)
 FACES=[((0,0,-1),(0,-1,0),(1,0,0)),((0,0,1),(0,-1,0),(-1,0,0)),((1,0,0),(0,0,1),(0,1,0)),((1,0,0),(0,0,-1),(0,-1,0)),((1,0,0),(0,-1,0),(0,0,1)),((-1,0,0),(0,-1,0),(0,0,-1))]
 def rnd(x):

@@ -44,12 +44,13 @@ static void updateAmbience(App &app,const XrView &view,bool on) {
     if(!started && volume>0) { started=true; std::thread(ambienceLoop,app.android->activity->assetManager).detach(); }
     if(!started) return;
     AmbienceScene s; s.place=g_env; s.volume=volume;
-    const float fx=app.fwd[0],fz=app.fwd[2]; float m[9]; quatToMat(view.pose.orientation,m);
+    float ax,az,fx,fz; placeFrame(app,g_env,ax,az,fx,fz); float m[9]; quatToMat(view.pose.orientation,m);
     auto local=[&](float x,float y,float z,float *o) { o[0]=-fz*x+fx*z; o[1]=y; o[2]=fx*x+fz*z; };
-    local(app.headPos[0]-app.anc[0],app.headPos[1]+(app.stageSpace?0.f:1.6f),app.headPos[2]-app.anc[2],s.at);
+    local(app.headPos[0]-ax,app.headPos[1]+(app.stageSpace?0.f:1.6f),app.headPos[2]-az,s.at);
     local(m[0],m[1],m[2],s.right); local(-m[6],-m[7],-m[8],s.ahead);
-    const float minute=g_env==CITY?app.ciudad.clock.value:g_env==CAVE?app.cueva.clock.value:g_env==SIROCO?app.siroco.clock.value:g_env==STUDIO?app.studio.clock.value:app.clock.value;
+    const float minute=g_env==CITY?app.ciudad.clock.value:g_env==CAVE?app.cueva.clock.value:g_env==SIROCO?app.siroco.clock.value:g_env==STUDIO?app.studio.clock.value:g_env==TRAIN?app.train.clock.value:app.clock.value;
     if(g_env==STUDIO) s.rain=app.studio.sun.at("now",0);
+    if(g_env==TRAIN) { s.rain=app.train.sun.at("now",0); s.go=app.train.speed; }
     const float high=std::clamp((cosf((minute-720)*float(M_PI/720))+.08f)/.30f,0.f,1.f); s.day=high*high*(3-2*high);
     if(g_env==CITY) {
         for(int i=0;i<AMB_CARS;i++) { s.car[i].id=app.ciudad.heard[i].id; std::copy_n(app.ciudad.heard[i].at,3,s.car[i].at); }

@@ -115,10 +115,16 @@ body { padding: 0; }
 .seg { align-self: flex-start; }
 .fixrow { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 16px; background: rgba(230,168,74,.1); }
 </style>
+<style>
+#fileDrop {position:fixed;z-index:9999;inset:auto 10% 28px;pointer-events:none;
+ padding:18px;border-radius:22px;background:#231f19f5;color:#fff;text-align:center;
+ border:1px solid #ffb342;box-shadow:0 10px 30px #0004}
+</style>
 </head>
 <body>
 <div id="app"></div>
 <div id="layer"></div>
+<div id="fileDrop" role="status" hidden></div>
 <script>
 // ---------- Puente con VRmin Host (C++) ----------
 const call = (cmd, arg) => (window.vrmin ? window.vrmin(cmd, arg === undefined ? null : arg) : Promise.resolve(null));
@@ -127,6 +133,50 @@ let es = navigator.language.startsWith("es");
 let lin = false;         // VRmin Host para Linux (state.os): sin lo que es solo de Windows
 const t = (a, b) => (es ? a : b);
 const h = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function gpuMessage(result) {
+  switch(result) {
+    case 1: return t("Compartiendo texturas…","Sharing textures…");
+    case 2: return t("Verificando color y ojos…","Checking colors and eyes…");
+    case 3: return t("Probando el codificador…","Testing encoder…");
+    case 4: return t("D3D11 · Imagen y codificación correctas","D3D11 · Image and encoding passed");
+    case -1: return t("Falló el intercambio D3D11 o el shader","D3D11 sharing or shader failed");
+    case -2: return t("Falló la conversión de color o estéreo","Color or stereo conversion failed");
+    case -3: return t("El codificador no produjo video por GPU","No GPU encoder output");
+    default: return t("Video de juegos · Sin abrir SteamVR","Game video · No SteamVR needed");
+  }
+}
+const bridge=window.chrome?.webview;
+if (bridge) {
+  const panel=document.getElementById("fileDrop");
+  let timer;
+  function notice(text,ms) {
+    clearTimeout(timer);
+    panel.textContent=text;
+    panel.hidden=false;
+    timer=setTimeout(()=>panel.hidden=true,ms);
+  }
+  document.addEventListener("dragover",e=>{
+    e.preventDefault();
+    const ok=S?.quest?.connected && bridge.postMessageWithAdditionalObjects;
+    e.dataTransfer.dropEffect=ok?"copy":"none";
+    notice(!S?.quest?.connected?t("Conectá el Quest","Connect your Quest"):ok?
+      t("Soltá hasta 16 archivos para enviarlos al Quest","Drop up to 16 files to send to Quest"):
+      t("Usá Enviar archivo","Use Send file"),600);
+  });
+  document.addEventListener("drop",e=>{
+    e.preventDefault();
+    const files=Array.from(e.dataTransfer.files);
+    if(!S?.quest?.connected || !files.length || files.length>16 || !bridge.postMessageWithAdditionalObjects)
+      return notice(t("Revisá la conexión y elegí de 1 a 16 archivos","Check the connection and select 1–16 files"),3200);
+    notice(t("Sin confirmación. Revisá Archivos en el Quest","Awaiting confirmation. Check Files on Quest"),3800);
+    try { bridge.postMessageWithAdditionalObjects({action:"files"},files); }
+    catch { notice(t("Usá Enviar archivo","Use Send file"),3200); }
+  });
+  bridge.addEventListener("message",e=>{
+    if(e.data==="files-offered") notice(t("Solicitud enviada al Quest","Transfer requested on Quest"),2200);
+    if(e.data==="files-error") notice(t("Elegí archivos locales de hasta 8 GB, sin carpetas","Select local files up to 8 GB each, without folders"),3500);
+  });
+}
 const I = {
   gear: '<svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
   help: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h0"/></svg>',
@@ -199,11 +249,12 @@ function render() {
   const nav = (id, icon, name) => `<button class="nav ${tab === id ? "sel" : ""}" data-tab="${id}">${icon}<span>${name}</span></button>`;
   const side = `<nav class="side">
     <div class="logo"><span>VR<span class="thin">min</span></span><span class="host">Host</span></div>
-    <div class="tiny ver">v${h(S.version)} · ${lin ? "Linux" : "Windows"}</div>
+    <div class="tiny ver">v${h(S.version)}${S.upd.lab ? " Lab" : ""} · ${lin ? "Linux" : "Windows"}</div>
     ${nav("inicio", I.home, t("Inicio", "Home"))}
     ${nav("juegos", I.pad, t("Juegos", "Games"))}
     ${nav("ajustes", I.gear, t("Ajustes", "Settings"))}
     <span class="grow"></span>
+    ${S.launchError ? `<div class="small">${h(S.launchError)}</div>` : ""}
     ${S.busy ? `<div class="small ell busy">${h(S.busy)}</div>` : ""}
     ${S.upd.busy ? `<div class="small ell amber busy">${h(S.upd.busy)}</div>` : ""}
     ${S.upd.host && !S.upd.busy ? `<button class="pill primary" style="margin-bottom:6px" data-act="updateHost" title="${t("Se baja, VRmin Host se cierra y se abre la versión nueva", "It downloads, VRmin Host closes and the new version opens")}">${I.down} ${S.upd.hostBack ? t("Volver a la estable ", "Back to stable ") : t("Actualizar a ", "Update to ")}${h(S.upd.host)}</button>` : ""}
@@ -237,12 +288,12 @@ function render() {
         ${S.steam.running ? `<button class="pill" data-act="steamShow">${t("Mostrar", "Show")}</button><button class="pill" data-act="steamClose">${t("Cerrar", "Close")}</button>`
           : `<button class="pill primary" data-act="steamOpen">${t("Abrir", "Open")}</button>`}</div>
       <div class="row">${dot(true)}<div class="grow"><div class="b">${t("Juegos VR", "VR games")}</div>
-        <div class="small">${t("Usan VRmin en lugar de SteamVR mientras esta app esté abierta.", "They use VRmin instead of SteamVR while this app is open.")}</div></div>
-        <button class="pill" data-act="restore" title="${t("Deshace lo que VRmin cambió en Windows", "Undoes what VRmin changed in Windows")}">${t("Volver a SteamVR", "Back to SteamVR")}</button></div>`
+        <div class="small">${t("Driver de VRmin registrado en SteamVR.", "VRmin driver registered with SteamVR.")}</div></div>
+        <button class="pill" data-act="restore" title="${t("Deshace lo que VRmin cambió en Windows", "Undoes what VRmin changed in Windows")}">${t("Quitar driver", "Remove driver")}</button></div>`
     : `<div class="steps">
       ${steps(1, S.steam.installed, t("Steam para Windows", "Steam for Windows"), S.steam.installed ? t("Instalado", "Installed") : t("Sin instalar", "Not installed"),
         S.steam.installed ? "" : `<button class="pill primary" data-url="https://store.steampowered.com/about/">${t("Descargar", "Download")}</button>`)}
-      ${steps(2, ready, t("Preparar Windows para los juegos VR", "Set up Windows for VR games"), t("Windows pide permiso de administrador una vez", "Windows asks for administrator permission once"),
+      ${steps(2, ready, t("Preparar Windows para los juegos VR", "Set up Windows for VR games"), t("Instalá SteamVR y abrilo una vez. Cerralo antes de registrar el driver.", "Install and run SteamVR once. Close it before registering the driver."),
         ready ? "" : `<button class="pill primary" data-act="prepare" ${S.busy ? "disabled" : ""}>${t("Preparar", "Set up")}</button>`)}
       ${steps(3, S.steam.running && S.games.length > 0, t("Abrí Steam, iniciá sesión y bajá tus juegos", "Open Steam, sign in and download your games"), t("Aparecen acá y en el Quest", "They show up here and on the Quest"),
         S.steam.installed && !S.steam.running ? `<button class="pill" data-act="steamOpen">${t("Abrir Steam", "Open Steam")}</button>` : "")}
@@ -273,6 +324,7 @@ function render() {
     : C.state === "unauthorized" ? t("Tocá «Permitir» en el visor", "Tap \"Allow\" in the headset")
     : C.state !== "device" || v === "?" ? t("Conectá el Quest por cable USB-C para ver su versión", "Connect the Quest with the USB-C cable to see its version")
     : v === "" ? t("No está instalada en el visor", "Not installed on the headset")
+    : U.lab ? t(`VRmin Lab · versión ${v}`, `VRmin Lab · version ${v}`)
     : U.apkBack ? t(`Versión ${v} (beta) · estable: ${U.apk}`, `Version ${v} (beta) · stable: ${U.apk}`)
     : U.apkAction ? t(`Versión ${v} · hay una nueva: ${U.apk}`, `Version ${v} · there's a new one: ${U.apk}`) : t(`Versión ${v} · al día`, `Version ${v} · up to date`);
   const cable = `<div class="card"><h2>${I.cable} ${t("Visor por cable USB-C", "Headset over USB-C cable")}</h2>
@@ -283,10 +335,11 @@ function render() {
         : !C.adb ? `<button class="pill primary" data-act="cableInstall">${t("Instalar", "Install")}</button>`
         : adbOk && !S.sentinel ? `<button class="pill primary" data-act="sentinelStart" title="${t("Abre VRmin en el visor directo en el Modo Centinela, sin tocarlo. Después elegí un juego.", "Opens VRmin on the headset straight in Sentinel Mode, without touching it. Then pick a game.")}">${t("Empezar", "Start")}</button>` : ""}
     </div>
+    ${S.sentinel ? `<div class="row"><span class="grow">${t("Seguimiento de cabeza y muñecas","Head and wrist tracking")}</span><button class="pill" data-act="camera">${t("Cámara","Camera")}</button></div>` : ""}
     <div class="row">${dot(adbOk && v !== "?" && v !== "" && !U.apkAction, U.apkAction)}<div class="grow"><div class="b">${t("App del Quest", "Quest app")}</div>
       <div class="small">${h(appStatus)}</div></div>
       ${U.apkAction && !U.busy ? `<button class="pill primary" data-act="questApp" title="${U.apkBack ? t("Se desinstala la beta del visor y se instala la estable, por el cable USB-C. Los ajustes del visor vuelven a los de fábrica.", "The beta is uninstalled from the headset and the stable one installed, over the USB-C cable. The headset's settings go back to defaults.")
-        : t("Se instala por el cable USB-C, sin SideQuest. Tus ajustes del visor se conservan.", "It installs over the USB-C cable, without SideQuest. Your headset settings are kept.")}">${v === "" ? t("Instalar", "Install") : U.apkBack ? t("Volver a la estable", "Back to stable") : t("Actualizar", "Update")}</button>` : ""}
+        : t("Se instala por el cable USB-C, sin SideQuest. Tus ajustes del visor se conservan.", "It installs over the USB-C cable, without SideQuest. Your headset settings are kept.")}">${U.lab ? t("Instalar Lab","Install Lab") : v === "" ? t("Instalar", "Install") : U.apkBack ? t("Volver a la estable", "Back to stable") : t("Actualizar", "Update")}</button>` : ""}
     </div>
   </div>`;
 
@@ -399,9 +452,17 @@ function settingsBody() {
     <div class="card"><h2>${I.pc} ${t("Esta PC", "This PC")}</h2>
       <div class="row"><span class="grow">${es ? "Idioma" : "Language"}</span>${seg("lang", [["en", "English"], ["es", "Español"]], S.lang)}</div>
       ${lin ? "" : `${sw("openAtLogin", t("Abrir VRmin Host al iniciar Windows", "Open VRmin Host when Windows starts"), S.pc.openAtLogin)}
+      <div class="row"><span class="grow small">${h(gpuMessage(S.gpuTest))}</span>
+        <button data-act="gpuTest" class="pill" ${S.gpuBusy || (S.gpuTest>0 && S.gpuTest<4)?"disabled":""}>${t("Probar GPU","Test GPU")}</button></div>
+      ${sw("adaptive", t("Bitrate adaptativo","Adaptive bitrate"), S.adaptive !== false,t("Ajusta el video si se satura la red. Los Mbps elegidos son el máximo.","Adjusts video when the network is congested. Your Mbps setting is the ceiling."))}
+      ${sw("displayLock", "Display Lock", S.liveVR.displayLock !== false)}
+      ${sw("gameSgsr", "Snapdragon Game Super Resolution", !!S.liveVR.gameSgsr)}
+      ${sw("mixedHands", t("Manos y controles independientes","Independent hands and controllers"), !!S.liveVR.mixedHands)}
+      ${sw("gameCompanion", t("Panel de muñeca","Wrist panel"), !!S.liveVR.gameCompanion)}
       ${sw("keepAwake", t("No suspender mientras el Quest la usa", "Don't sleep while the Quest is using it"), S.pc.keepAwake)}
-      ${sw("beta", t("Recibir versiones beta", "Get beta versions"), S.upd.beta, t("Las versiones de prueba, antes que todos. Apagado: solo las estables.", "Test versions, before everyone else. Off: stable versions only."))}`}
-      <div class="row"><button class="pill" data-act="checkUpdates">${t("Buscar actualizaciones", "Check for updates")}</button><span class="tiny grow">${h(S.upd.msg || "")}</span></div>
+      ${S.upd.lab ? "" : sw("beta", t("Recibir versiones beta", "Get beta versions"), S.upd.beta, t("Las versiones de prueba, antes que todos. Apagado: solo las estables.", "Test versions, before everyone else. Off: stable versions only."))}`}
+      ${lin ? "" : `<div class="row"><button class="pill" data-act="photosFolder">${t("Carpeta de fotos","Photos folder")}</button><button class="pill" data-act="sendFile">${t("Enviar archivo al Quest","Send file to Quest")}</button></div>`}
+      <div class="row"><button class="pill" ${S.upd.lab ? "hidden" : ""} data-act="checkUpdates">${t("Buscar actualizaciones", "Check for updates")}</button><span class="tiny grow">${h(S.upd.msg || "")}</span></div>
       <div class="row"><span class="tiny grow ell">${h(S.dataDir)}</span><button class="pill" data-act="data">${t("Mostrar datos", "Show data")}</button></div>
       <div class="row"><span class="grow">${t("Quest emparejados con esta PC", "Quests paired with this PC")}</span><button class="pill" data-act="forget">${t("Olvidar todos", "Forget all")}</button></div>
     </div>
@@ -411,13 +472,13 @@ function settingsBody() {
 
 function advanced(scope, own, all) {
   const v = k => (own[k] !== undefined ? own[k] : all[k]);
-  const scale = Math.round((v("scale") || 1) * 100), fovk = Math.round((v("fovk") || 1) * 100);
+  const scale = Math.round((v("scale") || 1) * 1000)/10, fovk = Math.round((v("fovk") || 1) * 100);
   return `<div data-scope="${h(scope)}" class="col" style="gap:10px">
-    <div class="b">${t("Escala de render", "Render scale")}</div>${seg("scale", [50, 60, 70, 80, 90, 100].map(x => [x, x + " %"]), scale)}
+    <div class="b">${t("Escala de render", "Render scale")}</div>${seg("scale", Array.from(new Set([50,60,70,80,90,100,scale])).sort((a,b)=>a-b).map(x => [x, x + " %"]), scale)}
     <div class="tiny">${t("El juego dibuja menos píxeles y se agrandan antes de mandarlos: más cuadros por segundo.", "The game draws fewer pixels and they're scaled up before sending: more frames per second.")}</div>
     <div class="b">${t("Campo de visión", "Field of view")}</div>${seg("fovk", [80, 85, 90, 95, 100].map(x => [x, x + " %"]), fovk)}
     <div class="tiny">${t("Las esquinas casi no se ven por las lentes: si el juego no las dibuja, rinde más.", "The corners are barely visible through the lenses: if the game doesn't draw them, it runs faster.")}</div>
-    ${sw("auto", t("Escala automática", "Automatic scale"), !!v("auto"))}
+    ${sw("auto", t("Escala automática", "Automatic scale"), !!v("auto"),lin?"":t("Ajusta la escala para la próxima vez que abras el juego.","Adjusts scale the next time you start this game."))}
     ${sw("index", t("Emular controles de Valve Index", "Emulate Valve Index controllers"), !!v("index"))}
     ${sw("vive", t("Emular controles de HTC Vive", "Emulate HTC Vive controllers"), !!v("vive"), t("Para juegos hechos para los controles de Vive: el stick hace de trackpad", "For games made for Vive controllers: the stick works as the trackpad"))}
     <div class="tiny">${t("Hay que volver a abrir el juego para que se aplique.", "Reopen the game for it to apply.")}</div></div>`;
@@ -449,7 +510,7 @@ function gameSheet(id) {
 const TUTS = [
   { es: "Bienvenido a VRmin Host", en: "Welcome to VRmin Host", steps: [
     ["VRmin Host es la parte de la PC: le pasa al Quest tu pantalla y los juegos VR de Steam.", "VRmin Host is the PC side: it sends your screen and Steam VR games to the Quest."],
-    ["La primera vez, «Preparar» hace que los juegos VR usen VRmin en lugar de SteamVR (Windows pide permiso de administrador).", "The first time, \"Set up\" makes VR games use VRmin instead of SteamVR (Windows asks for administrator permission).", "win"],
+    ["Preparar registra el driver de VRmin en SteamVR. Para OpenXR seleccioná SteamVR en sus ajustes.", "Set up registers the VRmin driver in SteamVR. For OpenXR, select SteamVR in its settings.", "win"],
     ["En el Quest, abrí VRmin y elegí esta PC. No hace falta encender nada acá.", "On the Quest, open VRmin and pick this PC. Nothing to turn on here."],
     ["La primera vez aparece acá un código de 6 números: escribilo en el Quest.", "The first time, a 6-digit code shows up here: type it on the Quest."]] },
   { es: "Jugar un juego VR", en: "Playing a VR game", steps: [
@@ -470,7 +531,7 @@ const TUTS = [
   { es: "Si algo no anda", en: "If something isn't working", steps: [
     ["«Algo anda mal» (abajo de todo) junta los registros en un .zip para mandarlo en un Issue.", "\"Something's wrong\" (at the very bottom) puts the logs in a .zip to send in an Issue.", "win"],
     ["Sin sonido en el visor: revisá «Sonido de los juegos» en los ajustes.", "No sound in the headset: check \"Game sound\" in settings."],
-    ["«Volver a SteamVR» deja Windows como estaba antes de VRmin.", "\"Back to SteamVR\" puts Windows back the way it was before VRmin.", "win"]] },
+    ["Quitar driver elimina el registro de VRmin en SteamVR.", "Remove driver unregisters VRmin from SteamVR.", "win"]] },
 ];   // (win: solo en Windows)
 function helpSheet() {
   return `<div class="overlay" data-close="1"><div class="sheet">
@@ -544,7 +605,8 @@ document.addEventListener("change", e => {
   const k = e.target.dataset.sw;
   if (!k) return;
   const on = e.target.checked;
-  if (k === "openAtLogin" || k === "keepAwake" || k === "beta" || k === "recQuest") return act(() => call(k, on));
+  if (["displayLock","gameSgsr","mixedHands","gameCompanion"].includes(k)) return act(() => call("liveVR", {key:k,on}));
+  if (k === "adaptive" || k === "openAtLogin" || k === "keepAwake" || k === "beta" || k === "recQuest") return act(() => call(k, on));
   const scope = e.target.closest("[data-scope]").dataset.scope;
   const o = { scope, [k]: on };
   if (on && k === "index") o.vive = false;

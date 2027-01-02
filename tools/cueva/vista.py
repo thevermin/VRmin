@@ -6,7 +6,8 @@ root=Path(__file__).resolve().parents[2]/'quest-app/app/src/main/cpp/cueva_glsl.
 G=dict(re.findall(r'(\w+) = R"\((.*?)\)";',root.read_text(),re.S)); V='#version 300 es\n'
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from astc import decode as unpack
-from luz import Light, uniforms
+from luz import LOOK, Light, uniforms
+G['CUEVA_COMMON']=LOOK+G['CUEVA_COMMON']
 SUN=uniforms(G['CUEVA_LIGHT'])
 UNITS=dict(farLight=0,farShape=1,farColor=2,horizon=3,grainMap=4,rockMap=5,airMap=6,mirror=7,mirror0=8,mirror1=9,beamMap=10)
 def scene(folder):

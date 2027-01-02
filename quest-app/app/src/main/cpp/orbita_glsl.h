@@ -85,7 +85,7 @@ void finish(vec3 c) {
     c=vec3(dot(c,vec3(.59719,.35458,.04823)),dot(c,vec3(.07600,.90834,.01566)),dot(c,vec3(.02840,.13383,.83777)));
     c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);
     c=vec3(dot(c,vec3(1.60475,-.53108,-.07367)),dot(c,vec3(-.10208,1.10813,-.00605)),dot(c,vec3(-.00327,-.07276,1.07602)));
-    c=sqrt(clamp(c,0.,1.));
+    c=soften(sqrt(clamp(c,0.,1.)));
     c+=(fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5)/200.;
     c=clamp(c,0.,1.);
     color=vec4(linearOutput?c*c:c,1.);
@@ -173,7 +173,7 @@ void main() {
         vec3 c=t*((ext+cab)*1.5+SUNC*sunv*(.25+.5*abs(dot(n,SUN))))*(.55+.9*cell.y/max(cell.y+.06,.1)); finish(c+env(reflect(d,n),5.)*.03*ao); return;
     }
     float layer=mat<.5?0.:mat<1.5?1.:mat<2.5?2.:mat<3.5?3.:mat<4.5?4.:mat<5.5?5.:0., scale=layer==2.?1.5:layer==3.?1.35:layer==4.?(far_?.45:1.1):layer==5.?.3:far_?.22:.75;
-    highp vec2 q=mat>2.5 && mat<3.5?pos.xz:cell; vec4 m=texture(materiaMap,vec3(q*scale,layer)); vec2 slope=(m.rg-.5)*(layer==4.?1.7:layer==3.?1.1:.55);
+    highp vec2 q=mat>2.5 && mat<3.5?pos.xz:cell; vec4 m=texture(materiaMap,vec3(q*scale,layer),1.7*suave); vec2 slope=(m.rg-.5)*(layer==4.?1.7:layer==3.?1.1:.55);
     float rough=m.b, metal=mat>.5 && mat<1.5 || layer==4.?1.:0., gap=1.; vec3 albedo=t*m.a*1.62;
     if(mat>8.5) { rough=.35+.5*m.b; }
     if(layer==3.) {   // el piso: gajos y anillos, con la junta y un filete claro

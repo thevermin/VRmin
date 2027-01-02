@@ -26,6 +26,7 @@ Uso:
 
 Funciona con el python3 que trae macOS (3.9): sin sintaxis nueva.
 """
+from pathlib import Path
 import functools
 import json
 import os
@@ -58,6 +59,7 @@ NOMBRES = {
 # Idioma de los mensajes: inglés (por defecto) o español; lo pasa VRmin Host en VRMIN_LANG
 IDIOMA = "es" if os.environ.get("VRMIN_LANG") == "es" else "en"
 EN = {
+    "VRChat necesita Steam y Easy Anti-Cheat. El motor Wine de VRmin todavía no tiene compatibilidad confirmada.": "VRChat requires Steam and Easy Anti-Cheat. Compatibility with VRmin's Wine engine is unconfirmed.",
     "No es un .exe ni un .bat: %s": "That isn't an .exe or a .bat: %s",
     "Automático": "Automatic",
     "OpenVR (OpenComposite)": "OpenVR (OpenComposite)",
@@ -112,12 +114,14 @@ NO_JUEGOS = {"228980", "250820", "1070560", "1391110", "1628350"}   # redistribu
 
 # Archivos que delatan qué usa un juego (en minúsculas)
 SENALES = {
-    "openxr": {"openxr_loader.dll", "unityopenxr.dll", "awvr_readme.md", "uninstall_alanwakevr.exe"},
+    "openxr": {"openxr_loader.dll", "unityopenxr.dll", "awvr_readme.md", "uninstall_alanwakevr.exe",
+               "titanfall2vrlauncher.exe"},
     "openvr": {"openvr_api.dll", "xrsdkopenvr.dll"},
     "oculus": {"ovrplugin.dll", "libovrrt64_1.dll", "libovrrt32_1.dll", "oculusxrplugin.dll"},
 }
 # Mods de VR para juegos planos (dejan estos archivos en la carpeta del juego): al instalarlos, el juego pasa a ser de VR
-MODS_VR = {"awvr_readme.md": "openxr", "uninstall_alanwakevr.exe": "openxr"}   # Alan Wake VR (fholger)
+MODS_VR = {"awvr_readme.md": "openxr", "uninstall_alanwakevr.exe": "openxr",   # Alan Wake VR (fholger)
+           "titanfall2vrlauncher.exe": "openxr"}   # Titanfall 2 VR (CircuitLord)
 # (versión de lo que guarda la detección: al cambiar, los juegos se vuelven a detectar)
 DETECCION_V = 3
 EXE_DESCARTAR = re.compile(r"(crash|unins|setup|redist|vc_?redist|dxsetup|prereq|launcher_helper|easyanticheat|be?service|cefprocess|ue4prereq|ue5prereq)", re.I)
@@ -600,13 +604,43 @@ def alternativa(det, runtime):
     return otro if (otro in apis or not apis) else None
 
 
+def workshop_faltante(appid):
+    root = Path(STEAMAPPS) / "workshop"
+    try:
+        manifest = (root / f"appworkshop_{appid}.acf").read_text(errors="replace")
+    except OSError:
+        return []
+    installed = manifest.partition('"WorkshopItemsInstalled"')[2].partition('"WorkshopItemDetails"')[0]
+    warnings = []
+    for item, fields in re.findall(r'"([0-9]+)"\s*\{([^{}]*)\}', installed):
+        folder = root / "content" / appid / item
+        try:
+            if any(folder.iterdir()):
+                continue
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        size = re.search(r'"size"\s*"([0-9]{1,18})"', fields)
+        label = item + (f" ({int(size[1])/1e9:.2f} GB)" if size else "")
+        warning = ("Steam marca como instalado un mod sin archivos. Revisá Workshop" if IDIOMA == "es"
+                   else "Steam lists a mod with missing files as installed. Check Workshop")
+        warnings.append(f"{warning} · {label} · https://steamcommunity.com/sharedfiles/filedetails/?id={item}")
+    return warnings
+
+
 def resolver_juego(juego, det=None):
     appid = juego["id"]
     det = det or deteccion(juego)
     inc = incluidos().get(appid, {})
+    # («mod»: el perfil es para el juego con ese mod de VR puesto; sin él, el juego es plano y va como siempre)
+    if inc.get("mod") and not os.path.isfile(os.path.join(juego["carpeta"], inc["mod"])):
+        inc = {}
     usr = perfil_usuario(appid)
 
     pedido = usr.get("runtime") or "auto"
+    if appid in ("658920", "438100") and pedido not in ("auto", "plano"):
+        pedido = "steamvr"
     if pedido not in RUNTIMES:
         pedido = "auto"
     runtime = pedido if pedido != "auto" else (inc.get("runtime") or det.get("recomendado") or "openvr")
@@ -644,17 +678,25 @@ def resolver_juego(juego, det=None):
                 if nuevo and nuevo != antes:
                     avisos.append(T("La vez anterior no arrancó con %s: ahora pruebo %s") % (NOMBRES[antes], NOMBRES[nuevo]))
                     runtime = nuevo
+    if appid == "658920":
+        avisos.extend(workshop_faltante(appid))
+    strict = appid in ("658920", "438100") or pedido == "steamvr"
+    if strict and pedido == "auto":
+        runtime = "steamvr"
     # Lo que todavía no está: se usa lo más parecido, y se avisa
     if runtime == "oculus":
         avisos.append(T("Oculus (ReVive) todavía no está incluido: se usa OpenVR"))
         runtime = "openvr"
     if runtime == "steamvr" and not (driver_steamvr_listo() and steamvr_instalado()):
         falta = T("el driver de VRmin para SteamVR") if steamvr_instalado() else T("SteamVR (instalalo desde Steam) y el driver de VRmin")
-        avisos.append(T("SteamVR real: falta %s. Se usa OpenVR") % falta)
-        runtime = "openvr"
+        if strict:
+            avisos.append(("Falta " if IDIOMA == "es" else "Missing ") + falta)
+        else:
+            avisos.append(T("SteamVR real: falta %s. Se usa OpenVR") % falta)
+            runtime = "openvr"
     # Los juegos que dibujan con Vulkan (DOOM VFR, Half-Life 2: VR Mod) le pasan sus imágenes a SteamVR real como
     # texturas compartidas de Windows: hace falta el Wine de VRmin que las abre en Metal. Con un motor anterior, OpenVR.
-    if runtime == "steamvr" and not vulkan_steamvr_listo() and (det.get("solo_vulkan")
+    if runtime == "steamvr" and not strict and not vulkan_steamvr_listo() and (det.get("solo_vulkan")
                                  or any(str(a).lower() in ("-vulkan", "-force-vulkan") for a in list(inc.get("args", [])) + list(usr.get("args", [])))):
         avisos.append(T("SteamVR real todavía no anda con juegos que usan Vulkan: se usa %s") % NOMBRES[inc.get("runtime") or "openvr"])
         runtime = inc.get("runtime") or "openvr"
@@ -686,7 +728,11 @@ def resolver_juego(juego, det=None):
         lanzar, exe = "directo", juego["exe"]
     # SteamVR real: directo. Pedido a Steam con SteamVR abierto, Steam le avisa a SteamVR qué juego arranca, se queda
     # esperando la respuesta dentro de Wine y se cuelga (y el juego, sin Steam, se cierra)
-    if runtime == "steamvr" and exe:
+    # Keep Steam's original launch chain for VRChat, including its official EAC launcher.
+    if appid == "438100":
+        lanzar = "steam"
+        avisos.append(T(inc.get("nota", "")))
+    elif runtime == "steamvr" and exe:
         lanzar = "directo"
         # (juegos de OpenGL: con el cliente de SteamVR de VRmin, mac/steamvr/cliente_gl.c)
         if inc.get("cliente_gl"):
@@ -897,27 +943,44 @@ def cmd_controles_oc(carpeta, *destinos):
 
 
 def cmd_agregar_biblioteca(carpeta):
-    """Suma una carpeta como biblioteca de Steam (con Steam cerrado: al cerrarse reescribe libraryfolders.vdf)"""
+    """Suma una carpeta como biblioteca de Steam (con Steam cerrado: al cerrarse reescribe sus listas). Steam tiene dos,
+    config/libraryfolders.vdf (la principal) y steamapps/libraryfolders.vdf, y a cada biblioteca le da un número
+    («contentid») que también queda en ella (libraryfolder.vdf): con solo una lista, o sin el número, Steam la sacaba al
+    abrirse y el juego no bajaba nunca"""
     sa = os.path.join(carpeta, "steamapps")
     os.makedirs(os.path.join(sa, "common"), exist_ok=True)
     if any(os.path.realpath(sa).lower() == os.path.realpath(x).lower() for x in bibliotecas()):
         return
-    vdf = os.path.join(STEAMAPPS, "libraryfolders.vdf")
+    ficha = os.path.join(carpeta, "libraryfolder.vdf")
     try:
-        with open(vdf, encoding="utf-8", errors="replace") as f:
-            texto = f.read()
-    except Exception:
-        texto = '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t\t"apps"\n\t\t{\n\t\t}\n\t}\n}\n' % \
-            ruta_windows(os.path.dirname(STEAMAPPS)).replace("\\", "\\\\")
+        with open(ficha, encoding="utf-8", errors="replace") as f:
+            m = re.search(r'"contentid"\s+"([1-9]\d*)"', f.read())
+    except OSError:
+        m = None
+    numero = m.group(1) if m else str(int.from_bytes(os.urandom(8), "big") >> 1 | 1)
+    if not m:
+        with open(ficha, "w", encoding="utf-8") as f:
+            f.write('"libraryfolder"\n{\n\t"contentid"\t\t"%s"\n\t"label"\t\t""\n}\n' % numero)
+    listas = [os.path.join(os.path.dirname(STEAMAPPS), "config", "libraryfolders.vdf"),
+              os.path.join(STEAMAPPS, "libraryfolders.vdf")]
+    texto = '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t\t"apps"\n\t\t{\n\t\t}\n\t}\n}\n' % \
+        ruta_windows(os.path.dirname(STEAMAPPS)).replace("\\", "\\\\")
+    for vdf in listas:
+        if os.path.isfile(vdf):
+            with open(vdf, encoding="utf-8", errors="replace") as f:
+                texto = f.read()
+            break
     usados = [int(n) for n in re.findall(r'^\t"(\d+)"\s*$', texto, re.M)]
     n = max(usados) + 1 if usados else 1
-    nueva = '\t"%d"\n\t{\n\t\t"path"\t\t"%s"\n\t\t"label"\t\t""\n\t\t"apps"\n\t\t{\n\t\t}\n\t}\n' % \
-        (n, ruta_windows(carpeta).replace("\\", "\\\\"))
+    nueva = '\t"%d"\n\t{\n\t\t"path"\t\t"%s"\n\t\t"label"\t\t""\n\t\t"contentid"\t\t"%s"\n\t\t"totalsize"\t\t"0"\n\t\t"apps"\n\t\t{\n\t\t}\n\t}\n' % \
+        (n, ruta_windows(carpeta).replace("\\", "\\\\"), numero)
     i = texto.rstrip().rfind("}")
     texto = texto[:i] + nueva + "}\n"
-    with open(vdf + ".nuevo", "w", encoding="utf-8") as f:
-        f.write(texto)
-    os.replace(vdf + ".nuevo", vdf)
+    for vdf in listas:
+        os.makedirs(os.path.dirname(vdf), exist_ok=True)
+        with open(vdf + ".nuevo", "w", encoding="utf-8") as f:
+            f.write(texto)
+        os.replace(vdf + ".nuevo", vdf)
 
 
 def main(a):

@@ -1,0 +1,366 @@
+diff --git a/src/d3d9/pe/device/d3d9_pe_device.cpp b/src/d3d9/pe/device/d3d9_pe_device.cpp
+index d23a2571..f70ac212 100644
+--- a/src/d3d9/pe/device/d3d9_pe_device.cpp
++++ b/src/d3d9/pe/device/d3d9_pe_device.cpp
+@@ -1661,6 +1661,7 @@ void D3D9DeviceImpl::adoptStreamSlotOwned(std::size_t slot,
+ 
+ HRESULT STDMETHODCALLTYPE D3D9DeviceImpl::PresentEx(const RECT* src, const RECT* dst, HWND wnd,
+                                                     const RGNDATA* dirty, DWORD flags) noexcept {
++  dxmt9PeSettleFullscreenWindow();
+   assertRecorderThreadConfined();
+   PeRecorderGuard recorderLock(recorderState_.recorderMutex, recorderState_.recorderLockRequired);
+   return presentRecordedChunkLocked(src, dst, wnd, dirty, flags);
+diff --git a/src/d3d9/pe/device/d3d9_pe_device_impl.hpp b/src/d3d9/pe/device/d3d9_pe_device_impl.hpp
+index 185cbbc1..e1e81ac1 100644
+--- a/src/d3d9/pe/device/d3d9_pe_device_impl.hpp
++++ b/src/d3d9/pe/device/d3d9_pe_device_impl.hpp
+@@ -1369,6 +1369,7 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE Present(const RECT* src, const RECT* dst, HWND wnd,
+                                     const RGNDATA* dirty) noexcept override {
++    dxmt9PeSettleFullscreenWindow();  // (before taking any lock: it talks to the window)
+     assertRecorderThreadConfined();
+     PeRecorderGuard recorderLock(recorderState_.recorderMutex, recorderState_.recorderLockRequired);
+     return presentRecordedChunkLocked(src, dst, wnd, dirty, 0u);
+diff --git a/src/d3d9/pe/resources/d3d9_pe_device_child_texture.cpp b/src/d3d9/pe/resources/d3d9_pe_device_child_texture.cpp
+index 5fb161cb..f9262043 100644
+--- a/src/d3d9/pe/resources/d3d9_pe_device_child_texture.cpp
++++ b/src/d3d9/pe/resources/d3d9_pe_device_child_texture.cpp
+@@ -684,6 +684,10 @@ public:
+   HRESULT STDMETHODCALLTYPE LockRect(UINT level, D3DLOCKED_RECT* pLR, const RECT* pRect,
+                                      DWORD flags) noexcept override {
+     D3D9PeChildOperationGuard operation(recorderLockRequired_ ? context_ : nullptr);
++    // A managed texture has one system-memory copy, uploaded when it is next drawn, so on Windows
++    // what is written through a read-only lock still reaches the GPU. Bink players rely on it: they
++    // lock the frame they show read-only while the decoder writes it (green video otherwise).
++    if (level0DescValid_ && level0Desc_.pool == D3DPOOL_MANAGED) flags &= ~D3DLOCK_READONLY;
+     auto* const lockSlot = (level < levelCount_) ? subresourceLocks_.slot(level) : nullptr;
+     const bool umaUploadCompleted =
+         subresourceLocks_.umaSync.hasPendingUmaUpload &&
+diff --git a/src/d3d9/pe/resources/d3d9_pe_wsi.cpp b/src/d3d9/pe/resources/d3d9_pe_wsi.cpp
+index 963b6b57..4b94c3e4 100644
+--- a/src/d3d9/pe/resources/d3d9_pe_wsi.cpp
++++ b/src/d3d9/pe/resources/d3d9_pe_wsi.cpp
+@@ -422,6 +422,39 @@ void dxmt9PeApplyBorderlessWindowStyle(HWND hwnd) noexcept {
+       static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)), clientW, clientH);
+ }
+ 
++// The switch reaches Wine's Mac driver a moment later, and a window placed before that is positioned
++// with the size the screen had: below the menu bar, for example. So it is placed again once the
++// switch has settled (moving it to where it already is would do nothing: first one line shorter).
++namespace {
++struct FullscreenSettle { HWND hwnd; ULONGLONG at; int x, y, w, h; };
++std::atomic<bool> fullscreenSettlePending{false};
++FullscreenSettle fullscreenSettle{};
++}  // namespace
++
++void dxmt9PeSettleFullscreenWindow() noexcept {
++  if (!fullscreenSettlePending.load(std::memory_order_acquire)) return;
++  FullscreenSettle settle{};
++  {
++    std::lock_guard lock(fullscreenWindowMutex());
++    settle = fullscreenSettle;
++    if (!fullscreenSettlePending.load(std::memory_order_relaxed) || GetTickCount64() < settle.at) return;
++    fullscreenSettlePending.store(false, std::memory_order_relaxed);
++  }
++  RECT before{}, after{};
++  GetWindowRect(settle.hwnd, &before);
++  constexpr UINT kFlags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
++  SetWindowPos(settle.hwnd, HWND_TOPMOST, settle.x, settle.y, settle.w, settle.h - 1, kFlags);
++  SetWindowPos(settle.hwnd, HWND_TOPMOST, settle.x, settle.y, settle.w, settle.h, kFlags);
++  GetWindowRect(settle.hwnd, &after);
++  MONITORINFO mi{};
++  mi.cbSize = sizeof(mi);
++  GetMonitorInfoW(MonitorFromWindow(settle.hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
++  dxmt9::util::logf(dxmt9::util::LogLevel::Info, "dxmt9-wsi",
++                    "fullscreen window settled: %ld,%ld %ld,%ld -> %ld,%ld %ld,%ld monitor %ldx%ld", before.left,
++                    before.top, before.right, before.bottom, after.left, after.top, after.right, after.bottom,
++                    mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
++}
++
+ void dxmt9PeApplyFullscreenWindowState(const void* ownerDevice, HWND hwnd, HMONITOR monitor,
+                                        UINT width, UINT height, DWORD behaviorFlags) noexcept {
+   if ((behaviorFlags & D3DCREATE_NOWINDOWCHANGES) != 0u || !isValidTopLevelWindow(hwnd)) {
+@@ -449,10 +482,30 @@ void dxmt9PeApplyFullscreenWindowState(const void* ownerDevice, HWND hwnd, HMONI
+       map[hwnd].behaviorFlags = behaviorFlags;
+     }
+   }
+-  MONITORINFO mi{};
++  MONITORINFOEXW mi{};
+   mi.cbSize = sizeof(mi);
+   HMONITOR resolvedMonitor = monitor ? monitor : MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
++  LONG changed = DISP_CHANGE_FAILED;
++  // Exclusive fullscreen switches the display mode, as on Windows: without it the window keeps the
++  // desktop size while the game maps the mouse to the back buffer size, so clicks land elsewhere.
++  if (width != 0u && height != 0u && resolvedMonitor && GetMonitorInfoW(resolvedMonitor, &mi)) {
++    DEVMODEW mode{};
++    mode.dmSize = sizeof(mode);
++    mode.dmPelsWidth = width;
++    mode.dmPelsHeight = height;
++    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
++    changed =
++        ChangeDisplaySettingsExW(mi.szDevice, &mode, nullptr, CDS_FULLSCREEN, nullptr);
++    dxmt9::util::logf(dxmt9::util::LogLevel::Info, "dxmt9-wsi", "display mode %ux%u: %ld",
++                      static_cast<unsigned>(width), static_cast<unsigned>(height),
++                      static_cast<long>(changed));
++  }
+   const bool hasMonitorInfo = resolvedMonitor && GetMonitorInfoW(resolvedMonitor, &mi) != FALSE;
++  // (right after the switch Wine may still report the previous size)
++  if (changed == DISP_CHANGE_SUCCESSFUL) {
++    mi.rcMonitor.right = mi.rcMonitor.left + static_cast<LONG>(width);
++    mi.rcMonitor.bottom = mi.rcMonitor.top + static_cast<LONG>(height);
++  }
+   const auto targetRect = dxmt9::wsi::resolveFullscreenWindowRect(
+       hasMonitorInfo, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom,
+       width, height);
+@@ -466,6 +519,11 @@ void dxmt9PeApplyFullscreenWindowState(const void* ownerDevice, HWND hwnd, HMONI
+   SetWindowLongW(hwnd, GWL_EXSTYLE, fsExStyle);
+   SetWindowPos(hwnd, HWND_TOPMOST, targetRect.x, targetRect.y, targetRect.width, targetRect.height,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
++  if (changed == DISP_CHANGE_SUCCESSFUL) {
++    std::lock_guard lock(fullscreenWindowMutex());
++    fullscreenSettle = {hwnd, GetTickCount64() + 1500, targetRect.x, targetRect.y, targetRect.width, targetRect.height};
++    fullscreenSettlePending.store(true, std::memory_order_release);
++  }
+   dxmt9::util::logf(dxmt9::util::LogLevel::Info, "dxmt9-wsi",
+                     "fullscreen style applied hwnd=0x%llx rect=%d,%d %dx%d backbuffer=%ux%u",
+                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)),
+@@ -502,5 +560,7 @@ void dxmt9PeRestoreFullscreenWindowState(const void* ownerDevice, HWND hwnd,
+   }
+   const DWORD effectiveFlags = behaviorFlags != 0u ? behaviorFlags : toRestore->behaviorFlags;
+   const bool allowChanges = (effectiveFlags & D3DCREATE_NOWINDOWCHANGES) == 0u;
++  fullscreenSettlePending.store(false, std::memory_order_release);
++  ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+   restoreFullscreenWindowStateUnlocked(*toRestore, allowChanges);
+ }
+diff --git a/src/d3d9/pe/resources/d3d9_pe_wsi.hpp b/src/d3d9/pe/resources/d3d9_pe_wsi.hpp
+index 0951fa2f..620b2cdf 100644
+--- a/src/d3d9/pe/resources/d3d9_pe_wsi.hpp
++++ b/src/d3d9/pe/resources/d3d9_pe_wsi.hpp
+@@ -20,5 +20,6 @@ bool dxmt9PeIsHeadlessHwnd(HWND hwnd) noexcept;
+ void dxmt9PeApplyBorderlessWindowStyle(HWND hwnd) noexcept;
+ void dxmt9PeApplyFullscreenWindowState(const void* ownerDevice, HWND hwnd, HMONITOR monitor,
+                                        UINT width, UINT height, DWORD behaviorFlags) noexcept;
++void dxmt9PeSettleFullscreenWindow() noexcept;
+ void dxmt9PeRestoreFullscreenWindowState(const void* ownerDevice, HWND hwnd,
+                                          DWORD behaviorFlags) noexcept;
+diff --git a/src/win32/d3d9_entry.cpp b/src/win32/d3d9_entry.cpp
+index 176a2737..e534416a 100644
+--- a/src/win32/d3d9_entry.cpp
++++ b/src/win32/d3d9_entry.cpp
+@@ -9,6 +9,8 @@
+ 
+ #include "pe/device/d3d9_pe_exports.hpp"
+ 
++void vrminStartProfiler();
++
+ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
+   if (reason == DLL_PROCESS_ATTACH) {
+     DisableThreadLibraryCalls(instance);
+@@ -17,6 +19,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
+ }
+ 
+ extern "C" IDirect3D9* WINAPI Direct3DCreate9(UINT sdkVersion) {
++  vrminStartProfiler();
+   return dxmt9_pe_create9(sdkVersion);
+ }
+ 
+diff --git a/src/win32/meson.build b/src/win32/meson.build
+index adc320cf..8f6a39c8 100644
+--- a/src/win32/meson.build
++++ b/src/win32/meson.build
+@@ -4,7 +4,7 @@ if host_machine.system() != 'windows'
+   subdir_done()
+ endif
+ 
+-d3d9_srcs = files('d3d9_entry.cpp')
++d3d9_srcs = files('d3d9_entry.cpp', 'vrmin_profiler.cpp')
+ d3d9_install_dir = get_option('prefix') / 'windows'
+ 
+ if get_option('wine_builtin_dll')
+diff --git a/src/win32/vrmin_profiler.cpp b/src/win32/vrmin_profiler.cpp
+new file mode 100644
+index 00000000..66c91a8a
+--- /dev/null
++++ b/src/win32/vrmin_profiler.cpp
+@@ -0,0 +1,180 @@
++// VRmin: a small sampling profiler (the same idea as the one in VRmin's DXMT). A game that runs slow with an idle GPU is
++// held back by the processor, and macOS's own tools can't name the Windows modules of a Wine process. With
++// VRMIN_PROFILE=<file> set, every 20 seconds it stops the busiest threads for an instant a few hundred times, notes where
++// each one was, and adds it up. While a thread is stopped it can hold any lock: nothing here may allocate, log or take a
++// lock between SuspendThread and ResumeThread.
++#include <windows.h>
++#include <tlhelp32.h>
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace {
++constexpr size_t kWords = 384;
++constexpr int kPick = 40, kRounds = 500, kThreads = 4;
++using Word = ULONG_PTR;
++struct Sample { Word pc = 0, sp = 0; unsigned words = 0; Word stack[kWords]; };
++struct Module { Word base, end; std::string name; };
++struct Target { DWORD id; HANDLE h; Word stackBase; int busy; Word lastPc, lastSp; std::vector<Sample> samples; };
++FILE* g_out;
++
++Word stackBase(HANDLE t) {
++  struct { LONG status; NT_TIB* teb; Word rest[4]; } info = {};
++  static auto query = reinterpret_cast<LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*)>(
++      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread")));
++  if (!query || query(t, 0, &info, sizeof(info), nullptr) || !info.teb) return 0;
++  return reinterpret_cast<Word>(info.teb->StackBase);
++}
++bool take(HANDLE t, Sample& s, Word base) {
++  alignas(16) CONTEXT c;
++  c.ContextFlags = CONTEXT_CONTROL;
++  if (SuspendThread(t) == static_cast<DWORD>(-1)) return false;
++  const bool ok = GetThreadContext(t, &c) != FALSE;
++#ifdef _WIN64
++  const Word pc = c.Rip, sp = c.Rsp;
++#else
++  const Word pc = c.Eip, sp = c.Esp;
++#endif
++  s.words = 0;
++  if (ok && sp < base && base - sp < (64u << 20)) {
++    const Word bytes = std::min<Word>(base - sp, sizeof(s.stack));
++    s.words = static_cast<unsigned>(bytes / sizeof(Word));
++    std::memcpy(s.stack, reinterpret_cast<const void*>(sp), s.words * sizeof(Word));
++  }
++  ResumeThread(t);
++  s.pc = ok ? pc : 0;
++  s.sp = ok ? sp : 0;
++  return ok;
++}
++const Module* find(const std::vector<Module>& ms, Word pc) {
++  for (auto& m : ms) if (pc >= m.base && pc < m.end) return &m;
++  return nullptr;
++}
++bool isSystem(const std::string& n) {
++  for (const char* s : {"ntdll.dll", "win32u.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll",
++                        "MSVCR90.dll", "MSVCP90.dll", "user32.dll", "libc++.dll", "winemetal_dxmt9.dll"})
++    if (!_stricmp(n.c_str(), s)) return true;
++  return false;
++}
++// (an address the code can return to: right after a call)
++bool isReturn(const Module& m, Word a) {
++  if (a < m.base + 0x1000 + 7) return false;
++  MEMORY_BASIC_INFORMATION i;
++  if (!VirtualQuery(reinterpret_cast<void*>(a - 7), &i, sizeof(i)) || i.State != MEM_COMMIT ||
++      !(i.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
++    return false;
++  auto p = reinterpret_cast<const unsigned char*>(a);
++  return p[-5] == 0xe8 || (p[-2] == 0xff && (p[-1] & 0x38) == 0x10) || (p[-3] == 0xff && (p[-2] & 0x38) == 0x10) ||
++         (p[-6] == 0xff && (p[-5] & 0x38) == 0x10);
++}
++std::string place(const std::vector<Module>& ms, Word a, Word round) {
++  auto m = find(ms, a);
++  if (!m) return "?";
++  char t[32];
++  snprintf(t, sizeof(t), "+%lx", static_cast<unsigned long>((a - m->base) & ~(round - 1)));
++  return m->name + t;
++}
++std::string top(const std::map<std::string, int>& counts, int total, size_t n) {
++  std::vector<std::pair<int, std::string>> o;
++  for (auto& [name, c] : counts) o.push_back({c, name});
++  std::sort(o.rbegin(), o.rend());
++  std::string out;
++  for (size_t i = 0; i < o.size() && i < n && o[i].first * 200 >= total; i++)
++    out += (i ? ", " : "") + o[i].second + " " + std::to_string((o[i].first * 100 + total / 2) / total) + " %";
++  return out;
++}
++void report(const Target& t, const std::vector<Module>& ms) {
++  std::map<std::string, int> own, where, caller, chain;
++  const int total = static_cast<int>(t.samples.size());
++  int still = 0;
++  Word lastPc = 0, lastSp = 0;
++  for (auto& s : t.samples) {
++    auto m = find(ms, s.pc);
++    const bool wait = m && isSystem(m->name) && s.pc == lastPc && s.sp == lastSp;
++    lastPc = s.pc; lastSp = s.sp;
++    still += wait;
++    // who is it working for: the first module on the stack that isn't a system one
++    std::string who = m && !isSystem(m->name) ? m->name : "", from;
++    std::string path;
++    int found = 0;
++    for (unsigned i = 0; i < s.words && found < 5; i++) {
++      auto c = find(ms, s.stack[i]);
++      if (!c || !isReturn(*c, s.stack[i])) continue;
++      if (!isSystem(c->name)) {
++        if (who.empty()) who = c->name;
++        if (from.empty()) from = place(ms, s.stack[i], 1);
++        path += " < " + place(ms, s.stack[i], 1);
++        found++;
++      }
++    }
++    if (who.empty()) who = m ? m->name : "?";
++    if (!wait) { own[who]++; where[place(ms, s.pc, 64)]++; chain[place(ms, s.pc, 64) + path]++; }
++    if (m && isSystem(m->name)) caller[(wait ? "WAIT " : "") + place(ms, s.pc, 1) + " < " + from]++;
++  }
++  if (!total || (total - still) * 100 < total * 10) return;
++  fprintf(g_out, "thread %lu, working %d %%: %s\n  at: %s\n  system: %s\n  stacks: %s\n", t.id, (total - still) * 100 / total,
++          top(own, total, 12).c_str(), top(where, total, 20).c_str(), top(caller, total, 14).c_str(), top(chain, total, 12).c_str());
++}
++void profile() {
++  std::vector<Target> ts;
++  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++  if (snap == INVALID_HANDLE_VALUE) return;
++  THREADENTRY32 e = {}; e.dwSize = sizeof(e);
++  for (BOOL more = Thread32First(snap, &e); more; more = Thread32Next(snap, &e)) {
++    if (e.th32OwnerProcessID != GetCurrentProcessId() || e.th32ThreadID == GetCurrentThreadId()) continue;
++    if (HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, e.th32ThreadID))
++      ts.push_back({e.th32ThreadID, h, stackBase(h), 0, 0, 0, {}});
++  }
++  CloseHandle(snap);
++  static Sample s;
++  for (int i = 0; i < kPick; i++) {
++    for (auto& t : ts)
++      if (take(t.h, s, 0)) { t.busy += s.pc != t.lastPc || s.sp != t.lastSp; t.lastPc = s.pc; t.lastSp = s.sp; }
++    Sleep(25);
++  }
++  std::sort(ts.begin(), ts.end(), [](auto& a, auto& b) { return a.busy > b.busy; });
++  const size_t n = std::min<size_t>(kThreads, ts.size());
++  for (size_t i = 0; i < n; i++) ts[i].samples.reserve(kRounds);
++  for (int r = 0; r < kRounds; r++) {
++    for (size_t i = 0; i < n; i++) {
++      ts[i].samples.emplace_back();
++      if (!take(ts[i].h, ts[i].samples.back(), ts[i].stackBase)) ts[i].samples.pop_back();
++    }
++    Sleep(8);
++  }
++  std::vector<Module> ms;
++  snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
++  if (snap != INVALID_HANDLE_VALUE) {
++    MODULEENTRY32 m = {}; m.dwSize = sizeof(m);
++    for (BOOL more = Module32First(snap, &m); more; more = Module32Next(snap, &m))
++      ms.push_back({reinterpret_cast<Word>(m.modBaseAddr), reinterpret_cast<Word>(m.modBaseAddr) + m.modBaseSize, m.szModule});
++    CloseHandle(snap);
++  }
++  for (size_t i = 0; i < n; i++) report(ts[i], ms);
++  for (auto& t : ts) CloseHandle(t.h);
++}
++DWORD WINAPI loop(void*) {
++  for (;;) {
++    Sleep(20000);
++    SYSTEMTIME t; GetLocalTime(&t);
++    fprintf(g_out, "==== %02d:%02d:%02d\n", t.wHour, t.wMinute, t.wSecond);
++    profile();
++    fflush(g_out);
++  }
++}
++}  // namespace
++
++void vrminStartProfiler() {
++  static LONG started;
++  char path[MAX_PATH];
++  if (!GetEnvironmentVariableA("VRMIN_PROFILE", path, sizeof(path)) || InterlockedExchange(&started, 1)) return;
++  // (some games load d3d9.dll, ask it something and unload it: with a thread running in it, it has to stay)
++  HMODULE self;
++  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                     reinterpret_cast<LPCSTR>(&vrminStartProfiler), &self);
++  g_out = fopen(path, "a");
++  if (g_out) CloseHandle(CreateThread(nullptr, 0, loop, nullptr, 0, nullptr));
++}

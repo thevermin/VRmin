@@ -1,6 +1,13 @@
 {
-  "_ayuda": "Ajustes conocidos por juego (por número de Steam). Lo que elijas en la app para un juego tiene prioridad. Claves: runtime (auto|openxr|openvr|steamvr|oculus|plano), controles (steamvr: hecho para otros controles; en automático usa SteamVR real si está instalado), args (lista), env (solo al abrir en modo directo), lanzar (steam|directo), exe (ruta dentro de la carpeta del juego), cliente_gl (dibuja con OpenGL: con SteamVR real necesita el cliente de VRmin), nota, estado (sin probar|funciona|con problemas|no funciona).",
+  "_ayuda": "Ajustes conocidos por juego (por número de Steam). Lo que elijas en la app para un juego tiene prioridad. Claves: runtime (auto|openxr|openvr|steamvr|oculus|plano), controles (steamvr: hecho para otros controles; en automático usa SteamVR real si está instalado), args (lista), env (solo al abrir en modo directo), lanzar (steam|directo), exe (ruta dentro de la carpeta del juego), cliente_gl (dibuja con OpenGL: con SteamVR real necesita el cliente de VRmin), mod (el perfil vale solo si está ese archivo en la carpeta del juego), nota, estado (sin probar|funciona|con problemas|no funciona).",
   "juegos": {
+    "438100": {
+      "runtime": "steamvr",
+      "lanzar": "steam",
+      "dx11": false,
+      "estado": "sin probar",
+      "nota": "VRChat necesita Steam y Easy Anti-Cheat. El motor Wine de VRmin todavía no tiene compatibilidad confirmada."
+    },
     "469610": {
       "runtime": "openvr",
       "args": [
@@ -9,7 +16,16 @@
       ],
       "nota": "Rick and Morty: Virtual Rick-ality necesita «-vrmode OpenVR» para abrir en VR"
     },
+    "1237970": {
+      "mod": "Titanfall2VRLauncher.exe",
+      "runtime": "openxr",
+      "lanzar": "directo",
+      "exe": "Titanfall2VR.bat",
+      "estado": "sin probar",
+      "nota": "Titanfall 2 con el mod Titanfall 2 VR de CircuitLord. Necesita la app de EA instalada en el Windows de VRmin y con la sesión iniciada una vez"
+    },
     "658920": {
+      "runtime": "steamvr",
       "estado": "funciona",
       "nota": "Se abre directo (sin el lanzador hlvr.bat) con Vulkan y algunos efectos bajados para que ande fluido",
       "lanzar": "directo",

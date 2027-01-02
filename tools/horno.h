@@ -1,8 +1,8 @@
-// Las dos luces del Estudio con sus rebotes, y hacia dónde queda la mayor parte de la que llega (para que la veta y las costuras se noten)
-#include "../rayos.h"
+#pragma once
+// Las dos luces de un lugar con muebles (el Estudio, el Tren) con sus rebotes, y hacia dónde queda la mayor parte de la que llega (para que la veta y las costuras se noten)
+// Antes de incluirlo: build(), que arma el lugar, y heaven(), la luz que llega de afuera desde cada lado
+#include "rayos.h"
 typedef struct{F e[3],c[3],d[3],ao;} Tex;static Tex *now,*old;static int *lights,nli;static V *lc;   // e: el cielo; c: las lámparas (luz que llega / π); d: el rumbo
-static V heaven(V d){   // un cielo cubierto al anochecer; abajo, el jardín
-    F k=cl((d.y+.05f)/.6f,0,1);k=k*k*(3-2*k);V lo=v(.050f,.060f,.062f),hi=v(.50f,.62f,.80f);return mul(mixv(lo,hi,k),1.55f);}
 static F lum(F r,F g,F b){return .3f*r+.6f*g+.1f*b;}
 static void gather(int k){Lam*l=L+k;if(l->mat==LUZ||l->mat==PANTALLA){for(int y=0;y<l->H;y++)for(int x=0;x<l->W;x++)memset(now+(size_t)(l->Y+y)*AW+l->X+x,0,sizeof(Tex));return;}
     uint32_t seed=k*7919+31;int R=draft?32:l->W*l->H<600?128:208;int mine[24];F wt[24];
@@ -23,7 +23,7 @@ static void hidden(void){   // saca lo que nunca se ve: las caras embutidas en l
     int m=0;for(int k=0;k<nl;k++){Lam*l=L+k;int out=0;uint32_t s=k+7;V p,n;for(int i=0;i<64;i++){at(l,uf(&s)*.96f+.02f,uf(&s)*.96f+.02f,&p,&n,0);V d=norm(add(n,v(uf(&s)*1.6f-.8f,uf(&s)*1.6f-.8f,uf(&s)*1.6f-.8f)));Hit h;out+=!cast_(add(p,mul(n,.002f)),d,90,&h,0);}
         at(l,.5f,.5f,&p,&n,0);if(out>=62&&dot(n,sub(v(0,1.5f,0),p))<0)continue;if(out>50&&l->lu*l->lv>.02f&&dot(n,sub(v(0,1.5f,0),p))>0)fprintf(stderr,"¿dada vuelta? material %d en %.2f %.2f %.2f, mira a %.1f %.1f %.1f\n",l->mat,p.x,p.y,p.z,n.x,n.y,n.z);L[m++]=*l;}
     nl=m;nt=0;free(tr);free(nd);tree();}
-int main(int c,char**a){draft=c>2;shell();window_();library();reading();desk_();back();
+static int bake(const char*to,const char*file){build();
     for(int i=0;i<nl;i++)if(L[i].mat==MADERA&&L[i].code<2)L[i].code=L[i].lv>L[i].lu;   // (la veta, a lo largo)
     tree();hidden();fprintf(stderr,"%d láminas, %d triángulos\n",nl,nt);lights=malloc(nl*4);for(int i=0;i<nl;i++)if(L[i].mat==LUZ||L[i].mat==PANTALLA)lights[nli++]=i;
     lc=malloc((nli+1)*sizeof(V));for(int i=0;i<nli;i++){V n;at(L+lights[i],.5f,.5f,lc+i,&n,0);}
@@ -32,5 +32,5 @@ int main(int c,char**a){draft=c>2;shell();window_();library();reading();desk_();
     uint8_t*O[3];for(int i=0;i<3;i++)O[i]=calloc((size_t)AW*AH,4);
     for(int k=0;k<nl;k++){Lam*l=L+k;for(int y=0;y<l->H;y++)for(int x=0;x<l->W;x++){F s[10]={0},n=0;for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){int X=x+i,Y=y+j;if(X<0||Y<0||X>=l->W||Y>=l->H)continue;F w=(i?1:2)*(j?1:2);n+=w;const F*q=(const F*)(now+(size_t)(l->Y+Y)*AW+l->X+X);for(int c_=0;c_<10;c_++)s[c_]+=w*q[c_];}
             size_t o=((size_t)(l->Y+y)*AW+l->X+x)*4;F all=0;for(int c_=0;c_<3;c_++){O[0][o+c_]=enc(s[c_]/n);O[1][o+c_]=enc(s[3+c_]/n);}all=lum(s[0]+s[3],s[1]+s[4],s[2]+s[5])+1e-6f;for(int c_=0;c_<3;c_++)O[2][o+c_]=cl(s[6+c_]/all*.5f+.5f,0,1)*255+.5f;O[0][o+3]=255;O[1][o+3]=cl(s[9]/n,0,1)*255+.5f;O[2][o+3]=255;}}
-    static const char*name[3]={"cielo","lamparas","rumbo"};char b[512];for(int i=0;i<3;i++){snprintf(b,512,"%s/%s.cruda",a[1],name[i]);FILE*f=fopen(b,"wb");fwrite(O[i],1,(size_t)AW*AH*4,f);fclose(f);}
-    snprintf(b,512,"%s/estudio.malla",a[1]);malla(b,ord);return 0;}
+    static const char*name[3]={"cielo","lamparas","rumbo"};char b[512];for(int i=0;i<3;i++){snprintf(b,512,"%s/%s.cruda",to,name[i]);FILE*f=fopen(b,"wb");fwrite(O[i],1,(size_t)AW*AH*4,f);fclose(f);}
+    snprintf(b,512,"%s/%s.malla",to,file);malla(b,ord);return 0;}

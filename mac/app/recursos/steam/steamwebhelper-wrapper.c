@@ -2,6 +2,7 @@
  * Arreglaba la ventana negra de Steam en Wine 11 (Mac) agregando --disable-gpu --single-process a steamwebhelper.
  * Único cambio de VRmin: sin --disable-gpu (el DXMT de VRmin dibuja en las ventanas hijas de Chromium), así la interfaz
  * de Steam se dibuja con la GPU en vez de la CPU. Compilar como programa de ventanas (-mwindows), sin consola. */
+/* Y suma los parámetros de VRMIN_STEAM_WEB, si están (abrir_steam.sh). */
 /*
  * steamwebhelper-wrapper — prepend Chromium flags and delegate to
  * steamwebhelper_real.exe. Fixes black Steam UI on Wine/macOS.
@@ -67,7 +68,9 @@ int wmain(void)
     if (!real) return 1;
 
     const wchar_t *tail = args_tail();
-    size_t cap = wcslen(real) + wcslen(EXTRA_FLAGS_SUFFIX) + wcslen(tail) + 8;
+    wchar_t more[512] = L"";
+    if (GetEnvironmentVariableW(L"VRMIN_STEAM_WEB", more, 512) >= 512) more[0] = 0;
+    size_t cap = wcslen(real) + wcslen(EXTRA_FLAGS_SUFFIX) + wcslen(tail) + wcslen(more) + 9;
     wchar_t *cmdline = (wchar_t *)calloc(cap, sizeof(wchar_t));
     if (!cmdline) {
         free(real);
@@ -75,7 +78,7 @@ int wmain(void)
     }
     /* Append our flags after Steam's so they override --valve-enable-site-isolation
        (needed for checkout/payment iframes in the store). */
-    _snwprintf(cmdline, cap, L"\"%ls\" %ls %ls", real, tail, EXTRA_FLAGS_SUFFIX);
+    _snwprintf(cmdline, cap, L"\"%ls\" %ls %ls %ls", real, tail, EXTRA_FLAGS_SUFFIX, more);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;

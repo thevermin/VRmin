@@ -78,11 +78,13 @@ final class Loading {
             // (con SteamVR real se abre SteamVR antes que el juego: tarda más)
             if (l != null && "steamvr".equals(l.optString("runtime"))) steamVR = true;
             if (steamVR && !g && sub != null)
-                sub.setText(I18n.t("Se está abriendo SteamVR: el juego va a tardar un poco más. Solo hay que esperar."));
+                sub.setText(I18n.t("438100".equals(gameId)
+                        ? "VRChat se abre con un motor propio y con Steam para Mac: tarda más que los otros juegos. Solo hay que esperar."
+                        : "Se está abriendo SteamVR: el juego va a tardar un poco más. Solo hay que esperar."));
             if (isFailure(st)) fail(st);
             else if (g) setStatus(I18n.t("Entrando en VR…"));
             else if (!st.isEmpty()) setStatus(st);
-            if (SystemClock.uptimeMillis() - since > GIVE_UP_MS) end();
+            if (l == null && SystemClock.uptimeMillis() - since > GIVE_UP_MS) end();   // (con «launching», la Mac lo sigue abriendo)
         }
         // El juego se cerró (la Mac dejó de tenerlo): un momento la pantalla de carga con el aviso, y vuelve la sala
         if (macGame && !g && phase == OFF && !gameName.isEmpty()) closed();

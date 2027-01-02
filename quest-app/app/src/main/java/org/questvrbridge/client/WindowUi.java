@@ -58,7 +58,7 @@ final class WindowUi implements Link.Listener {
         root = new FrameLayout(ctx);
         root.setBackgroundColor(Ui.BG);
         boolean torn = (id & 0x78000000) == 0x48000000;
-        hint = Ui.label(ctx, torn ? app : I18n.t("Conectando con la Mac…"), 20, torn ? WidgetKit.ACCENT : Ui.TEXT2, true);
+        hint = Ui.label(ctx, torn ? app : I18n.host("Conectando con la Mac…"), 20, torn ? WidgetKit.ACCENT : Ui.TEXT2, true);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -165,9 +165,30 @@ final class WindowUi implements Link.Listener {
         Link.I.send("{\"type\":\"wsize\",\"id\":" + id + ",\"w\":" + w + ",\"h\":" + h + "}");
     }
 
+    // Session only. A macOS window ID may be recycled after the window closes.
+    private boolean overlay;
+    private void updateCadence() {
+        decoder.setCadence(Math.min(overlay ? 30 : 60, fpsCap == 0 ? 60 : fpsCap));
+    }
+    void overlay(boolean on) {
+        overlay = on;
+        updateCadence();
+        Link.I.send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true,\"overlay\":" + on + "}");
+        if (fpsCap != 0) setFpsCap(fpsCap);
+    }
+    private int fpsCap;
+    int fpsCap() { return fpsCap; }
+    void setFpsCap(int value) {
+        fpsCap = value;
+        updateCadence();
+        Link.I.send("{\"type\":\"winfps\",\"id\":" + id + ",\"fps\":" + value + "}");
+    }
+
     private void request() {
         if (id == MONITOR_ID) Link.I.send("{\"type\":\"monitor\",\"on\":true}");
-        Link.I.openWindow(id, decoder);
+        updateCadence();
+        Link.I.openWindow(id, decoder, overlay);
+        if (fpsCap != 0) setFpsCap(fpsCap);
         sendSize();
         if (depth3d) send3D();
     }
@@ -193,7 +214,7 @@ final class WindowUi implements Link.Listener {
 
     @Override
     public void onConnection(boolean connected, String name) {
-        if (!connected) { hint.setText(I18n.t("Sin conexión con la Mac")); hint.setVisibility(View.VISIBLE); }
+        if (!connected) { hint.setText(I18n.host("Sin conexión con la Mac")); hint.setVisibility(View.VISIBLE); }
         else request();   // (re)pedir el video de esta ventana
     }
 

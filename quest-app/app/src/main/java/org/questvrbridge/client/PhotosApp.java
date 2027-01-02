@@ -117,7 +117,7 @@ final class PhotosApp implements Link.PhotoSink {
         int load=++request;
         if (tab == 0) {
             mac.clear();
-            macNote = Link.I.isConnected() ? I18n.t("Buscando las fotos de la Mac…") : I18n.t("Conectá la Mac para ver sus fotos.");
+            macNote = Link.I.isConnected() ? I18n.host("Buscando las fotos de la Mac…") : I18n.host("Conectá la Mac para ver sus fotos.");
             if (Link.I.isConnected()) {
                 try { Link.I.send(new JSONObject().put("type", "photos").put("op", "list").put("offset", 0).put("count", 600).put("mode", filter == 1 ? "fav" : "all").toString()); }
                 catch (Exception e) { OsLog.fallo(e); }
@@ -440,7 +440,7 @@ final class PhotosApp implements Link.PhotoSink {
         f.addView(topBar(), new FrameLayout.LayoutParams(dp(560), dp(52), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         boolean ready = depthPx != null && depthOf != null && depthOf.equals(viewKey()) && big != null;
         if (!ready) {
-            TextView w = text(Link.I.isConnected() ? I18n.t("Preparando la foto espacial…") : I18n.t("Conectá la Mac para ver fotos espaciales."), 15, false);
+            TextView w = text(Link.I.isConnected() ? I18n.t("Preparando la foto espacial…") : I18n.host("Conectá la Mac para ver fotos espaciales."), 15, false);
             w.setGravity(Gravity.CENTER);
             GradientDrawable wg = WidgetKit.panel(c);
             wg.setCornerRadius(dp(20));
@@ -583,14 +583,14 @@ final class PhotosApp implements Link.PhotoSink {
         if (op.equals("list")) {
             if (o.optBoolean("fav") != (filter == 1) || tab != 0) return;   // (la respuesta de otro filtro)
             mac.clear();
-            if (o.has("err")) macNote = I18n.t("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin Host.");
+            if (o.has("err")) macNote = Link.I.windowsHost() ? (I18n.english() ? "Could not read the image. Check the Photos folder in Host." : "No se pudo leer la imagen. Revisá la carpeta de fotos en Host.") : I18n.t("La Mac no dio permiso para ver sus fotos: abrí Ajustes del Sistema › Privacidad › Fotos y activá VRmin Host.");
             else {
                 JSONArray a = o.optJSONArray("items");
                 if (a != null) for (int i = 0; i < a.length(); i++) {
                     JSONObject it = a.optJSONObject(i);
                     mac.add(new Item(it.optString("id"), (long) it.optDouble("t"), it.optBoolean("fav")));
                 }
-                macNote = filter == 1 ? I18n.t("Todavía no marcaste ninguna favorita.") : I18n.t("No hay fotos en la app Fotos de la Mac.");
+                macNote = filter == 1 ? I18n.t("Todavía no marcaste ninguna favorita.") : (Link.I.windowsHost() ? (I18n.english()?"Add images in Host → Photos folder":"Agregá imágenes en Host → Carpeta de fotos") : I18n.host("No hay fotos en la app Fotos de la Mac."));
             }
             if (viewing < 0) render();
         } else if (op.equals("depth") && o.has("err") && o.optString("pid").equals(viewKey()) && spatial) {

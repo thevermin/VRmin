@@ -1,5 +1,6 @@
 // Registro, archivos, ajustes, foveated encoding, rendimiento y perfiles de juegos
 #include "host.h"
+#include "adaptive.h"
 #include <shlobj.h>
 #include <cmath>
 #include <cstdarg>
@@ -33,6 +34,9 @@ std::wstring dataDir() {
         wchar_t *p = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) { d = std::wstring(p) + L"\\VRmin"; CoTaskMemFree(p); }
         else d = L"C:\\VRmin";
+#ifdef VRMIN_LAB
+        d+=L"-Lab";
+#endif
         CreateDirectoryW(d.c_str(), nullptr);
     }
     return d;
@@ -113,6 +117,8 @@ void loadSettings() {
     if (j.has("deskAudio")) s.deskAudio = j["deskAudio"].str("mac");
     if (j.has("mic")) s.mic = j["mic"].str("pc") == "quest" ? "quest" : "pc";
     if (j.has("lang")) s.lang = j["lang"].str();
+    if (j["liveVR"].t==Json::Obj) s.liveVR=j["liveVR"];
+    s.adaptive=j["adaptive"].boolean(true);
     if (j.has("keepAwake")) s.keepAwake = j["keepAwake"].boolean(true);
     if (j.has("beta")) s.beta = j["beta"].boolean(false);
     if (j.has("recQuest")) s.recQuest = j["recQuest"].boolean(true);
@@ -120,13 +126,15 @@ void loadSettings() {
     if (s.lang == "es" || s.lang == "en") IDIOMA_ES = s.lang == "es";
 }
 void saveSettings() {
+    static std::mutex disk;
+    std::lock_guard<std::mutex> guard(disk);
     Json j = Json::object();
     {
         std::lock_guard<std::mutex> g(g_setLock);
         const Settings &s = g_set;
         j.set("eye", s.eye).set("fps", s.fps).set("mbps", s.mbps).set("codec", s.hevc ? "hevc" : "h264").set("fov", s.fov)
          .set("audio", s.audio).set("deskMaxW", s.deskMaxW).set("deskFps", s.deskFps).set("deskMbps", s.deskMbps).set("deskAudio", s.deskAudio).set("mic", s.mic)
-         .set("lang", s.lang).set("keepAwake", s.keepAwake).set("beta", s.beta).set("recQuest", s.recQuest).set("vmonOurs", s.vmonOurs);
+         .set("lang", s.lang).set("liveVR",s.liveVR).set("adaptive",s.adaptive).set("keepAwake", s.keepAwake).set("beta", s.beta).set("recQuest", s.recQuest).set("vmonOurs", s.vmonOurs);
     }
     writeFile(dataDir() + L"\\settings.json", j.dump());
 }
@@ -251,9 +259,16 @@ Json perfSnapshot() {
     if (now - perfAt < 1000000000ull) return g_perfLast;
     Json o = g_perfRuntime;
     o.t = Json::Obj;
+    auto st=currentStream();
+    addLinkStats(o);
+    addEncoderStats(o);
+    o.set("inputFps",perfAt?int(nMac*1e9/(now-perfAt)+.5):0);
+    o.set("backend","windows").set("resolution",std::to_string(st.W)+"x"+std::to_string(st.H))
+     .set("codec",st.hevc?"HEVC":"H.264").set("bitrate",st.bitrate/1000000)
+     .set("encoderFps",perfAt?int(nEnc*1e9/(now-perfAt)+0.5):0);
     o.set("mac", nMac ? std::round(sumMac / nMac * 100) / 100 : 0.0);
     o.set("video", nEnc ? std::round(sumEnc / nEnc * 100) / 100 : 0.0);
-    o.set("recibidos", nMac).set("saltados", dropped).set("termico", 0);
+    o.set("recibidos", nMac).set("saltados", dropped);
     sumMac = sumEnc = 0; nMac = nEnc = dropped = 0;
     g_perfLast = o; perfAt = now;
     return o;
@@ -273,16 +288,25 @@ static void profLoad() {
     if (j.t == Json::Obj) g_prof = j;
 }
 struct Eff { double scale, fovk; bool autoS, index, vive; };
+static double activeScale=0;
 static Eff effective(const std::string &key) {
     const Json &a = g_prof[""], &g = key.empty() ? Json() : g_prof[key];
     auto pick = [&](const char *k) -> const Json & { return g.has(k) ? g[k] : a[k]; };
     Eff e;
     e.scale = std::min(1.0, std::max(0.5, pick("scale").num(1)));
+    if(!key.empty() && key==g_current && activeScale>0) e.scale=activeScale;
     e.fovk = std::min(1.0, std::max(0.75, pick("fovk").num(1)));
     e.autoS = pick("auto").boolean(false);
     e.index = pick("index").boolean(false);
     e.vive = pick("vive").boolean(false);
     return e;
+}
+static std::atomic<int> headset{0};
+void configureHeadset(const std::string &model) {
+    auto s=model;
+    for (auto &c:s) c=(char)tolower((unsigned char)c);
+    headset=s.find("quest 3s")!=std::string::npos?4:s.find("quest 3")!=std::string::npos?3:
+        s.find("quest pro")!=std::string::npos?1:s.find("quest 2")!=std::string::npos?2:0;
 }
 std::string profilesConfigLine(int fps, bool hello) {
     std::lock_guard<std::mutex> g(g_profLock);
@@ -290,10 +314,18 @@ std::string profilesConfigLine(int fps, bool hello) {
     Eff e = effective(g_current);
     Stream st = currentStream();
     int eye = std::max(256, (int)std::lround(st.eye * e.scale * e.fovk / 8) * 8);
+    eye=std::min(eye,2560);
     char b[256];
     snprintf(b, sizeof b, "{\"type\":\"config\",\"eye\":%d,\"fps\":%d,\"fovk\":%.3f,\"index\":%d,\"vive\":%d,\"vg\":%d%s}", eye, fps, e.fovk,
              e.index ? 1 : 0, e.vive ? 1 : 0, sentinelOn() ? 1 : 0, hello ? ",\"pv\":1" : "");
-    return b;
+    auto config=Json::parse(b);
+    const int model=headset;
+    if (model) config.set("nw",model==3?2064:model==1?1800:1832).set("nh",model==3?2208:1920);
+    config.set("ctl",model>=3?"plus":model==1?"pro":"quest2");
+    // Keep type first for readers that perform a prefix check.
+    config.o.erase("type");
+    auto text=config.dump();
+    return std::string("{\"type\":\"config\",")+text.substr(1);
 }
 std::string profilesCurrent() { std::lock_guard<std::mutex> g(g_profLock); return g_current; }
 /// La calidad propia de un juego (lo que haya elegido; lo que falte sale de la general). Con g_profLock tomado.
@@ -315,14 +347,34 @@ static void useGameQuality(const Json &q) {
     else logmsg("[game] Back to the general quality");
     applySettings();
 }
+static GameSamples samples;
+static uint64_t startedAt=0;
+static bool adjusted=false;
+void sampleGame(int fps,int drops,double encodeMs,bool congested) {
+    auto stream=currentStream();
+    std::lock_guard<std::mutex> guard(g_profLock);
+    if (g_current.empty() || g_current=="SteamVR" || adjusted || nowNs()-startedAt<10000000000ull) return;
+    auto e=effective(g_current);
+    if (!e.autoS || g_halfRate) { samples={}; return; }
+    double scale=samples.next(e.scale,fps,stream.fps,drops,encodeMs,congested);
+    if (scale==e.scale) return;
+    auto next=g_prof;
+    auto game=next[g_current]; game.set("scale",scale); next.set(g_current,game);
+    if (!writeFile(profFile(),next.dump())) { logmsg("[quality] Failed to save adaptive scale"); return; }
+    activeScale=e.scale; g_prof=std::move(next); adjusted=true;
+    logmsg("[quality] Next launch of %s: %.1f%% -> %.1f%%",g_current.c_str(),100*e.scale,100*scale);
+}
 void profilesBegin(const std::string &app) {
-    std::string key = gamesRunningName();
+    std::string key = pendingGameDir();
+    if (key.empty()) key = gamesRunningName();
     if (key.empty()) key = app;
     Json q;
     {
         std::lock_guard<std::mutex> g(g_profLock);
         profLoad();
+        activeScale=0;
         g_current = key;
+        samples={}; adjusted=false; startedAt=nowNs();
         Eff e = effective(key);
         logmsg("[game] Settings for \"%s\": scale %d %%, field of view %d %%%s%s", key.c_str(), (int)(e.scale * 100), (int)(e.fovk * 100),
                e.index ? ", Index controllers" : "", e.vive ? ", Vive controllers" : "");
@@ -331,7 +383,7 @@ void profilesBegin(const std::string &app) {
     useGameQuality(q);
 }
 void profilesEnd() {
-    { std::lock_guard<std::mutex> g(g_profLock); g_current.clear(); }
+    { std::lock_guard<std::mutex> g(g_profLock); g_current.clear(); activeScale=0; }
     useGameQuality(Json::object());
 }
 Json profilesState() {
@@ -365,6 +417,10 @@ static void profilesApplyLocked(const Json &m, Json &live, bool &liveSet) {
     std::string scope = m["scope"].str("all");
     std::string key = scope == "game" ? g_current : scope.rfind("key:", 0) == 0 ? scope.substr(4) : "";
     if (scope != "all" && key.empty()) return;
+    if (key.empty() || key==g_current) {
+        samples={}; startedAt=nowNs();
+        if(m.has("scale") || m["reset"].boolean(false)) {activeScale=0; adjusted=false;}
+    }
     if (m["reset"].boolean(false)) g_prof.o.erase(key);
     else {
         Json p = g_prof[key];

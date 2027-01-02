@@ -1,5 +1,6 @@
 // Juegos de Steam instalados en la PC: lista, abrir y cerrar
 #include "host.h"
+#include "game_target.h"
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -11,7 +12,7 @@
 static std::mutex gLock;
 static std::vector<GameEntry> games;
 static std::map<std::string, bool> vrCache;     // appid -> es VR (se guarda en juegos_vr.json)
-static std::string status;
+static std::string status, selectedDir;
 static bool busy = false;
 static Json launching;                           // juego que se está abriendo (pantalla de carga del visor)
 static uint64_t launchingAt = 0, lastScan = 0;
@@ -61,6 +62,14 @@ static std::vector<std::wstring> libraries() {
     return libs;
 }
 
+std::wstring steamVRRoot() {
+    for (auto &lib : libraries()) {
+        auto dir = lib + L"\\common\\SteamVR";
+        if (GetFileAttributesW((dir + L"\\bin\\win64\\vrpathreg.exe").c_str()) != INVALID_FILE_ATTRIBUTES) return dir;
+    }
+    return {};
+}
+
 /// ¿Es un juego de VR? Si en su carpeta está la biblioteca de OpenVR o de OpenXR (o el plugin de Oculus), sí
 static bool looksVR(const std::wstring &dir, int depth = 0) {
     WIN32_FIND_DATAW fd;
@@ -98,7 +107,7 @@ void gamesScan() {
             std::map<std::string, std::string> d;
             for (auto &kv : vdfPairs(readFile(lib + L"\\" + fd.cFileName))) if (!d.count(kv.first)) d[kv.first] = kv.second;
             std::string id = d["appid"], dir = d["installdir"];
-            if (id.empty() || dir.empty() || NOT_GAMES.count(id)) continue;
+            if (id.empty() || id.find_first_not_of("0123456789")!=std::string::npos || dir.empty() || NOT_GAMES.count(id)) continue;
             std::wstring full = lib + L"\\common\\" + wide(dir);
             if (GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             GameEntry e;
@@ -111,6 +120,8 @@ void gamesScan() {
                 vrCache[id] = e.vr;
                 cacheChanged = true;
             }
+            // VRChat and the HL2 VR mods may load OpenVR from a launcher or plugin.
+            if (id=="438100" || id=="658920" || id=="2177750" || id=="2177760") e.vr=true;
             out.push_back(e);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -206,16 +217,17 @@ void gameStatusSet(const std::string &id, const std::string &st) {
 
 // ---------- Steam ----------
 bool steamInstalled() { return GetFileAttributesW((steamPath() + L"\\steam.exe").c_str()) != INVALID_FILE_ATTRIBUTES; }
-bool steamRunning() {
+static bool processRunning(const wchar_t* name) {
     bool found = false;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof pe;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) found = _wcsicmp(pe.szExeFile, L"steam.exe") == 0;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) found = _wcsicmp(pe.szExeFile, name) == 0;
     CloseHandle(snap);
     return found;
 }
+bool steamRunning() { return processRunning(L"steam.exe"); }
 void steamOpen() { ShellExecuteW(nullptr, L"open", L"steam://open/main", nullptr, nullptr, SW_SHOWNORMAL); }
 void steamClose() {
     std::wstring exe = steamPath() + L"\\steam.exe";
@@ -223,17 +235,52 @@ void steamClose() {
     logmsg("[steam] Closing Steam");
 }
 
-std::string gamesRunningName() {
-    std::string name;
-    forEachGameProcess([&](DWORD, const std::string &f) { if (name.empty()) name = f; });
-    return name;
+static std::string gameTarget() {
+    auto open=gamesOpenDirs();
+    std::lock_guard<std::mutex> lock(gLock);
+    std::set<std::string> valid;
+    for (auto &ge:games) {
+        auto name=folded(ge.dir);
+        if (open.count(name) && (ge.vr || name==folded(selectedDir))) valid.insert(name);
+    }
+    auto chosen=chooseGame(valid,selectedDir);
+    for (auto &ge:games) if (!chosen.empty() && folded(ge.dir)==chosen) return ge.dir;
+    return {};
 }
+std::string pendingGameDir() {
+    std::lock_guard<std::mutex> g(gLock);
+    return busy ? selectedDir : "";
+}
+std::string gamesRunningName() { return gameTarget(); }
 
+static BOOL CALLBACK requestClose(HWND w,LPARAM pid) {
+    DWORD owner=0;
+    GetWindowThreadProcessId(w,&owner);
+    if (owner==DWORD(pid) && IsWindowVisible(w)) PostMessageW(w,WM_CLOSE,0,0);
+    return TRUE;
+}
 void gamesQuit() {
-    forEachGameProcess([](DWORD pid, const std::string &f) {
-        HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-        if (p) { TerminateProcess(p, 0); CloseHandle(p); logmsg("[room] Closed %s (process %lu)", f.c_str(), pid); }
-    });
+    auto chosen=gameTarget();
+    if (!chosen.empty()) {
+        forEachGameProcess([&](DWORD pid,const std::string &dir) {
+            if (folded(chosen)==folded(dir)) EnumWindows(requestClose,LPARAM(pid));
+        });
+        for(int i=0;i<20 && gamesOpenDirs().count(folded(chosen));i++) Sleep(250);
+        if (gamesOpenDirs().count(folded(chosen))) {
+            setStatus(tr("El juego sigue abierto. Revisá si pide confirmación en la PC.","The game is still open. Check for a confirmation on the PC."));
+            return;
+        }
+    }
+    auto open=gamesOpenDirs();
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        for (auto &ge:games) if (ge.vr && open.count(folded(ge.dir))) {
+            status=tr("Hay otro juego VR abierto","Another VR game is open"); return;
+        }
+        selectedDir.clear();
+    }
+    HANDLE event=OpenEventW(EVENT_MODIFY_STATE,FALSE,L"Local\\VRminSteamVRExit");
+    if (event) { SetEvent(event); CloseHandle(event); }
 }
 
 void gamesLaunch(const std::string &id) {
@@ -244,6 +291,7 @@ void gamesLaunch(const std::string &id) {
         if (busy) return;
         for (auto &x : games) if (x.id == id) { ge = x; found = true; }
         if (!found) return;
+        selectedDir=ge.dir;
         busy = true;
         status = std::string(tr("Abriendo ", "Opening ")) + ge.name + "…";
         launching = Json::object().set("id", ge.id).set("name", ge.name).set("t", (long long)time(nullptr));
@@ -251,22 +299,55 @@ void gamesLaunch(const std::string &id) {
     }
     logmsg("[room] Opening %s from the headset%s", ge.name.c_str(), ge.vr ? "" : " (flat game)");
     std::thread([ge] {
+        auto fail=[](std::string reason) {
+            logmsg("[room] %s",reason.c_str());
+            std::lock_guard<std::mutex> lock(gLock);
+            busy=false; launching=Json(); selectedDir.clear(); status=reason;
+        };
         if (ge.vr) {
-            SetupState s = setupCheck();
-            if (!s.runtimeOk || !s.ocOk) {
-                setStatus(tr("Preparando VRmin en Windows (aceptá el permiso en la PC)…", "Setting up VRmin on Windows (accept the prompt on the PC)…"));
-                setupActivate();
-            }
+            if (!questConnected()) return fail(tr("Conectá el Quest primero", "Connect your Quest first"));
+            if (!setupActivate()) return fail(tr("Revisá la instalación de SteamVR y el registro del driver", "Check SteamVR installation and driver registration"));
         }
         // Steam abre el juego (y Steam mismo, si estaba cerrado)
         std::wstring url = L"steam://rungameid/" + wide(ge.id);
-        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if ((INT_PTR)ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)<=32)
+            return fail(tr("Steam no pudo abrir el juego", "Steam could not launch the game"));
+        if (ge.vr && gameActive()) profilesBegin(ge.dir);
         setStatus(ge.vr ? std::string(tr("Abriendo ", "Opening ")) + ge.name + tr("… (si Steam pregunta, elegí VR en la PC)", "… (if Steam asks, choose VR on the PC)")
                         : std::string(tr("Abriendo ", "Opening ")) + ge.name + tr("… aparece en el escritorio", "… it shows up on the desktop"));
-        for (int i = 0; i < 40 && !gameActive(); i++) Sleep(1000);
+        bool started=false, seen=false, streaming=false;
+        uint64_t firstSeen=0;
+        for (int i=0;i<(ge.vr?60:20);i++) {
+            if(ge.vr && !questConnected()) return fail(tr("Se desconectó el Quest al iniciar","Quest disconnected during launch"));
+            started=gamesOpenDirs().count(folded(ge.dir))>0;
+            if(started) {
+                seen=true;
+                if(!ge.vr) break;
+                if(!firstSeen) firstSeen=nowNs();
+                // Loading frames repeated by the Host cannot confirm a successful launch.
+                streaming=latestRealFrame()>firstSeen && latestEncodedFrame()>firstSeen && latestSentFrame()>firstSeen;
+                if(streaming) break;
+            } else firstSeen=0;
+            Sleep(1000);
+        }
+        if (!started && seen) return fail(tr("El juego se abrió y se cerró durante el inicio. Revisá los registros del juego en la PC.",
+                                            "The game exited during launch. Check its log on the PC."));
+        if (!started) return fail(tr("Steam no inició el juego. Revisá la PC.","Steam did not start the game. Check the PC."));
+        if (ge.vr && !streaming) {
+            if(latestRealFrame()<=firstSeen) {
+                if(!processRunning(L"vrserver.exe")) return fail(tr("El juego abrió sin SteamVR. Revisá el modo de inicio en Steam.",
+                                                                    "The game opened without SteamVR. Check Steam launch mode."));
+                if(!steamDriverConnected()) return fail(tr("SteamVR no conectó el driver VRmin. Revisá Complementos en SteamVR.",
+                                                            "SteamVR did not connect the VRmin driver. Check SteamVR Add-ons."));
+                return fail(tr("El driver está conectado pero no recibe cuadros nuevos.","Driver connected but no fresh frames arrived."));
+            }
+            if(latestEncodedFrame()<=firstSeen) return fail(tr("Llegó imagen pero falló la codificación. Probá la GPU en Ajustes.",
+                                                               "Frames arrived but encoding failed. Run Test GPU in Settings."));
+            return fail(tr("Hay video codificado pero no se completó el envío al Quest.","Video encoded but delivery to Quest stalled."));
+        }
         std::lock_guard<std::mutex> g(gLock);
         busy = false;
-        if (gameActive()) launching = Json();
+        launching = Json();
         if (status.rfind(tr("Abriendo", "Opening"), 0) == 0 || status.rfind(tr("Preparando", "Setting"), 0) == 0) status.clear();
     }).detach();
 }

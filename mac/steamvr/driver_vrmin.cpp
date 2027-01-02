@@ -38,7 +38,14 @@ static void logf(const char *fmt, ...) {
   va_start(a, fmt);
   vsnprintf(b, sizeof b, fmt, a);
   va_end(a);
+#ifdef VRMIN_WINDOWS
+  if (!g_log) {
+    const wchar_t *base = _wgetenv(L"LOCALAPPDATA");
+    if (base) g_log = _wfopen((std::wstring(base) + L"\\VRmin\\driver_vrmin.log").c_str(), L"w");
+  }
+#else
   if (!g_log) g_log = fopen("C:\\questvrbridge\\driver_vrmin.log", "w");
+#endif
   if (g_log) { fprintf(g_log, "%s\n", b); fflush(g_log); }
   if (VRDriverLog()) { strncat(b, "\n", sizeof b - strlen(b) - 1); VRDriverLog()->Log(b); }
 }
@@ -224,6 +231,8 @@ struct Track {
   float joint[2][26][7] = {};
 };
 static std::mutex g_trackLock;
+#include "../display_lock.h"
+static VrDisplayClock g_clock{};
 static Track g_track;
 static std::atomic<uint32_t> g_poseId{0};   // (frames carry it: the Quest only shows frames whose pose it knows)
 
@@ -322,6 +331,8 @@ static void parse_pose(const char *line) {
     t.hj[h] = m == 26 * 7;
   }
   std::lock_guard<std::mutex> g(g_trackLock);
+  const char *dl = strstr(line, "\"lockHz\":");
+  vr_clock_pose(&g_clock, (int64_t)(now_s()*1e9), dl ? atoi(dl+9) : 0);
   g_track = t;
   g_poseId = t.id;
 }
@@ -439,7 +450,14 @@ public:
 static const int SLOTS = 3;
 static const uint32_t SHM_MAGIC = 0x31535256;                       // "VRS1"
 static const uint32_t GPU_OK = 0x31555047, GPU_FAIL = 0x4c494146;   // "GPU1", "FAIL" (VRmin Host opened them or not)
-static const uint32_t SHM_SLOT = 65536;                             // (only floating panels would go there)
+// Voile runs in a separate Linux guest. Its D3D textures cannot be opened
+// by DXMT on the host. Use VRmin's VRS1 pixel slots only in that build.
+#if defined(VRMIN_VOILE) || defined(VRMIN_WINDOWS)
+static constexpr bool guestPixels = true;
+#else
+static constexpr bool guestPixels = false;
+#endif
+static const uint32_t SHM_SLOT = guestPixels ? 2560u * 2560 * 8 : 65536;                             // (only floating panels would go there)
 struct ShmHdr {
   volatile uint32_t magic, nonce, ack, nslots, slotSize;
   volatile uint32_t reserved[3];   // [0] GPU_OK / GPU_FAIL, [1] texture generation it answers
@@ -511,7 +529,7 @@ class FrameSender {
   // The copies the GPU hasn't finished, in order: a thread tells VRmin Host about each one when its event is set, so
   // SteamVR's compositor doesn't wait for the GPU in Present and PostPresent (waiting there, it missed frames:
   // "WaitForAcquire timed out" in vrcompositor.txt). Without Flush1, finish() waits as before.
-  struct Copy { int slot; uint32_t pose, w, h, gen; };
+  struct Copy { int slot; uint32_t pose, w, h, gen; bool shared; };
   std::deque<Copy> copies;
   HANDLE doneEv[SLOTS] = {};
   std::condition_variable wake;
@@ -522,9 +540,17 @@ class FrameSender {
   enum { OFFER, WAIT_SHM, WAIT_GPU, ON } stage = OFFER;
   HANDLE file = INVALID_HANDLE_VALUE, map = nullptr;
   ShmHdr *shm = nullptr;
+  bool winShared=false, pendingShared=false;
+  bool useStaging() const {
+#ifdef VRMIN_WINDOWS
+    return !winShared || shm->reserved[0]!=GPU_OK || shm->reserved[1]!=gen || shm->reserved[2]!=0;
+#else
+    return guestPixels;
+#endif
+  }
   wchar_t path[64] = {};
   // shared textures
-  ID3D11Texture2D *tex[SLOTS] = {};
+  ID3D11Texture2D *tex[SLOTS] = {}, *readback[SLOTS] = {};
   ID3D11Query *query[SLOTS] = {};
   int pending = -1;   // slot copied, waiting for the GPU
   uint32_t pendingPose = 0, pendingW = 0, pendingH = 0;   // (size of an eye of the frame in the pending slot)
@@ -629,11 +655,17 @@ private:
   bool init_device() {
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
     if (FAILED(hr)) { logf("Frames: no D3D11 device (%lx)", (unsigned long)hr); return false; }
+#ifndef VRMIN_WINDOWS   // (Voile: no completion events in the guest)
+    if (guestPixels) return true;
+#endif
     if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext3), (void **)&ctx3))) ctx3 = nullptr;
     if (ctx3) {
       for (HANDLE &e : doneEv) e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
       std::thread([this] { notify_loop(); }).detach();
     }
+#ifdef VRMIN_WINDOWS
+    return true;
+#endif
     HMODULE gdi = LoadLibraryA("gdi32.dll");
     kmt_fn kOpenAd = (kmt_fn)GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"), kCreate = (kmt_fn)GetProcAddress(gdi, "D3DKMTCreateDevice");
     kQuery = (kmt_fn)GetProcAddress(gdi, "D3DKMTQueryResourceInfo");
@@ -695,6 +727,22 @@ private:
 
   // [5][nonce u32][slot size u32][file's path on the Mac]
   bool offer_shm() {
+#ifdef VRMIN_WINDOWS
+    char u[96];
+    snprintf(u, sizeof u, "mapa:Local\\VRminSteamVR_%lu", GetCurrentProcessId());
+    if (!shm) {
+      uint32_t total = 64 + SHM_SLOT * SLOTS;
+      map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, total, u+5);
+      if (!map || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (map) CloseHandle(map);
+        map = nullptr;
+        logf("Frames: failed to create a unique VRS1 mapping");
+        return false;
+      }
+      shm = (ShmHdr *)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, total);
+      if (!shm) { CloseHandle(map); map = nullptr; logf("Frames: MapViewOfFile failed"); return false; }
+    }
+#else
     if (!shm) {
       uint32_t total = 64 + SHM_SLOT * SLOTS;
       CreateDirectoryW(L"C:\\questvrbridge", nullptr);
@@ -705,10 +753,13 @@ private:
       shm = map ? (ShmHdr *)MapViewOfFile(map, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, total) : nullptr;
       if (!shm) { logf("Frames: couldn't map the shared file"); return false; }
     }
+    char guestPath[128];
+    snprintf(guestPath, sizeof guestPath, "/home/user/prefix/drive_c/questvrbridge/cuadros_%lu.bin", GetCurrentProcessId());
     typedef char *(CDECL * unix_name_fn)(LPCWSTR);
     unix_name_fn unixName = (unix_name_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "wine_get_unix_file_name");
-    char *u = unixName ? unixName(path) : nullptr;
+    char *u = guestPixels ? guestPath : unixName ? unixName(path) : nullptr;
     if (!u) { logf("Frames: not running in Wine (VRmin Host on Windows isn't supported yet)"); return false; }
+    #endif
     shm->magic = SHM_MAGIC; shm->nslots = SLOTS; shm->slotSize = SHM_SLOT; shm->ack = 0;
     shm->reserved[0] = shm->reserved[1] = shm->reserved[2] = 0;
     for (auto &s : shm->state) s = 0;
@@ -720,12 +771,17 @@ private:
     if (n > 1024) n = 1024;
     for (int i = 0; i < 4; i++) { p[i] = (uint8_t)(nonce >> (24 - 8 * i)); p[4 + i] = (uint8_t)(SHM_SLOT >> (24 - 8 * i)); }
     memcpy(p + 8, u, n);
-    HeapFree(GetProcessHeap(), 0, u);
+    if (!guestPixels) HeapFree(GetProcessHeap(), 0, u);
     return send_packet(fs, 5, p, 8 + n);
   }
 
   void release_textures() {
+#ifdef VRMIN_WINDOWS
+    if (shm && pending>=0) shm->state[pending]=0;
+#endif
     for (int i = 0; i < SLOTS; i++) {
+      if (readback[i]) readback[i]->Release();
+      readback[i] = nullptr;
       if (tex[i]) tex[i]->Release();
       if (query[i]) query[i]->Release();
       tex[i] = nullptr;
@@ -746,15 +802,50 @@ private:
     d.Width = w * 2; d.Height = h; d.MipLevels = 1; d.ArraySize = 1;
     d.Format = typeless(sd.Format); d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
     d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; d.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+#ifdef VRMIN_WINDOWS
+    winShared=true;
+#else
+    if (guestPixels) d.MiscFlags = 0;
+#endif
+    D3D11_TEXTURE2D_DESC cpu = d;
+    cpu.Usage = D3D11_USAGE_STAGING;
+    cpu.BindFlags = 0; cpu.MiscFlags=0;
+    cpu.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     uint8_t p[9 + SLOTS * 56] = {};
     D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
     for (int i = 0; i < SLOTS; i++) {
+#ifdef VRMIN_WINDOWS
+      HRESULT hr=dev->CreateTexture2D(&d,nullptr,&tex[i]);
+      if (FAILED(hr)) {
+        logf("D3D11: shared texture unavailable (0x%lx)",(unsigned long)hr);
+        winShared=false;
+        d.MiscFlags=0;
+        hr=dev->CreateTexture2D(&d,nullptr,&tex[i]);
+      }
+      if (FAILED(hr) || FAILED(dev->CreateQuery(&qd,&query[i])) ||
+          FAILED(dev->CreateTexture2D(&cpu,nullptr,&readback[i]))) {
+        release_textures(); return false;
+      }
+      if (winShared) {
+        IDXGIResource *res=nullptr;
+        HANDLE shared=nullptr;
+        if (SUCCEEDED(tex[i]->QueryInterface(IID_PPV_ARGS(&res)))) {
+          res->GetSharedHandle(&shared);
+          res->Release();
+        }
+        if (!shared) { winShared=false; logf("D3D11: no DXGI handle"); }
+        uint64_t value=(uintptr_t)shared;
+        memcpy(p+9+i*8,&value,8);
+      }
+#else
       if (FAILED(dev->CreateTexture2D(&d, nullptr, &tex[i])) || FAILED(dev->CreateQuery(&qd, &query[i])) ||
-          !shared_name(tex[i], (char *)p + 9 + i * 56)) {
+          (guestPixels ? FAILED(dev->CreateTexture2D(&cpu, nullptr, &readback[i]))
+                       : !shared_name(tex[i], (char *)p + 9 + i * 56))) {
         logf("Frames: couldn't make the shared textures");
         release_textures();
         return false;
       }
+    #endif
     }
     texW = d.Width; texH = d.Height; texFmt = d.Format; gen++;
     shm->reserved[0] = 0; shm->reserved[1] = gen;
@@ -763,14 +854,19 @@ private:
     p[4] = (uint8_t)(texW / 2 >> 8); p[5] = (uint8_t)(texW / 2); p[6] = (uint8_t)(texH >> 8); p[7] = (uint8_t)texH;
     p[8] = texFmt == DXGI_FORMAT_B8G8R8A8_TYPELESS ? 0 : 1;
     logf("Frames: shared textures offered to VRmin Host (%ux%u per eye)", texW / 2, texH);
-    return send_packet(fs, 10, p, sizeof p);
+#ifdef VRMIN_WINDOWS
+    // KMT handles, little endian, valid only while the three driver textures live.
+    return !winShared || send_packet(fs,15,p,9+8*SLOTS);
+#else
+    return guestPixels || send_packet(fs, 10, p, sizeof p);
+#endif
   }
 
   // [11][slot][pose id u32][format][width of an eye u16][height u16]
-  bool notify(int slot, uint32_t pose, uint32_t ew, uint32_t eh) {
+  bool notify(int slot, uint32_t pose, uint32_t ew, uint32_t eh, bool shared) {
     uint8_t p[10] = {(uint8_t)slot, (uint8_t)(pose >> 24), (uint8_t)(pose >> 16), (uint8_t)(pose >> 8), (uint8_t)pose, (uint8_t)(texFmt == DXGI_FORMAT_B8G8R8A8_TYPELESS ? 0 : 1),
                      (uint8_t)(ew >> 8), (uint8_t)ew, (uint8_t)(eh >> 8), (uint8_t)eh};
-    return send_packet(fs, 11, p, sizeof p);
+    return send_packet(fs, guestPixels ? (shared ? 16 : 6) : 11, p, sizeof p);
   }
 
   // Connects and offers the shared file and textures, one step per frame. True when frames can go.
@@ -795,7 +891,7 @@ private:
     case WAIT_SHM:
       if (shm->ack == shm->nonce) {
         if (!offer_textures(sd)) { failed = true; close_connection(nullptr); return false; }
-        stage = WAIT_GPU;
+        stage = guestPixels ? ON : WAIT_GPU;
         askedAt = t;
       } else if (t - askedAt > 3) close_connection("VRmin Host didn't open the shared file; trying again");
       return false;
@@ -807,7 +903,7 @@ private:
     case ON:
       if (sd.Width > texW || sd.Height > texH || typeless(sd.Format) != texFmt) {
         if (!offer_textures(sd)) { failed = true; close_connection(nullptr); return false; }
-        stage = WAIT_GPU;
+        stage = guestPixels ? ON : WAIT_GPU;
         askedAt = t;
         return false;
       }
@@ -832,8 +928,14 @@ public:
     if (!device()) return;
     D3D11_TEXTURE2D_DESC sd = {};
     sd.Width = (box[0].right - box[0].left) * 2; sd.Height = box[0].bottom - box[0].top; sd.Format = fmt;
+    if (guestPixels && (!sd.Width || !sd.Height || sd.Width > 5120 || sd.Height > 2560 ||
+        (typeless(fmt) != DXGI_FORMAT_B8G8R8A8_TYPELESS && typeless(fmt) != DXGI_FORMAT_R8G8B8A8_TYPELESS))) {
+      if (!dropped++) logf("Voile: unsupported stereo frame %ux%u format %u",sd.Width,sd.Height,(unsigned)fmt);
+      return;
+    }
     if (!ready(sd)) return;
     if (!ctx3 && pending >= 0) finish();
+    if (guestPixels && (pending >= 0 || stage != ON)) { dropped++; return; }
     int slot = -1;
     for (int i = 0; i < SLOTS && slot < 0; i++) if (shm->state[i] == 0) slot = i;
     if (slot < 0) { dropped++; return; }   // (VRmin Host is still busy with the 3)
@@ -844,11 +946,16 @@ public:
       ctx->CopySubresourceRegion(tex[slot], 0, e * sd.Width / 2, 0, 0, src[e], 0, &b);
     }
     draw_overlays(tex[slot], sd.Width / 2, sd.Height, over);
+    pendingShared=guestPixels && !useStaging();
+    if (guestPixels && !pendingShared) {
+      D3D11_BOX frame = {0, 0, 0, sd.Width, sd.Height, 1};
+      ctx->CopySubresourceRegion(readback[slot], 0, 0, 0, 0, tex[slot], 0, &frame);
+    }
     ctx->End(query[slot]);
     if (ctx3) {
       ResetEvent(doneEv[slot]);
       ctx3->Flush1(D3D11_CONTEXT_TYPE_ALL, doneEv[slot]);
-      copies.push_back({(int)slot, pose, sd.Width / 2, sd.Height, gen});
+      copies.push_back({(int)slot, pose, sd.Width / 2, sd.Height, gen, pendingShared});
       wake.notify_one();
       return;
     }
@@ -859,19 +966,33 @@ public:
     pendingH = sd.Height;
   }
 
+  // (with mutex() held, once the GPU finished) The frame's pixels go into its slot of the shared memory
+  bool read_pixels(int slot, uint32_t w, uint32_t h) {
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(ctx->Map(readback[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) return false;
+    const size_t row = size_t(w) * 8;
+    const bool fits = m.RowPitch >= row && row * h <= SHM_SLOT;
+    auto dst = reinterpret_cast<uint8_t *>(shm) + 64 + slot * SHM_SLOT;
+    for (uint32_t y = 0; fits && y < h; ++y)
+      memcpy(dst + row * y, static_cast<uint8_t *>(m.pData) + size_t(m.RowPitch) * y, row);
+    ctx->Unmap(readback[slot], 0);
+    return fits;
+  }
+
   // (with mutex() held) When the GPU finished the copy, VRmin Host is told
   void finish() {
     if (pending < 0 || fs == INVALID_SOCKET) return;
     BOOL done = FALSE;
     for (double until = now_s() + 0.02; ctx->GetData(query[pending], &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK;) {
-      if (now_s() > until) return;   // (checked again with the next frame)
+      if (guestPixels || now_s() > until) return;   // (checked again with the next frame)
       Sleep(1);
     }
     int slot = pending;
     pending = -1;
+    if (guestPixels && !pendingShared && !read_pixels(slot, pendingW, pendingH)) { shm->state[slot] = 0; dropped++; return; }
     MemoryBarrier();
     shm->state[slot] = 1;
-    if (!notify(slot, pendingPose, pendingW, pendingH)) { shm->state[slot] = 0; close_connection("lost; trying again"); return; }
+    if (!notify(slot, pendingPose, pendingW, pendingH, pendingShared)) { shm->state[slot] = 0; close_connection("lost; trying again"); return; }
     sent++;
   }
 
@@ -888,9 +1009,10 @@ public:
       copies.pop_front();
       if (!shm) continue;
       if (!done || stage != ON || c.gen != gen) { shm->state[c.slot] = 0; continue; }
+      if (guestPixels && !c.shared && !read_pixels(c.slot, c.w, c.h)) { shm->state[c.slot] = 0; dropped++; continue; }
       MemoryBarrier();
       shm->state[c.slot] = 1;
-      if (!notify(c.slot, c.pose, c.w, c.h)) { shm->state[c.slot] = 0; close_connection("lost; trying again"); continue; }
+      if (!notify(c.slot, c.pose, c.w, c.h, c.shared)) { shm->state[c.slot] = 0; close_connection("lost; trying again"); continue; }
       sent++;
     }
   }
@@ -1085,11 +1207,24 @@ public:
     }
   }
   // After Present: VRmin Host is told about the frame, then this waits for the headset's next vsync
+  int64_t nextNs=0, lastPeriod=0;
   void PostPresent(const Throttling_t *) override {
     { std::lock_guard<std::mutex> g(frames.mutex()); frames.finish(); }
-    double period = 1.0 / HZ.load(), t = now_s() - t0;
-    double next = (std::floor(t / period) + 1) * period;
-    while ((t = now_s() - t0) < next) Sleep((DWORD)((next - t) * 1000 > 1 ? (next - t) * 1000 - 1 : 0));
+    const int64_t period = 1000000000LL / (int)HZ.load();
+    int64_t now = (int64_t)(now_s()*1e9);
+    VrDisplayClock clock;
+    { std::lock_guard<std::mutex> g(g_trackLock); clock=g_clock; }
+    if(lastPeriod!=period || now-nextNs>period*2 || !clock.period) {
+      const int64_t base=(int64_t)(t0*1e9);
+      nextNs=base+((now-base)/period+1)*period;
+    } else {
+      nextNs+=period;
+      while(nextNs<=now) nextNs+=period;
+    }
+    lastPeriod=period;
+    nextNs=vr_clock_deadline(&clock,now,nextNs,period);
+    while ((now=(int64_t)(now_s()*1e9)) < nextNs)
+      Sleep((DWORD)std::max<int64_t>(0,(nextNs-now)/1000000-1));
   }
 };
 
@@ -1395,8 +1530,18 @@ class VRminProvider : public IServerTrackedDeviceProvider {
   std::atomic<bool> running{false};
   std::thread poses;
   bool hapticLogged = false;
+#ifdef VRMIN_WINDOWS
+  HANDLE exitRequest = nullptr;
+#endif
 public:
   EVRInitError Init(IVRDriverContext *ctx) override {
+#ifdef VRMIN_WINDOWS
+    HANDLE ready = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\VRminSteamVRReady");
+    if (!ready) return VRInitError_Init_HmdNotFound;
+    bool enabled = WaitForSingleObject(ready, 0) == WAIT_OBJECT_0;
+    CloseHandle(ready);
+    if (!enabled) return VRInitError_Init_HmdNotFound;
+#endif
     VR_INIT_SERVER_DRIVER_CONTEXT(ctx);
     logf("VRmin driver for SteamVR starting");
     WSADATA wsa;
@@ -1408,6 +1553,9 @@ public:
     VRServerDriverHost()->TrackedDeviceAdded("VRMIN-RIGHT", TrackedDeviceClass_Controller, &rightHand);
     VRServerDriverHost()->TrackedDeviceAdded("VRMIN-HAND-LEFT", TrackedDeviceClass_Controller, &leftFingers);
     VRServerDriverHost()->TrackedDeviceAdded("VRMIN-HAND-RIGHT", TrackedDeviceClass_Controller, &rightFingers);
+#ifdef VRMIN_WINDOWS
+    exitRequest = CreateEventW(nullptr,FALSE,FALSE,L"Local\\VRminSteamVRExit");
+#endif
     running = true;
     // Each new pose from the Quest goes to SteamVR (without the Quest: every 11 ms, the fixed ones)
     poses = std::thread([this] {
@@ -1445,12 +1593,21 @@ public:
   void Cleanup() override {
     running = false;
     if (poses.joinable()) poses.join();
+#ifdef VRMIN_WINDOWS
+    if (exitRequest) { CloseHandle(exitRequest); exitRequest=nullptr; }
+#endif
     host.stop();
     logf("VRmin driver stopping");
     VR_CLEANUP_SERVER_DRIVER_CONTEXT();
   }
   const char *const *GetInterfaceVersions() override { return k_InterfaceVersions; }
   void RunFrame() override {
+#ifdef VRMIN_WINDOWS
+    if (exitRequest && WaitForSingleObject(exitRequest,0)==WAIT_OBJECT_0) {
+      VREvent_Data_t data{};
+      VRServerDriverHost()->VendorSpecificEvent(k_unTrackedDeviceIndex_Hmd,VREvent_DriverRequestedQuit,data,0);
+    }
+#endif
     hmd.applyRate(g_cfgFps);
     VREvent_t e;
     while (VRServerDriverHost()->PollNextEvent(&e, sizeof e)) {

@@ -28,10 +28,13 @@ final class GameMenuUi implements Link.Listener {
         default void scanStarted() { closeGameMenu(); }
         /** El juego pasa a creer que estás en el centro, mirando hacia adelante (ver nativeGameRecenter). */
         void recenterGame();
+        int wristPin();
+        void pinWrist(int id,String app,String title,int w,int h);
         void openGameWindow(int id, String app, String title, int w, int h);
         boolean isWindowOpen(int id);
         void setHud(boolean on);
         void setGameHands(boolean on);
+        void live(String key, boolean on);
         void setHandGestures(boolean on);
         default void setHandAngles(float pitch, float roll) { }
         default void setVigia(boolean on) { }
@@ -131,7 +134,8 @@ final class GameMenuUi implements Link.Listener {
     }
 
     View view() { return root; }
-    void start() { Link.I.addListener(this); Tutorials.auto(root, "juego_menu"); root.post(tick); }
+    void screens() { tab=1; drawnKey=""; render(); }
+    void start() { Link.I.addListener(this); Link.I.send("{\"type\":\"overlayList\"}"); Tutorials.auto(root, "juego_menu"); root.post(tick); }
     void stop() { Link.I.removeListener(this); root.removeCallbacks(tick); }
 
     private SharedPreferences prefs() { return ctx.getSharedPreferences("qvb", Context.MODE_PRIVATE); }
@@ -140,7 +144,7 @@ final class GameMenuUi implements Link.Listener {
     @Override public void onConnection(boolean connected, String name) { render(); }
 
     /// Fila de una pantalla: ícono, nombre, y a la derecha «Abrir» o «Abierta»
-    private void screenRow(LinearLayout into, String icon, String title, String sub, boolean open, Runnable act) {
+    private LinearLayout screenRow(LinearLayout into, String icon, String title, String sub, boolean open, Runnable act) {
         LinearLayout r = Ui.row(ctx, icon, title, sub);
         TextView chip = open ? Ui.pill(ctx, I18n.t("Abierta")) : Ui.primary(ctx, I18n.t("Abrir"));
         chip.setTextSize(14);
@@ -150,6 +154,7 @@ final class GameMenuUi implements Link.Listener {
         r.setOnClickListener(v -> { act.run(); drawnKey = ""; r.postDelayed(this::render, 200); });
         chip.setOnClickListener(v -> r.performClick());
         into.addView(r);
+        return r;
     }
 
     /// «Jugando hace 12 min · 90 cps · 8 ms»
@@ -219,6 +224,7 @@ final class GameMenuUi implements Link.Listener {
                 + prefs().getInt("posture", 0) + prefs().getFloat("heightM", 1.75f) + prefs().getBoolean("standReal", true) + host.vigia()
                 + selEye + selFps + selMbps + selFov + selFovC + showDetail + applied + qAll + (st == null ? "" : String.valueOf(st.optJSONObject("cfg")))
                 + host.isWindowOpen(WindowUi.MONITOR_ID) + calMsg;
+        key += ":"+prefs().getBoolean("gameSgsr",false)+prefs().getBoolean("mixedHands",false)+prefs().getBoolean("gameCompanion",false)+prefs().getBoolean("displayLock",true);
         int scanStatus=tab==4?VRtice.control(0):-1;
         if(tab==4)key+=":"+scanStatus+":"+VRtice.writing()+":"+(VRtice.writing()?VRtice.progress():0);
         if (key.equals(drawnKey)) return;
@@ -385,7 +391,7 @@ final class GameMenuUi implements Link.Listener {
         right.addView(Ui.section(ctx, I18n.t("Modos")));
         if (!host.vigia()) {
             // Tocarlo muestra su tutorial (con «Empezar»); si lo apagaste, empieza directo
-            LinearLayout vg = Ui.row(ctx, "eye", I18n.t("Modo Centinela"), I18n.t("Jugá sin el visor puesto: el juego se ve en la Mac"));
+            LinearLayout vg = Ui.row(ctx, "eye", I18n.t("Modo Centinela"), I18n.host("Jugá sin el visor puesto: el juego se ve en la Mac"));
             TextView go = Ui.primary(ctx, I18n.t("Empezar"));
             go.setTextSize(14);
             go.setPadding(dp(ctx, 16), dp(ctx, 6), dp(ctx, 16), dp(ctx, 6));
@@ -398,7 +404,7 @@ final class GameMenuUi implements Link.Listener {
             LinearLayout cal = Ui.row(ctx, "recenter", I18n.t("Calibrar la altura"), I18n.t("Parate derecho con los controles delante del pecho: en 3 segundos se toma tu posición"));
             cal.setOnClickListener(v -> host.vigiaCalibrate());
             right.addView(cal);
-            toggle(I18n.t("Modo Centinela"), I18n.t("Encendido: el juego se ve en la Mac"), true, on -> { if (!on) host.setVigia(false); });
+            toggle(I18n.t("Modo Centinela"), I18n.host("Encendido: el juego se ve en la Mac"), true, on -> { if (!on) host.setVigia(false); });
         }
         right.addView(Ui.section(ctx, I18n.t("Rendimiento")));
         toggle(I18n.t("Indicador de rendimiento"), I18n.t("Cuadros por segundo, Wi-Fi y demora"),
@@ -411,7 +417,12 @@ final class GameMenuUi implements Link.Listener {
     /// Pestaña «Imagen»: la calidad a la derecha; a la izquierda lo avanzado (y en Pico, la realidad mixta)
     private void renderImage(JSONObject st) {
         gameQuality(st);
+        list = left;
         left.addView(Ui.section(ctx, I18n.t("Más ajustes")));
+        toggle("Display Lock", I18n.english()?"Align frame timing with Quest refresh":"Sincronizar los cuadros con el visor",
+            prefs().getBoolean("displayLock",true),on->host.live("displayLock",on));
+        toggle("Snapdragon GSR", I18n.english()?"For upscaling with foveated encoding off":"Al ampliar la imagen, sin codificación foveada",
+            prefs().getBoolean("gameSgsr",false),on->host.live("gameSgsr",on));
         LinearLayout adv = Ui.row(ctx, "sliders", I18n.t("Avanzado"), I18n.t("Escala de render, campo de visión, controles de Index"));
         adv.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
         adv.setOnClickListener(v -> { advPage = true; drawnKey = ""; render(); slide(1); });
@@ -425,7 +436,7 @@ final class GameMenuUi implements Link.Listener {
         JSONObject a = st == null ? null : st.optJSONObject("adv");
         JSONObject g = a == null ? null : a.optJSONObject("game");
         list = left;
-        if (g == null) { left.addView(Ui.label(ctx, I18n.t("Sin conexión con la Mac"), 15, Ui.TEXT2, false)); return; }
+        if (g == null) { left.addView(Ui.label(ctx, I18n.host("Sin conexión con la Mac"), 15, Ui.TEXT2, false)); return; }
         // Para qué se configura: este juego (no se puede elegir otro desde acá) o todos los juegos
         JSONObject adv = st == null ? null : st.optJSONObject("adv");
         JSONObject all = adv == null ? null : adv.optJSONObject("all");
@@ -478,6 +489,12 @@ final class GameMenuUi implements Link.Listener {
         left.addView(Ui.section(ctx, I18n.t("Jugar con las manos")));
         toggle(I18n.t("Jugar con las manos (experimental)"), I18n.t("Sin controles, tus manos hacen de control con gestos. No se recomienda en juegos rápidos."),
                 prefs().getBoolean("handGestures", true), on -> { prefs().edit().putBoolean("handGestures", on).apply(); host.setHandGestures(on); });
+        toggle(I18n.english()?"Independent hands":"Manos independientes",
+            I18n.english()?"Use a controller and your free hand":"Usá un control y la otra mano libre",
+            prefs().getBoolean("mixedHands",false),on->host.live("mixedHands",on));
+        toggle(I18n.english()?"Wrist panel":"Panel de muñeca",
+            I18n.english()?"Turn your hand or controller toward you":"Girá la muñeca o el control hacia vos",
+            prefs().getBoolean("gameCompanion",false),on->host.live("gameCompanion",on));
         LinearLayout gn = Ui.row(ctx, "hand", I18n.t("Gestos de las manos"), I18n.t("Joystick virtual, qué hace cada gesto y macros (con dibujos)"));
         gn.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
         gn.setOnClickListener(v -> { gesturesPage = true; drawnKey = ""; render(); slide(1); });
@@ -532,7 +549,8 @@ final class GameMenuUi implements Link.Listener {
 
     /// Página «Ventanas y pantallas»: a la izquierda las pantallas, a la derecha las ventanas (agrupadas por app)
     private void renderScreens(JSONObject st) {
-        if (st == null) { left.addView(Ui.label(ctx, I18n.t("Sin conexión con la Mac"), 15, Ui.TEXT2, false)); return; }
+        if (st == null) { left.addView(Ui.label(ctx, I18n.host("Sin conexión con la Mac"), 15, Ui.TEXT2, false)); return; }
+        left.addView(Ui.label(ctx,I18n.english()?"Move or use a window, then hold Menu to return to the game.":"Mové o usá la ventana. Mantené Menú para volver a jugar.",14,Ui.TEXT2,false));
         left.addView(Ui.section(ctx, I18n.t("Pantallas")));
         JSONObject md = st.optJSONObject("mainDisplay");
         if (md != null) {
@@ -554,7 +572,7 @@ final class GameMenuUi implements Link.Listener {
         right.addView(Ui.section(ctx, I18n.t("Ventanas")));
         JSONArray ws = st.optJSONArray("windows");
         if (ws == null || ws.length() == 0) {
-            right.addView(Ui.label(ctx, I18n.t("No hay ventanas abiertas en la Mac."), 15, Ui.TEXT2, false));
+            right.addView(Ui.label(ctx, I18n.host("No hay ventanas abiertas en la Mac."), 15, Ui.TEXT2, false));
             return;
         }
         // Agrupadas por app, en orden alfabético
@@ -570,7 +588,16 @@ final class GameMenuUi implements Link.Listener {
             for (JSONObject w : e.getValue()) {
                 final int id = w.optInt("id"), ww = w.optInt("w"), hh = w.optInt("h");
                 final String app = w.optString("app"), t = w.optString("title");
-                screenRow(right, "window", t.isEmpty() ? app : t, ww + "×" + hh, host.isWindowOpen(id), () -> host.openGameWindow(id, app, t, ww, hh));
+                LinearLayout r=screenRow(right, "window", t.isEmpty() ? app : t, ww + "×" + hh, host.isWindowOpen(id), () -> host.openGameWindow(id, app, t, ww, hh));
+                if(!host.isWindowOpen(id)) {
+                    boolean pinned=host.wristPin()==id;
+                    View watch=HomeUi.round(ctx,"watch",42,pinned?WidgetKit.ACCENT:WidgetKit.track(),
+                            pinned?WidgetKit.ON_ACCENT:WidgetKit.text(),false,v->host.pinWrist(id,app,t,ww,hh));
+                    watch.setContentDescription(I18n.english()?(pinned?"Unpin from wrist":"Pin to wrist"):(pinned?"Quitar de la muñeca":"Fijar en la muñeca"));
+                    LinearLayout.LayoutParams pin=new LinearLayout.LayoutParams(dp(ctx,42),dp(ctx,42));
+                    pin.leftMargin=dp(ctx,8);
+                    r.addView(watch,pin);
+                }
             }
         }
     }
@@ -676,7 +703,7 @@ final class GameMenuUi implements Link.Listener {
         right.addView(Ui.section(ctx, I18n.t("Imagen del juego")));
         JSONObject cfg = st == null ? null : st.optJSONObject("cfg");
         if (cfg == null) {
-            right.addView(Ui.label(ctx, I18n.t("Sin conexión con la Mac"), 15, Ui.TEXT2, false));
+            right.addView(Ui.label(ctx, I18n.host("Sin conexión con la Mac"), 15, Ui.TEXT2, false));
             return;
         }
         // Para este juego o para todos: si el juego ya tiene su propia calidad, arranca en «este juego»
@@ -711,7 +738,7 @@ final class GameMenuUi implements Link.Listener {
                     applied = false;
                 });
         if (showDetail || prof < 0) {
-            pills(I18n.t("Nitidez"), I18n.t("Píxeles por ojo · más = la Mac trabaja más") + "\n" + I18n.t("Hay que volver a abrir el juego para que se aplique."),
+            pills(I18n.t("Nitidez"), I18n.host("Píxeles por ojo · más = la Mac trabaja más") + "\n" + I18n.t("Hay que volver a abrir el juego para que se aplique."),
                     new String[]{"1024", "1280", "1536", "1832", "2048", "2304", "2560"}, selEye, i -> { selEye = i; applied = false; });
             pills(I18n.t("Fluidez"), I18n.t("Cuadros por segundo del visor"),
                     new String[]{"72 Hz", "90 Hz", "120 Hz"}, selFps, i -> { selFps = i; applied = false; });

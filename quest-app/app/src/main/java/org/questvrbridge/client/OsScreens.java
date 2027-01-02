@@ -34,7 +34,7 @@ import java.util.concurrent.Executors;
  */
 final class OsScreens {
     interface Actions {
-        void play(String gameId);
+        void play(String gameId, JSONObject warn);
         void backToGame();
         void quitGame();
         void connect(Link.Mac m);
@@ -59,7 +59,7 @@ final class OsScreens {
         body.setOrientation(LinearLayout.VERTICAL);
         if (st == null) {
             body.setGravity(Gravity.CENTER);
-            body.addView(note(c, I18n.t("Conectate a tu Mac para ver tus juegos.")));
+            body.addView(note(c, I18n.host("Conectate a tu Mac para ver tus juegos.")));
             body.addView(button(c, I18n.t("Conectar"), true, v -> a.openMac()), wrap(c, 16));
             return window(c, I18n.t("Juegos"), body, false);
         }
@@ -97,7 +97,7 @@ final class OsScreens {
             tile.setOrientation(LinearLayout.VERTICAL);
             tile.setClickable(!busy);
             tile.setAlpha(busy ? 0.5f : 1f);
-            if (!busy) tile.setOnClickListener(v -> a.play(id));
+            if (!busy) tile.setOnClickListener(v -> a.play(id, g.optJSONObject("warn")));
             ImageView img = new ImageView(c);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
             img.setClipToOutline(true);
@@ -129,7 +129,7 @@ final class OsScreens {
 
     // ---------------------------------------------------------------- Mac
     static View mac(Context c, Actions a) {
-        return window(c, I18n.t("Mac"), macBody(c, a), true);
+        return window(c, I18n.host("Mac"), macBody(c, a), true);
     }
 
     /**
@@ -179,7 +179,7 @@ final class OsScreens {
             body.addView(section(c, I18n.t("Sonido")));
             LinearLayout g2 = group(c);
             boolean inQuest = "quest".equals(pr.getString("deskAudio", "mac"));
-            g2.addView(item(c, I18n.t("Dónde suena la Mac"), chips(c, new String[]{I18n.t("En el visor"), I18n.t("En la Mac")}, inQuest ? 0 : 1,
+            g2.addView(item(c, I18n.host("Dónde suena la Mac"), chips(c, new String[]{I18n.t("En el visor"), I18n.host("En la Mac")}, inQuest ? 0 : 1,
                     k -> a.setDeskAudio(k == 0 ? "quest" : "mac"))));
             g2.addView(divider(c));
             if (inQuest) {   // (desde su pantalla: solo tiene sentido si suena en el visor)
@@ -196,7 +196,7 @@ final class OsScreens {
             String mErr = st == null ? "" : st.optString("mouseErr");
             if (!mErr.isEmpty()) { TextView me = note(c, mErr); me.setTextColor(WidgetKit.ACCENT); me.setPadding(dp(c, 6), dp(c, 8), 0, 0); body.addView(me); }
             // olvidar, abajo y aparte (como en visionOS: lo que borra, en rojo y lejos de lo demás)
-            TextView forget = text(c, I18n.t("Olvidar esta Mac"), 15, true);
+            TextView forget = text(c, I18n.host("Olvidar esta Mac"), 15, true);
             forget.setTextColor(Color.rgb(255, 105, 97));
             forget.setGravity(Gravity.CENTER);
             forget.setPadding(0, dp(c, 22), 0, dp(c, 6));
@@ -207,7 +207,7 @@ final class OsScreens {
         }
         java.util.List<Link.Mac> list = Link.I.macs();
         if (list.isEmpty()) {
-            body.addView(note(c, I18n.t("Buscando… Abrí VRmin Host en la Mac, en la misma red Wi-Fi.")));
+            body.addView(note(c, I18n.host("Buscando… Abrí VRmin Host en la Mac, en la misma red Wi-Fi.")));
             return body;
         }
         for (Link.Mac m : list) {
@@ -479,7 +479,7 @@ final class OsScreens {
     private static TextView windowTitle(Context c,String title) {
         TextView t = text(c, title, 24, true);
         t.setAccessibilityHeading(true);
-        Ui.leadingIcon(t, title.equals(I18n.t("Mac")) ? "laptop" : title.equals(I18n.t("Juegos")) ? "gamepad" :
+        Ui.leadingIcon(t, title.equals(I18n.host("Mac")) ? "laptop" : title.equals(I18n.t("Juegos")) ? "gamepad" :
                 title.equals(I18n.t("Fotos")) ? "photo" : title.equals(I18n.t("Notas")) ? "panel" :
                 title.equals(I18n.t("Navegador")) ? "globe" : "window", 21, WidgetKit.accentInk());
         t.setCompoundDrawablePadding(dp(c,12));

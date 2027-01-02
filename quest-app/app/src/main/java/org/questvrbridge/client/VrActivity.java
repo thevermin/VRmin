@@ -15,6 +15,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -68,6 +69,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeSetLaserNoTouch(boolean on);
     static native void nativeSetPortal(boolean on);
     static native void nativeSetImage(float b, float c, float s, float sharp, float warm);
+    static native void nativeLiveVR(boolean lock, boolean mixed, boolean companion);
     static native void nativeSetSgsr(boolean on);
     static native void nativeSetHud(int id);
     static native void nativeSizePanel(int id, float factor);
@@ -306,6 +308,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     static native void nativeCuevaTime(int minute);
     static native void nativeCiudadTime(int minute);
     static native void nativeEstudioTime(int minute);
+    static native void nativeTrenTime(int minute);
+    static native void nativeTurnPlace();
     private int manualTime() {
         return prefs().getInt("auroraMinute",prefs().getBoolean("auroraDay",false)?720:0);
     }
@@ -313,6 +317,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     private static final int CUEVA_DUSK=18*60+30;    // (el sol entra por la boca)
     private static final int CIUDAD_NIGHT=20*60+35;  // (de noche, con todo prendido)
     private static final int ESTUDIO_DUSK=20*60;     // (anochece y llueve)
+    private static final int TREN_DUSK=18*60+36;     // (el sol bajo, sobre las lomas)
     private final Runnable solarClock = new Runnable() {
         public void run() {
             if(isDestroyed() || isFinishing()) return;
@@ -326,7 +331,9 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             nativeCiudadTime(city ? HomeUi.localMinute() : prefs().getInt("ciudadMinute",CIUDAD_NIGHT));
             boolean studio=prefs().getBoolean("estudioAuto",false);
             nativeEstudioTime(studio ? HomeUi.localMinute() : prefs().getInt("estudioMinute",ESTUDIO_DUSK));
-            if(auto || sand || cave || city || studio) ui.postDelayed(this,60000L-System.currentTimeMillis()%60000L);
+            boolean train=prefs().getBoolean("trenAuto",false);
+            nativeTrenTime(train ? HomeUi.localMinute() : prefs().getInt("trenMinute",TREN_DUSK));
+            if(auto || sand || cave || city || studio || train) ui.postDelayed(this,60000L-System.currentTimeMillis()%60000L);
         }
     };
     private final EnergyHistory energyHistory=new EnergyHistory();
@@ -354,6 +361,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         boolean swapEyes;
         android.view.ViewTreeObserver.OnGlobalLayoutListener themeListener;
         int zoomP = 0;                // 3D real: cuánto se amplía el video (0 = su tamaño · 100 = ×4)
+        boolean gameOnly;
         boolean inGame;               // se ve durante el juego (abierta desde el menú del juego)
         boolean paused;               // ventana de la sala pausada mientras hay un juego
         long downTime;
@@ -391,13 +399,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (env0 != Panos.ROOM && (!Panos.isPlace(env0) || !Panos.available(this, env0))) env0 = Panos.AURORA;   // (uno que ya no está)
         prefs().edit().putInt("env", env0).putInt("envBlend", 100).apply();
         if (Panos.isPlace(env0)) prefs().edit().putInt("lastPlace", env0).apply();
-        prefs().edit().putBoolean("hud", false).apply();                         // (el rendimiento ahora es un widget)
         WidgetKit.setAccent(prefs().getInt("accent", 0));   // VRmin OS: el color de todo (Ajustes › Apariencia)
         // El ahorro es una elección de esta sesión. Al volver desde pausa se conserva.
         if (state == null) prefs().edit().putBoolean("saver", false).apply();
         applyKeyboardView(prefs());
         nativePlaceOptions(Panos.ORBIT,prefs().getBoolean("orbitMotion",true),prefs().getBoolean("orbitLights",true));
         nativePlaceOptions(Panos.STUDIO,true,prefs().getBoolean("estudioLights",true));
+        nativePlaceOptions(Panos.TRAIN,prefs().getBoolean("trenMotion",true),prefs().getBoolean("trenLights",true));
         applyWorkspace(prefs());
         applyVisuals(prefs());
         nativeDistanceScale(prefs().getBoolean("distanceScale",false));
@@ -464,6 +472,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         startWidgets();
         ui.postDelayed(this::chooseWorkspace,800);
         askCamera();
+        applyLiveVR();
         nativeSetGameHands(prefs().getBoolean("gameHands", false));
         nativeSetHandGestures(prefs().getBoolean("handGestures", true));
         applyHandAngles();
@@ -489,7 +498,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 }
                 // Otro juego: sus propios ángulos de las manos
                 if (o != null) { String g = o.optString("gameName", ""); if (!g.equals(handGame)) { handGame = g; applyHandAngles(); } }
-                if (o != null) loading.onState(o);
+                if (o != null) { loading.onState(o); syncLiveVR(o.optJSONObject("liveVR")); }
                 ui.post(() -> refreshApps());   // (VRmin OS: Juegos y Mac al día)
                 if (inGameNow || o == null || !o.has("typing") || o.optBoolean("game")) return;
                 boolean t = o.optBoolean("typing");
@@ -505,6 +514,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 }
             }
             @Override public void onConnection(boolean connected, String name) {
+                if (!connected) { liveSent.clear(); mouseWarned = false; }
                 lastPanelOpen = SystemClock.uptimeMillis();
                 OsLog.i(connected ? "Mac conectada: " + name : "Mac desconectada");
                 if (connected) {
@@ -569,7 +579,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 @Override public void run() {
                     if (inGameNow || panels.containsKey(DIALOG_ID)) { ui.postDelayed(this, 30000); return; }   // (jugando o con otra pregunta: después)
                     showAlert(3, I18n.t("Hay una versión nueva de VRmin"),
-                            String.format(I18n.t("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host."), v),
+                            String.format(I18n.host("La %s ya está. Para instalarla, conectá el visor a la Mac con el cable y tocá «Actualizar» en VRmin Host."), v),
                             I18n.t("Más tarde"), I18n.t("Entendido"), () -> prefs().edit().putString("updateSeen", v).apply());
                 }
             });
@@ -756,19 +766,22 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 if(Link.I.isConnected()) DeskUi.sendCfg(this);
             }
         }
+        if(!on) { if(companionOpen) closeWristMenu(); wristPin=-1; }
         inGameNow = on;
-        if (hud != null) nativeSetPanelInGame(HUD_ID, on);   // (the HUD keeps redrawing during a game, as the keyboard does)
+        setHud(prefs().getBoolean("hud", false));   // (el indicador es de los juegos: aparece al entrar y se va al salir)
         if(on) { lastTyping=false; lastMacClick=0; if(kbAutoOpened) closeKeyboard(); }
         syncPerformance();
         if(!on && !VRtice.writing()) VRtice.control(3);
         if(!on) closeScanNote();
         syncWidgets();
         loading.onGameState(on);
-        for (Panel p : panels.values()) {
+        for (Panel p : new java.util.ArrayList<>(panels.values())) {
             if (!on && p.root != null) p.root.invalidate();
             if (p.win == null) continue;
             if (!on && p.inGame) {
+                if (p.gameOnly) { closeWindow(p.win.id); continue; }
                 p.inGame = false;
+                p.win.overlay(false);
                 nativeSetPanelInGame(p.win.id, false);
             }
             if (p.inGame) continue;
@@ -847,8 +860,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (memoryLow < 7 || memoryTold || scanNote != null || !openGameNote()) return;   // (unos 15 segundos seguidos)
         memoryTold = true;
         String close = pf.optString("cerrar");
-        scanText.setText(I18n.t("A la Mac no le queda memoria: el juego se puede trabar.") + "\n"
-                + (close.isEmpty() ? I18n.t("Cerrá lo que no uses en la Mac.") : I18n.t("Lo que más usa: ") + close));
+        scanText.setText(I18n.host("A la Mac no le queda memoria: el juego se puede trabar.") + "\n"
+                + (close.isEmpty() ? I18n.host("Cerrá lo que no uses en la Mac.") : I18n.t("Lo que más usa: ") + close));
         ui.postDelayed(noteGone, 12000);
     }
     private boolean openGameNote() {
@@ -912,7 +925,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if (panels.containsKey(GAME_MENU_ID)) return;
         OsLog.i("Menú del juego abierto");
         Panel p = createPanel(GAME_MENU_ID, 1300, 820, 0.95f, false);
-        if (p == null) return;
+        if (p == null) { nativeCloseGameMenu(); return; }
         p.inGame = true;
         nativeSetPanelInGame(GAME_MENU_ID, true);
         p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -920,9 +933,17 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             @Override public void closeGameMenu() { closeGameMenuPanel(true); }
             @Override public void scanStarted() { closeGameMenuPanel(true); openScanNote(); }
             @Override public void recenterGame() { nativeGameRecenter(); }
+            @Override public int wristPin() { return wristPin; }
+            @Override public void pinWrist(int id,String app,String title,int w,int h) {
+                wristPin=wristPin==id?-1:id;
+                wristApp=app; wristTitle=title; wristW=w; wristH=h;
+                if(wristPin>=0) liveChange("gameCompanion",true);
+                closeGameMenuPanel(true);
+            }
             @Override public void openGameWindow(int id, String app, String title, int w, int h) { VrActivity.this.openGameWindow(id, app, title, w, h); }
             @Override public boolean isWindowOpen(int id) { Panel q = panels.get(id); return q != null && q.inGame; }
             @Override public void setHud(boolean on) { VrActivity.this.setHud(on); }
+            @Override public void live(String key,boolean on) { liveChange(key,on); }
             @Override public void setGameHands(boolean on) { nativeSetGameHands(on); }
             @Override public void setHandGestures(boolean on) { nativeSetHandGestures(on); }
             @Override public void setHandAngles(float pitch, float roll) { applyHandAngles(); }
@@ -939,6 +960,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private void closeGameMenuPanel(boolean tellNative) {
+        if(companionOpen) closeWristMenu();
         Panel p = panels.remove(GAME_MENU_ID);
         if (gameMenu != null) { gameMenu.stop(); gameMenu = null; }
         if (p != null) { release(p); nativeDestroyPanel(GAME_MENU_ID); }
@@ -948,12 +970,23 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     /// Ventana o monitor de la Mac abierto desde el menú del juego: flota delante tuyo durante el juego
     private void openGameWindow(int id, String app, String title, int w, int h) {
         Panel p = panels.get(id);
-        if (p == null) { openWindow(id, app, title, w, h); p = panels.get(id); }
-        if (p == null) return;
+        if (!inGameNow) return;
+        if(wristPin==id) wristPin=-1;
+        boolean temporary = p == null;
+        if (temporary) { openWindow(id, app, title, w, h); p = panels.get(id); }
+        if (p == null || p.win == null) return;
+        if (temporary) p.gameOnly = true;
+        if (!p.inGame) p.win.overlay(true);
         if (p.paused && p.win != null) { p.win.start(); p.paused = false; }
         p.inGame = true;
         nativeSetPanelInGame(id, true);
         if (p.root != null) p.root.invalidate();
+        // Keep controller capture until the next long Menu press.
+        closeGameMenuPanel(false);
+        if (scanNote==null && openGameNote()) {
+            scanText.setText(I18n.english()?"Hold Menu to resume play":"Mantené Menú para volver a jugar");
+            ui.postDelayed(noteGone,3000);
+        }
     }
 
     /// Cámaras del visor: para ver tus manos reales con el borde difuminado (sin permiso, se usa el passthrough de Meta)
@@ -983,9 +1016,11 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
 
     /// Micrófono del visor (lo pide la parte nativa cuando la Mac quiere tu voz para un juego)
     private static final int MIC_REQUEST = 42;
+    private boolean micPermissionChecked;
     @SuppressWarnings("unused")   // (desde la parte nativa)
     public void askMic() {
         runOnUiThread(() -> {
+            micPermissionChecked = true;
             try {
                 if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) nativeSetMicAllowed(true);
                 else requestPermissions(new String[] { android.Manifest.permission.RECORD_AUDIO }, MIC_REQUEST);
@@ -1151,7 +1186,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             Link.I.disconnect();
             connectAt = 0;
             alertOwner=panels.containsKey(CONTROL_ID)?CONTROL_ID:MAC_ID;
-            showAlert(3, I18n.t("No parece ser tu Mac"), I18n.t("Si reinstalaste VRmin Host o cambiaste de Mac, emparejala de nuevo. Si no, puede ser otra computadora de la red haciéndose pasar por ella."),
+            showAlert(3, I18n.host("No parece ser tu Mac"), I18n.host("Si reinstalaste VRmin Host o cambiaste de Mac, emparejala de nuevo. Si no, puede ser otra computadora de la red haciéndose pasar por ella."),
                     I18n.t("No conectar"), I18n.t("Emparejar de nuevo"), () -> { Link.I.forget(mac); appKey = ""; refreshMacUi(); });
             appKey = ""; refreshMacUi();
         });
@@ -1175,10 +1210,133 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         });
     }
 
-    void onWatch() { runOnUiThread(this::toggleHome); }   // (VRmin OS: el inicio, como la corona de visionOS)
+    void onWatch() { runOnUiThread(() -> {
+        if (!inGameNow) toggleHome();
+    }); }   // (VRmin OS: el inicio, como la corona de visionOS)
 
     /// El menú del reloj: el mismo menú, en una pantallita que flota encima del reloj (otra forma de llegar a él)
     private static final int WRIST_ID = 0x2FFFFFE0;
+
+    private int wristPin=-1, wristLive=-1, wristW, wristH;
+    private String wristApp="", wristTitle="";
+    private TextView wristSong, wristStats;
+    private View wristPlay;
+    private boolean companionOpen;
+    private static native void nativeWristWindow(int id);
+
+    void onGameWrist(boolean visible) {
+        runOnUiThread(() -> {
+            if(!visible) { if(companionOpen) closeWristMenu(); return; }
+            if(inGameNow && gameMenu==null && prefs().getBoolean("gameCompanion",false)) openCompanion();
+        });
+    }
+
+    // A pin belongs to the current game. Keep a desktop window's layout and
+    // stop its video subscription whenever the wrist is lowered.
+    private void showWristWindow() {
+        if(wristPin<0) return;
+        Panel p=panels.get(wristPin);
+        if(p!=null && p.inGame) return;
+        if(p==null) {
+            openWindow(wristPin,wristApp,wristTitle,wristW,wristH,.27f);
+            p=panels.get(wristPin);
+            if(p==null) return;
+            p.gameOnly=true;
+        }
+        if(p.win==null) return;
+        wristLive=wristPin;
+        nativeWristWindow(wristLive);
+        p.inGame=true;
+        p.win.overlay(true);
+        if(p.paused) { p.win.start(); p.paused=false; }
+        nativeSetPanelInGame(wristLive,true);
+    }
+
+    private void hideWristWindow() {
+        int id=wristLive;
+        if(id<0) return;
+        wristLive=-1;
+        Panel p=panels.get(id);
+        if(p!=null && p.win!=null && p.inGame) {
+            if(p.gameOnly) closeWindow(id);
+            else {
+                p.win.overlay(false);
+                if(inGameNow) { p.win.pauseForGame(); p.paused=true; }
+                p.inGame=false;
+                nativeSetPanelInGame(id,false);
+            }
+        }
+        nativeWristWindow(-1);
+    }
+
+    private final Runnable wristUpdate = new Runnable() {
+        public void run() {
+            if(!companionOpen || !inGameNow) return;
+            org.json.JSONObject state=Link.I.state(), music=Link.macMusic;
+            org.json.JSONObject perf=state==null?null:state.optJSONObject("perf");
+            int fps=perf==null?0:perf.optInt("fps");
+            String clock=android.text.format.DateFormat.getTimeFormat(VrActivity.this).format(new java.util.Date());
+            String stats=clock+(fps>0?"    ·    "+fps+" FPS":"")+(headsetLevel>=0?"    ·    "+headsetLevel+"%":"");
+            if(!stats.contentEquals(wristStats.getText())) wristStats.setText(stats);
+            String title=music==null?"":music.optString("title");
+            String artist=music==null?"":music.optString("artist");
+            String song=title.isEmpty()?(I18n.english()?"Mac audio":"Audio de la Mac"):title+(artist.isEmpty()?"":"  ·  "+artist);
+            if(wristSong!=null && !song.contentEquals(wristSong.getText())) wristSong.setText(song);
+            String icon=music!=null && "playing".equals(music.optString("state"))?"pause":"play";
+            if(wristPlay!=null && !icon.equals(wristPlay.getTag())) {
+                wristPlay.setTag(icon);
+                wristPlay.setForeground(Icons.of(wristPlay.getContext(),icon,23,WidgetKit.ON_ACCENT));
+            }
+            ui.postDelayed(this,1000);
+        }
+    };
+
+    private void openCompanion() {
+        if(companionOpen) return;
+        showWristWindow();
+        boolean pinned=wristLive>=0;
+        Panel p=createPanel(WRIST_ID,360,pinned?60:158,pinned?.23f:.235f,false);
+        if(p==null) { hideWristWindow(); return; }
+        companionOpen=true; p.inGame=true;
+        nativeSetPanelInGame(WRIST_ID,true);
+        Context c=p.pres.getContext();
+        p.pres.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        LinearLayout card=new LinearLayout(c);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(android.view.Gravity.CENTER);
+        card.setBackground(Ui.glass(c,30,238));
+        nativeSetCorner(WRIST_ID,30*DENSITY);
+        wristStats=Ui.label(c,"",19,WidgetKit.text(),true);
+        wristStats.setGravity(android.view.Gravity.CENTER);
+        wristStats.setSingleLine();
+        card.addView(wristStats,new LinearLayout.LayoutParams(-1,Ui.dp(c,35)));
+        if(!pinned) {
+            wristSong=Ui.label(c,"",16,WidgetKit.sub(),true);
+            wristSong.setGravity(android.view.Gravity.CENTER);
+            wristSong.setSingleLine(true); wristSong.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(wristSong,new LinearLayout.LayoutParams(Ui.dp(c,310),Ui.dp(c,32)));
+            LinearLayout row=new LinearLayout(c);
+            row.setGravity(android.view.Gravity.CENTER);
+            String[] icons={"prev","play","next"};
+            String[] commands={"prev","playpause","next"};
+            for(int i=0;i<3;i++){
+                final int k=i;
+                int size=i==1?54:46;
+                View button=HomeUi.round(c,icons[i],size,i==1?WidgetKit.ACCENT:WidgetKit.track(),
+                        i==1?WidgetKit.ON_ACCENT:WidgetKit.text(),false,v->{
+                    org.json.JSONObject m=Link.macMusic;
+                    macMusic(commands[k],m==null?"":m.optString("app"));
+                });
+                if(i==1) wristPlay=button;
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(Ui.dp(c,size),Ui.dp(c,size));
+                lp.leftMargin=lp.rightMargin=Ui.dp(c,10); row.addView(button,lp);
+            }
+            card.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(c,66)));
+            macMusic("status","");
+        }
+        show(p,card);
+        ui.post(wristUpdate);
+    }
 
     private boolean wristFree = false;   // el menú del reloj quedó suelto (como una ventana más)
 
@@ -1192,6 +1350,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     @Override public void closeWristMenu() {
+        hideWristWindow(); wristPlay=null;
+        companionOpen=false; ui.removeCallbacks(wristUpdate); wristSong=null; wristStats=null;
         Panel p = panels.remove(WRIST_ID);
         if (p == null) return;
         release(p);
@@ -1208,6 +1368,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     @Override protected void onResume() {
         super.onResume();
         activityResumed=true;
+        if (micPermissionChecked) {
+            nativeSetMicAllowed(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        }
         if(panels.containsKey(PLAYER_ID) && !ui.hasCallbacks(compactPoll)) ui.post(compactPoll);
         if(musicApp!=null) musicApp.active(!inGameNow);
         if(browser!=null) browser.active(!inGameNow);
@@ -1625,7 +1789,39 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     @Override public void setFrameGen(int mode) { nativeSetFrameGen(mode); }
     @Override public void setLight(float g) { nativeSetLight(g); }
     @Override public void setImage(float b, float c, float s, float sharp, float warm) { nativeSetImage(b, c, s, sharp, warm); }
-    @Override public void setSgsr(boolean on) { nativeSetSgsr(on); }
+    private static final String[] LIVE_KEYS={"gameSgsr","displayLock","mixedHands","gameCompanion"};
+    private final java.util.Map<String,Long> liveSent = new java.util.HashMap<>();
+    private void applyLiveVR() {
+        nativeSetSgsr(prefs().getBoolean("gameSgsr",false));
+        nativeLiveVR(prefs().getBoolean("displayLock",true),prefs().getBoolean("mixedHands",false),prefs().getBoolean("gameCompanion",false));
+    }
+    private void liveChange(String key, boolean value) {
+        prefs().edit().putBoolean(key,value).apply();
+        applyLiveVR();
+        if (Link.I.isConnected()) {
+            liveSent.put(key,SystemClock.uptimeMillis());
+            Link.I.send("{\"type\":\"liveVR\",\"msg\":\""+key+"\",\"on\":"+value+"}");
+        }
+    }
+    private void syncLiveVR(org.json.JSONObject incoming) {
+        if (incoming==null) return;
+        boolean changed=false;
+        for(String key:LIVE_KEYS) {
+            boolean local=prefs().getBoolean(key,key.equals("displayLock"));
+            Long sent=liveSent.get(key);
+            if(!incoming.has(key)) {
+                if(sent==null && prefs().contains(key)) liveChange(key,local);
+                continue;
+            }
+            boolean remote=incoming.optBoolean(key);
+            if(local==remote) { liveSent.remove(key); continue; }
+            if(sent!=null && SystemClock.uptimeMillis()-sent<3500) continue;
+            liveSent.remove(key);
+            prefs().edit().putBoolean(key,remote).apply(); changed=true;
+        }
+        if(changed) applyLiveVR();
+    }
+    @Override public void setSgsr(boolean on) { liveChange("gameSgsr",on); }
     @Override public boolean isWindowOpen(int id) { return panels.containsKey(id); }
     private int env = 0;
 
@@ -1789,7 +1985,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         widgetList = Widgets.builtIn(this);
         // Diagnostics must be explicitly enabled for this session. Do not
         // resurrect either legacy HUD during startup after a failed frame.
-        prefs().edit().remove("performanceHud").remove("hud").remove("widget.performance.js").apply();
+        prefs().edit().remove("performanceHud").remove("widget.performance.js").apply();
     }
 
     private final java.util.Set<String> widgetPermissions=new java.util.HashSet<>();
@@ -1972,7 +2168,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             items = new HomeUi.Item[]{
                     app("gamepad", "Juegos", 0xFFFF5C7A, 0xFFE0244F, GAMES_ID),
                     // (la Mac: abre su tarjeta arriba, en el centro de control, como la pantalla virtual de visionOS)
-                    new HomeUi.Item("laptop", I18n.t("Mac"), false, () -> { closePanel(HOME_ID); openControl(true); }).colors(0xFF9AA6BC, 0xFF5A6478),
+                    new HomeUi.Item("laptop", I18n.host("Mac"), false, () -> { closePanel(HOME_ID); openControl(true); }).colors(0xFF9AA6BC, 0xFF5A6478),
                     app("globe", "Navegador", 0xFF4FB0FF, 0xFF0A6CFF, BROWSER_ID),
                     app("panel", "Notas", 0xFFFFD866, 0xFFF2B320, NOTES_ID),
                     app("sliders", "Ajustes", 0xFFA6AAB2, 0xFF6C7079, SETTINGS_ID),
@@ -2022,7 +2218,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             // (la pantalla de la Mac con el monitor virtual abierto: primero se avisa que se cierran las dos)
             if (id == TV_ID && panels.containsKey(WindowUi.MONITOR_ID)) {
                 alertOwner = TV_ID;   // debajo de la pantalla que se va a cerrar
-                showAlert(3, I18n.t("¿Cerrar la pantalla de la Mac?"), I18n.t("El monitor virtual también se va a cerrar."),
+                showAlert(3, I18n.host("¿Cerrar la pantalla de la Mac?"), I18n.t("El monitor virtual también se va a cerrar."),
                         I18n.t("Cancelar"), I18n.t("Cerrar las dos"), () -> {
                             rememberWin(TV_ID, false);
                             closeWindow(WindowUi.MONITOR_ID);
@@ -2033,7 +2229,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             // (sola, también se pregunta: cerrarla sin querer corta lo que estabas haciendo en la Mac)
             if (id == TV_ID) {
                 alertOwner = TV_ID;
-                showAlert(3, I18n.t("¿Cerrar la pantalla de la Mac?"), I18n.t("La podés volver a abrir desde Mac, en el Inicio."),
+                showAlert(3, I18n.host("¿Cerrar la pantalla de la Mac?"), I18n.host("La podés volver a abrir desde Mac, en el Inicio."),
                         I18n.t("Cancelar"), I18n.t("Cerrar"), () -> { rememberWin(TV_ID, false); closeTv(); });
                 return;
             }
@@ -2241,10 +2437,10 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         boolean mac = Link.I.isConnected();
         HomeUi.Control d = new HomeUi.Control();
         d.status = controlPower();
-        d.connection = mac && Link.I.target()!=null ? Link.I.target().name : I18n.t("Sin Mac");
+        d.connection = mac && Link.I.target()!=null ? Link.I.target().name : I18n.host("Sin Mac");
         // (la Mac y el portal al cuarto real; los ajustes, en la app Ajustes)
         d.toggles = new HomeUi.Toggle[]{
-                new HomeUi.Toggle("laptop", I18n.t("Mac"), mac, () -> { ccMac = true; showControl(p); }),
+                new HomeUi.Toggle("laptop", I18n.host("Mac"), mac, () -> { ccMac = true; showControl(p); }),
                 new HomeUi.Toggle("portal", I18n.t("Portal"), portalNow, () -> { settingsHost.setPortal(!portalNow); showControl(p); }),
                 // (las ventanas que quedaron atrás o lejos: también manteniendo el botón de menú)
                 new HomeUi.Toggle("recenter", I18n.t("Al frente"), false, () -> { closePanel(CONTROL_ID); nativeRecenter(); }),
@@ -2304,20 +2500,24 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 nativePlaceOptions(env,d.motion,d.cabin);
             };
         }
-        if (env == Panos.AURORA || env == Panos.SIROCO || env == Panos.CAVE || env == Panos.CITY || env == Panos.STUDIO) {
-            String place=env==Panos.CITY?"ciudad":env==Panos.STUDIO?"estudio":env==Panos.SIROCO?"siroco":env==Panos.CAVE?"cueva":"aurora";
+        if (env == Panos.AURORA || env == Panos.SIROCO || env == Panos.CAVE || env == Panos.CITY || env == Panos.STUDIO || env == Panos.TRAIN) {
+            String place=env==Panos.CITY?"ciudad":env==Panos.STUDIO?"estudio":env==Panos.TRAIN?"tren":env==Panos.SIROCO?"siroco":env==Panos.CAVE?"cueva":"aurora";
             d.automatic=prefs().getBoolean(place+"Auto",false);
-            d.minute=env==Panos.AURORA?manualTime():prefs().getInt(place+"Minute",env==Panos.CITY?CIUDAD_NIGHT:env==Panos.STUDIO?ESTUDIO_DUSK:env==Panos.CAVE?CUEVA_DUSK:SIROCO_DUSK);
-            d.previewLight=env==Panos.CITY?VrActivity::nativeCiudadTime:env==Panos.STUDIO?VrActivity::nativeEstudioTime:env==Panos.SIROCO?VrActivity::nativeSirocoTime:env==Panos.CAVE?VrActivity::nativeCuevaTime:VrActivity::nativeAuroraTime;
+            d.minute=env==Panos.AURORA?manualTime():prefs().getInt(place+"Minute",env==Panos.CITY?CIUDAD_NIGHT:env==Panos.STUDIO?ESTUDIO_DUSK:env==Panos.TRAIN?TREN_DUSK:env==Panos.CAVE?CUEVA_DUSK:SIROCO_DUSK);
+            d.previewLight=env==Panos.CITY?VrActivity::nativeCiudadTime:env==Panos.STUDIO?VrActivity::nativeEstudioTime:env==Panos.TRAIN?VrActivity::nativeTrenTime:env==Panos.SIROCO?VrActivity::nativeSirocoTime:env==Panos.CAVE?VrActivity::nativeCuevaTime:VrActivity::nativeAuroraTime;
             d.changeLight=(time,automatic)-> {
                 prefs().edit().putInt(place+"Minute",time).putBoolean(place+"Auto",automatic).apply();
                 ui.removeCallbacks(solarClock);
                 solarClock.run();
             };
         }
-        if (env == Panos.STUDIO) {
-            d.lamps=prefs().getBoolean("estudioLights",true);
-            d.setLamps=on->{ prefs().edit().putBoolean("estudioLights",on).apply(); nativePlaceOptions(env,true,on); showControl(p); };
+        if (env == Panos.STUDIO || env == Panos.TRAIN) {
+            String place=env==Panos.TRAIN?"tren":"estudio";
+            d.quiet=prefs().getBoolean("quietMotion",false);
+            d.motion=prefs().getBoolean(place+"Motion",true);
+            d.lamps=prefs().getBoolean(place+"Lights",true);
+            d.setLamps=on->{ prefs().edit().putBoolean(place+"Lights",on).apply(); nativePlaceOptions(env,d.motion,on); showControl(p); };
+            if (env == Panos.TRAIN && !d.quiet) d.setMotion=on->{ prefs().edit().putBoolean("trenMotion",on).apply(); nativePlaceOptions(env,on,d.lamps); showControl(p); };
         }
         d.envImage = Panos.thumb(this, env, HomeUi.CC_CARD_W / (float) HomeUi.CC_CARD_H);
         d.blend = prefs().getInt("envBlend", 100);
@@ -2565,7 +2765,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             macTapTime = 0;
             nativeMacTiming(false);
             OsLog.i("La Mac no responde: " + m.name);
-            showAlert(2, I18n.t("La Mac no responde"), I18n.t("¿Está abierto VRmin Host en la Mac, en la misma red?"),
+            showAlert(2, I18n.host("La Mac no responde"), I18n.host("¿Está abierto VRmin Host en la Mac, en la misma red?"),
                     I18n.t("Cancelar"), I18n.t("Reintentar"), () -> osActions.disconnect(), () -> osActions.connect(m));
         }, 10000);
     }
@@ -2962,10 +3162,22 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         show(p, v);
     }
 
+    /// A la Mac le falta el permiso de Accesibilidad: se avisa una vez por conexión, y el aviso se va solo al aceptarlo
+    private boolean mouseWarned = false;
+    private void mouseWarning(org.json.JSONObject st) {
+        boolean missing = st != null && Link.I.isConnected() && !Link.I.windowsHost() && st.optBoolean("desk") && !st.optString("mouseErr").isEmpty();
+        if (!missing) { if (dialogKind == 4 && st != null && st.optString("mouseErr").isEmpty()) closePanel(DIALOG_ID); return; }
+        if (mouseWarned || inGameNow || panels.containsKey(DIALOG_ID)) return;
+        mouseWarned = true;
+        showAlert(4, I18n.t("Falta un permiso en tu Mac"),
+                st.optString("mouseErr"),   // (lo dice la Mac: el permiso se llama distinto según su macOS)
+                null, I18n.t("Entendido"), () -> { });
+    }
     /// La Mac mandó su estado: se actualizan las pantallas abiertas (solo si cambió lo que muestran)
     private void refreshApps() {
         restoreTvNow();
         org.json.JSONObject st = Link.I.state();
+        mouseWarning(st);
         if (awayAt > 0) {   // ¿terminó el juego (o no llegó a abrirse)? las ventanas vuelven
             boolean g = st != null && st.optBoolean("game");
             if (g) awaySawGame = true;
@@ -2988,10 +3200,15 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     }
 
     private final OsScreens.Actions osActions = new OsScreens.Actions() {
-        @Override public void play(String gameId) {
+        @Override public void play(String gameId, org.json.JSONObject warn) {
+            if (warn == null) { open(gameId, false); return; }
+            alertOwner = GAMES_ID;   // (la Mac puede pedir que se avise algo antes: VRChat)
+            showAlert(3, warn.optString("title"), warn.optString("text"), I18n.t("Cancelar"), I18n.t("Abrir igualmente"), () -> open(gameId, true));
+        }
+        private void open(String gameId, boolean force) {
             lastGameId = gameId;
             nativeGameTiming(true);
-            Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"}");
+            Link.I.send("{\"type\":\"launch\",\"game\":\"" + gameId + "\"" + (force ? ",\"force\":true" : "") + "}");
             closePanel(GAMES_ID);
             windowsAway();
         }
@@ -3019,7 +3236,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             Link.Mac t = Link.I.target();
             if (t == null) return;
             alertOwner=panels.containsKey(CONTROL_ID)?CONTROL_ID:MAC_ID;
-            showAlert(3, I18n.t("¿Olvidar esta Mac?"), I18n.t("La próxima vez vas a tener que poner el código de nuevo."), I18n.t("Cancelar"), I18n.t("Olvidar"), () -> {
+            showAlert(3, I18n.host("¿Olvidar esta Mac?"), I18n.t("La próxima vez vas a tener que poner el código de nuevo."), I18n.t("Cancelar"), I18n.t("Olvidar"), () -> {
                 Link.I.forget(t.name);
                 Link.I.disconnect();
                 appKey = ""; refreshMacUi();
@@ -3210,11 +3427,29 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                 b.append(I18n.t("FPS visor (")).append(android.os.Build.MODEL).append("): ").append(o.optInt("pantalla", o.optInt("visor"))).append(" fps");
                 int headsetHz=o.optInt("hz",0);
                 if(headsetHz>0) b.append(" · ").append(headsetHz).append(" Hz");
+                if (o.optBoolean("enJuego") && prefs().getBoolean("gameSgsr",false))
+                    b.append(o.optBoolean("sgsrActive") ? " · SGSR" : (I18n.english()?" · SGSR idle":" · SGSR inactivo"));
+                if (o.optBoolean("enJuego") && prefs().getBoolean("mixedHands",false) && o.optInt("mixedStatus")<0)
+                    b.append(I18n.english()?" · Mixed tracking unavailable":" · Seguimiento mixto no disponible");
                 if (o.optBoolean("generando")) b.append(I18n.t(" · con cuadros generados"));
                 b.append(o.optBoolean("usb") ? I18n.t("\nCable USB  ") : I18n.t("\nWi-Fi  ")).append(String.format(java.util.Locale.US, "%.1f", o.optDouble("mbps"))).append(I18n.t(" Mbps"));
                 // Tiempos de cada etapa en la Mac (para saber qué limita y cuánto margen queda)
                 org.json.JSONObject pf = st != null ? st.optJSONObject("perf") : null;
-                if (o.optBoolean("enJuego") && pf != null && pf.has("hz")) {
+                boolean congested = pf != null && pf.optInt("networkBusy") == 1;
+                if (o.optBoolean("enJuego") && pf != null && pf.optInt("targetKbps") > 0) {
+                    b.append(I18n.english() ? " · Target " : " · Objetivo ")
+                     .append(String.format(java.util.Locale.US, "%.1f Mbps", pf.optInt("targetKbps") / 1000.0));
+                    if (congested || pf.optInt("networkSkips") > 0)
+                        b.append(I18n.english() ? " · Peak queue " : " · Cola máx. ").append(pf.optInt("queueKiB")).append(" KiB")
+                         .append(I18n.english() ? " · Skipped " : " · Omitidos ").append(pf.optInt("networkSkips"));
+                }
+                if (o.optBoolean("enJuego") && pf != null && "windows".equals(pf.optString("backend"))) {
+                    b.append(String.format(java.util.Locale.US,
+                            I18n.english() ? "\nPC · %s · %s · %d in → %d encoded fps · Video %.1f ms\nQueue %d ms · Send %d ms"
+                                           : "\nPC · %s · %s · %d fps de entrada → %d codificados · Video %.1f ms\nCola %d ms · Envío %d ms",
+                            pf.optString("transfer"), pf.optString("encoder"), pf.optInt("inputFps"), pf.optInt("encoderFps"),
+                            pf.optDouble("video", 0), pf.optInt("queueMs"), pf.optInt("sendMs")));
+                } else if (o.optBoolean("enJuego") && pf != null && pf.has("hz")) {
                     int hz = Math.max(1, pf.optInt("hz", 90));
                     double budget = 1000.0 / hz, wait = pf.optDouble("espera"), gms = pf.optDouble("juego"), copy = pf.optDouble("copia"),
                             macMs = pf.optDouble("mac"), video = pf.optDouble("video"), gpu = pf.optDouble("gpu", 0);
@@ -3223,18 +3458,19 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
                             gms, copy + macMs, gpu, video, budget));
                     int margin = (int) Math.round(Math.max(0, Math.min(100, wait / budget * 100)));
                     String limit;
-                    if (skip > 2) limit = I18n.t("el video (bajá Mbps o nitidez)");
+                    if (congested) limit = I18n.english() ? "network send queue" : "la cola de envío de la Mac";
+                    else if (skip > 2) limit = I18n.t("el video (bajá Mbps o nitidez)");
                     else if (fps < hz * 0.93 && wait < 0.5) limit = I18n.t("el juego (la Mac no llega: bajá nitidez o Hz)");
                     else if (got < fps * 0.9) limit = I18n.t("la copia de la imagen");
                     else limit = I18n.t("nada: hay margen para subir la calidad");
                     b.append(String.format(java.util.Locale.US, I18n.t("\nMargen %d%%  ·  limita: %s"), margin, limit));
                     if (pf.has("backend")) {
-                        String motor = "gptk3".equals(pf.optString("backend")) ? "D3DMetal (GPTK 3)" : "DXMT";
+                        String motor = "windows".equals(pf.optString("backend")) ? "Windows" : "gptk3".equals(pf.optString("backend")) ? "D3DMetal (GPTK 3)" : "DXMT";
                         b.append(String.format(java.util.Locale.US, I18n.t("\nMotor: %s  ·  %s  ·  %s  ·  %d Mbps  ·  codificador %d fps"),
                                 motor, pf.optString("resolution"), pf.optString("codec"), pf.optInt("bitrate"), pf.optInt("encoderFps")));
                     }
                 }
-                if (!o.optBoolean("conectado")) b.append(I18n.t("\nSin conexión con la Mac"));
+                if (!o.optBoolean("conectado")) b.append(I18n.host("\nSin conexión con la Mac"));
                 else if (o.optBoolean("enJuego")) b.append("\n").append(I18n.t("Demora  ")).append(o.optInt("lat")).append(I18n.t(" ms   ·   perdidos  ")).append(o.optInt("perdidos"));
                 else b.append(I18n.t("\nEscritorio y ventanas  ")).append(o.optInt("escritorio")).append(I18n.t(" fps"));
                 if(!o.optBoolean("enJuego") && o.optInt("fondo")>0) {
@@ -3250,7 +3486,8 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         }
     };
 
-    @Override public void setHud(boolean on) {
+    @Override public void setHud(boolean wanted) {
+        final boolean on = wanted && inGameNow;   // (queda elegido para todos los juegos, hasta que lo apagues: «hud»)
         if (on == (hud != null)) return;
 
         if (on) {
@@ -3258,12 +3495,16 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             if (hud == null) return;
             prefs().edit().putBoolean("performanceHud",true).apply();
             nativeSetHud(HUD_ID);
-            if (inGameNow) nativeSetPanelInGame(HUD_ID, true);
+            nativeSetPanelInGame(HUD_ID, true);
             Context c = hud.pres.getContext();
             android.widget.FrameLayout root = new android.widget.FrameLayout(c);
             root.setBackgroundColor(Color.TRANSPARENT);
             hudText = Ui.label(c, I18n.t("Midiendo…"), 16, Ui.TEXT, true);
-            hudText.setLineSpacing(0, 1.2f);
+            // Fit queue details and long game names inside the existing layer.
+            hudText.setMaxWidth(640);
+            hudText.setMaxHeight(190);
+            hudText.setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1, android.util.TypedValue.COMPLEX_UNIT_PX);
+            hudText.setLineSpacing(0, 1.1f);
             hudText.setPadding(Ui.dp(c, 16), Ui.dp(c, 10), Ui.dp(c, 16), Ui.dp(c, 10));
             hudText.setBackground(Ui.glass(c, 18, 200));
             root.addView(hudText, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -4145,6 +4386,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         if(page==FX_DISPLAY) {
             if(id==TV_ID) {
                 b.addView(widthChoices(c,()->refreshFx(id)),OsScreens.fullRow(c,0));
+            } else if(owner.win != null) {
+                int cap = owner.win.fpsCap();
+                int[] rates = {0, 15, 30, 60};
+                b.addView(OsScreens.segments(c, new String[]{"Auto","15 FPS","30 FPS","60 FPS"},
+                    cap==15?1:cap==30?2:cap==60?3:0, true, k -> {
+                        if (rates[k] != cap) { owner.win.setFpsCap(rates[k]); refreshFx(id); }
+                    }), OsScreens.fullRow(c,0));
             }
             curveControls(c,b,id,owner);
             return frame;

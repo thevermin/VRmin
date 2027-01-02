@@ -70,3 +70,8 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - Ante un fallo, buscar la causa y arreglarla ahí. No cambiar de camino, apagar la función ni esconder el error para que deje de verse.
 - Los juegos de SteamVR/OpenVR van con **SteamVR real**. No pasarlos a OpenComposite porque algo falle.
 - Si de verdad no se puede arreglar, decirlo con la causa, antes de poner un rodeo.
+
+## Pull requests
+
+- Los cambios de otra persona entran con un merge de su PR (`git merge --no-ff`), para que queden con su autoría. Si hace falta cambiar algo, se hace después, en otro commit.
+- Si el PR no se puede unir tal como está, se resuelve en el merge. No se copian sus cambios a mano.

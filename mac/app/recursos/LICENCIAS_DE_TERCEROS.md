@@ -9,7 +9,14 @@ keeps in its own releases.
 
 | Project | License | How VRmin uses it |
 |---|---|---|
+| [Obelisk FX ALVR Bridge](https://github.com/SpecialOperations/Obelisk/tree/b0e97741c442aecfef42ea2ed9bcb3c9706166ab/crates/alvr-bridge) by SpecialOperations | GPL 3 | Optional Lab helper for ALVR streaming, built with the upstream lockfile |
+| [ALVR](https://github.com/alvr-org/ALVR/tree/e3fd448029c795b1b2d5835c84c6588bf01bae0d) | MIT | Protocol libraries in the optional bridge (LICENSE-ALVR.txt) |
 | [Wine](https://www.winehq.org) (macOS build by [Gcenx](https://github.com/Gcenx/macOS_Wine_builds)) | LGPL 2.1 or later | Downloaded separately when installing the engine |
+| `wow64cpu.dll` (Wine 11.8 with CodeWeavers' Rosetta 2 fix, adapted by [patatties/twofly](https://github.com/patatties/twofly)) and `winsqlite3.dll` (Wine 11.23), `d3d11.dll` (DXMT with VRmin's meter) and `dxgi.dll` (DXMT with a change by TUNA-THE-FIRST, [issue 63](https://github.com/thevermin/vrmin/issues/63)) | LGPL 2.1 or later | Included (`piezas`; patch and build steps in `mac/wine/piezas`) |
+| [dxmt9](https://github.com/dfdgsdfg/dxmt9) 0.3.0, with VRmin's changes (`mac/wine/dx9/dxmt9.patch`) | LGPL 2.1 or later | Included (`dx9/`): Direct3D 8 and 9 on Metal; build steps in `mac/wine/dx9` |
+| [x87sidecar](https://github.com/athei/x87sidecar) 1.9.1 (Lifeisawful, athei) | MIT (`dx9/LICENSE-x87sidecar.txt`) | Included, unchanged: fast x87 math for 32-bit games |
+| [Neptune](https://github.com/Zagrios/neptune) by Zagrios (from Mesa and virglrenderer, MIT), with VRmin's changes (`mac/wine/voile/compartir.patch`) | GPL 3 | Lab only, included (`wine/voile`): Direct3D 11 for VRChat in VR; build steps in `mac/wine/voile` |
+| `Titanfall2VR.bat` by TUNA-THE-FIRST ([issue 63](https://github.com/thevermin/vrmin/issues/63)) | Shared for use in VRmin | Included (`lanzadores`) |
 | [DXMT](https://github.com/3Shain/dxmt) ([notpop](https://github.com/notpop/dxmt)'s fork, built by [ramiabih](https://github.com/ramiabih/play-windows-steam-on-mac)) | MIT (the version VRmin uses; current DXMT is LGPL 2.1) | Downloaded separately when installing the engine |
 | [Sikarugir](https://github.com/Sikarugir-App) libraries (GStreamer and others) | Various (LGPL and other free licenses) | Downloaded separately when installing the engine |
 | [OpenComposite](https://gitlab.com/znixian/OpenOVR) (built by VRmin from [GameNative](https://github.com/GameNative/opencomposite)'s source, see `opencomposite/README.md`) | GPL 3 | Included (`opencomposite/`) |

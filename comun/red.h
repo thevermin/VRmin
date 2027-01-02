@@ -13,8 +13,18 @@ extern "C" {
 
 #define RED_HUELLA 65   /* SHA-256 en hexadecimal, con el cero del final */
 
+#ifdef _WIN32
+typedef wchar_t red_path;
+#else
+typedef char red_path;
+#endif
+
 /* Mac: la identidad (se lee del archivo o se crea). Devuelve 0 si salió bien, y la huella. */
-int red_identidad(const char *archivo, char huella[RED_HUELLA]);
+int red_identidad(const red_path *archivo, char huella[RED_HUELLA]);
+#ifdef _WIN32
+struct mbedtls_ssl_config;
+const struct mbedtls_ssl_config *red_config_servidor(void);
+#else
 /* Mac: una conexión que recién llega. 1: cifrada · 0: sin cifrar (una app anterior) · -1: falló (cerrarla) */
 int red_atender(int fd, int esperaMs);
 /* Visor: cifrar una conexión ya abierta. 0 si salió bien; la huella de la Mac se tiene que revisar antes de mandar nada. */
@@ -28,6 +38,7 @@ ssize_t red_mandar(int fd, const void *buf, size_t n, int esperaMs);
 int red_cifrada(int fd);
 void red_cerrar(int fd);   /* (en vez de close: nadie más tiene que estar usando ese socket) */
 
+#endif
 #ifdef __cplusplus
 }
 #endif

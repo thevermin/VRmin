@@ -10,7 +10,7 @@ static bool loadSiroco(App &app) {
     if(s.failed) return false;
     s.failed=true;
     auto program=[&](const char *vs,const char *fs,const char *extra) {
-        const std::string head="#version 300 es\n", v=head+vs, f=head+extra+"precision highp float;\n"+SceneLight::uniforms(SIROCO_LIGHT)+SIROCO_COMMON+fs;
+        const std::string head="#version 300 es\n", v=head+vs, f=head+extra+"precision highp float;\n"+SceneLight::uniforms(SIROCO_LIGHT)+SOFT_LOOK+SIROCO_COMMON+fs;
         GLuint a=compileShader(GL_VERTEX_SHADER,v.c_str()),b=compileShader(GL_FRAGMENT_SHADER,f.c_str()),p=glCreateProgram();
         glAttachShader(p,a); glAttachShader(p,b); glLinkProgram(p); glDeleteShader(a); glDeleteShader(b);
         GLint ok=0; glGetProgramiv(p,GL_LINK_STATUS,&ok);

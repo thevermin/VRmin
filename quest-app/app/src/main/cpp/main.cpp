@@ -1,3 +1,4 @@
+#include "wrist_gate.h"
 // QuestVRBridge · cliente nativo para Meta Quest (OpenXR + MediaCodec + AAudio)
 //
 // - Encuentra la Mac sola (aviso UDP en el puerto 9101) y se conecta por TCP (9100).
@@ -114,8 +115,7 @@ static std::string g_serverName;
 // ---------------------------------------------------------------------------
 // Red
 // ---------------------------------------------------------------------------
-static bool sendPacket(const std::string &s) {
-    std::lock_guard<std::mutex> lk(g_sendLock);
+static bool sendPacketLocked(const std::string &s) {
     int fd = g_sock.load();
     if (fd < 0) return false;
     uint32_t len = htonl((uint32_t)s.size());
@@ -124,6 +124,11 @@ static bool sendPacket(const std::string &s) {
     // (sin lugar para empezar, se descarta esta pose; un mensaje a medias más de 20 ms corta la conexión, para no
     //  mezclar el siguiente con una trama parcial)
     return red_mandar(fd, buf.data(), buf.size(), 20) > 0;
+}
+
+static bool sendPacket(const std::string &s) {
+    std::lock_guard<std::mutex> lk(g_sendLock);
+    return sendPacketLocked(s);
 }
 
 static double lastKeyRequest=-1000;
@@ -159,6 +164,17 @@ static std::string g_usbIf;
 static std::mutex g_llLock;
 static std::vector<std::string> g_macLL;
 static uint64_t g_selectedUsb = 0;   // protegido por g_macLock, válido solo para esta conexión USB
+// Only recover an already authenticated session on the SAME attached network.
+// All accesses under g_macLock. Never start a sleeping Host or fall back to Wi-Fi.
+struct CableRetry {
+    double until = 0;
+    bool begin(double now, uint64_t chosen, uint64_t current, bool pinned) {
+        until = pinned && chosen && chosen == current ? now + 8000 : 0;
+        return until != 0;
+    }
+    bool allows(double now, bool usb) const { return !until || (usb && now < until); }
+};
+static CableRetry g_retry;
 static std::atomic<bool> g_cableOnly{false};    // ajuste: solo por cable
 static void parseLL(const char *js) {
     const char *p = strstr(js, "\"ll\":[");
@@ -300,8 +316,12 @@ static std::string discoverMac(int &port) {
             json += "{\"name\":\"" + kv.first + "\",\"ip\":\"" + kv.second.ip + "\",\"idle\":" + (kv.second.idle ? "true" : "false")
                   + ",\"usb\":" + (kv.second.usb ? "true" : "false") + "}";
         }
+        if (g_retry.until && now >= g_retry.until) {
+            g_target.clear(); g_selectedUsb = 0; g_retry = {};
+        }
         auto t = g_macs.find(g_target);
-        if (!g_target.empty() && t != g_macs.end() && (!t->second.usb || (g_selectedUsb && g_selectedUsb == g_usbNet.load()))) {
+        if (!g_target.empty() && t != g_macs.end() && g_retry.allows(now, t->second.usb) &&
+            !(g_retry.until && t->second.idle) && (!t->second.usb || (g_selectedUsb && g_selectedUsb == g_usbNet.load()))) {
             if (t->second.idle) askStart(t->second.ip);   // la app de la Mac está abierta: que encienda el servidor
             else { ip = t->second.ip; port = t->second.port; g_serverName = g_target; }
         }
@@ -432,13 +452,19 @@ static bool g_hevc = false;   // códec de los juegos que manda la Mac (HEVC o H
 static std::atomic<double> g_videoAt{0};   // (cuándo llegó el último cuadro de un juego)
 /// La Mac dice cómo va a ser el video. El decodificador se abre recién con el primer cuadro completo (decoderOpen): antes
 /// quedaba prendido, a la máxima velocidad y con un hilo mirándolo 100 veces por segundo, toda la sesión sin ningún juego
+// Obelisk FX (SpecialOperations/VRmin) identified the excessive Qualcomm decoder
+// budget. Use our negotiated cadence and keep the pose ID reversible for VRtice.
+static std::atomic<bool> gameCodecFailed{false};
+static std::atomic<int> gameCodecHz{90};
 static void decoderCreate(int w, int h, bool hevc) {
     std::lock_guard<std::mutex> lk(g_codecLock);
-    if (w == g_vw && h == g_vh && hevc == g_hevc) return;
+    const int hz = g_targetFps.load();
+    if (w == g_vw && h == g_vh && hevc == g_hevc && hz == gameCodecHz.load()) return;
     std::lock_guard<std::mutex> output(g_outputLock);
+    gameCodecFailed = false;
     g_needKey = true;
     if (g_codec) { AMediaCodec_stop(g_codec); AMediaCodec_delete(g_codec); g_codec = nullptr; }
-    g_vw = w; g_vh = h; g_hevc = hevc;
+    g_vw = w; g_vh = h; g_hevc = hevc; gameCodecHz = hz;
 }
 
 // (con g_codecLock tomado)
@@ -464,19 +490,30 @@ static void decoderOpen() {
     AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
     AMediaFormat_setInt32(f, "vendor.qti-ext-dec-picture-order.enable", 1);
     AMediaFormat_setInt32(f, "priority", 0);
-    AMediaFormat_setInt32(f, "operating-rate", 1000);
+    const int hz = gameCodecHz.load();
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, hz);
+    AMediaFormat_setInt32(f, "operating-rate", std::max(hz, 120));
     media_status_t st = AMediaCodec_configure(g_codec, f, win, nullptr, 0);
     AMediaFormat_delete(f);
     if (st != AMEDIA_OK || AMediaCodec_start(g_codec) != AMEDIA_OK) {
         LOGE("No se pudo iniciar el decodificador (%d)", (int)st);
         AMediaCodec_delete(g_codec); g_codec = nullptr; return;
     }
-    LOGI("Decodificador %s listo (%dx%d)", mime,w,h);
+    LOGI("Decodificador %s listo (%dx%d, %d fps, operating-rate %d)", mime,w,h,hz,std::max(hz,120));
+}
+
+// MediaCodec takes microseconds, AImageReader returns nanoseconds.
+static uint64_t gamePtsUs(uint32_t pose, int hz) {
+    return (uint64_t(pose) * 1000000ULL + hz/2) / hz;
+}
+static uint32_t gamePoseId(int64_t ns, int hz) {
+    return ns <= 0 ? 0 : uint32_t(((uint64_t(ns)/1000) * hz + 500000ULL) / 1000000ULL);
 }
 
 static void decoderDestroy() {
     std::lock_guard<std::mutex> lk(g_codecLock);
     std::lock_guard<std::mutex> output(g_outputLock);
+    gameCodecFailed = false;
     g_needKey = true;
     if (g_codec) { AMediaCodec_stop(g_codec); AMediaCodec_delete(g_codec); g_codec = nullptr; }
 }
@@ -489,6 +526,14 @@ static void decodeFrame(const uint8_t *p, size_t n) {
     g_framesIn++;
     g_videoAt = nowMs();
     std::lock_guard<std::mutex> lk(g_codecLock);
+    // Only the input owner rebuilds a failed decoder. Keep lock order and
+    // wait for a complete frame before feeding the replacement.
+    if (gameCodecFailed) {
+        std::lock_guard<std::mutex> output(g_outputLock);
+        if (g_codec) { AMediaCodec_stop(g_codec); AMediaCodec_delete(g_codec); g_codec = nullptr; }
+        gameCodecFailed = false;
+        g_needKey = true;
+    }
     if (g_needKey && !key) { ++g_waitKeyFrames; return; }
     if (!g_codec) decoderOpen();
     if (!g_codec) return;
@@ -499,7 +544,7 @@ static void decodeFrame(const uint8_t *p, size_t n) {
     size_t len = n - 8;
     if (!buf || len > cap) { ++g_framesDropped; ++g_decodeErrors; AMediaCodec_queueInputBuffer(g_codec, (size_t)idx, 0, 0, 0, 0); g_needKey = true; return; }
     memcpy(buf, p + 8, len);
-    if (AMediaCodec_queueInputBuffer(g_codec,(size_t)idx,0,len,(uint64_t)pid,0)!=AMEDIA_OK) {
+    if (AMediaCodec_queueInputBuffer(g_codec,(size_t)idx,0,len,gamePtsUs(pid,gameCodecHz.load()),0)!=AMEDIA_OK) {
         ++g_framesDropped; ++g_decodeErrors; g_needKey=true; return;
     }
     if (key) g_needKey = false;
@@ -512,18 +557,19 @@ static void decoderOutputLoop() {
         if (nowMs() - g_videoAt > 10000) {   // (el juego terminó: mientras carga, la Mac repite el último cuadro)
             output.unlock(); decoderDestroy(); sendLog("Decodificador del juego cerrado: ya no llega video"); continue;
         }
+        if (gameCodecFailed) { output.unlock(); usleep(5000); continue; }
         AMediaCodecBufferInfo info{};
         ssize_t idx = AMediaCodec_dequeueOutputBuffer(g_codec, &info, 10000);   // (contesta apenas hay una: no agrega demora)
         if (idx >= 0) {
             bool display=(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)==0;
             if(AMediaCodec_releaseOutputBuffer(g_codec,(size_t)idx,display)!=AMEDIA_OK) {
-                ++g_decodeErrors; ++g_framesDropped;
+                ++g_decodeErrors; ++g_framesDropped; gameCodecFailed = true;
             } else if(display) ++g_framesDecoded;
         } else if(idx==AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
             output.unlock();
             usleep(200);
         } else if(idx!=AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED && idx!=AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
-            ++g_decodeErrors;
+            ++g_decodeErrors; gameCodecFailed = true;
             output.unlock();
             usleep(5000);
         }
@@ -841,7 +887,7 @@ static void receiveDesk(const uint8_t *p, size_t n) {
 
 // VRmin OS: el monitor virtual, decodificado acá como la pantalla principal (antes pasaba por una vista de Android
 // dentro de la ventana, y esa vista se copiaba al visor: un par de cuadros de demora que la principal no tiene)
-static std::atomic<bool> g_nativeMon{false};
+static std::atomic<bool> g_nativeMon{false}, g_overlayMon{false};
 static std::mutex g_monLock;
 static AMediaCodec *g_monCodec = nullptr;
 static AImageReader *g_monReader = nullptr;
@@ -853,10 +899,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetNativeMon(JNIEnv *, jclass, jboolean on) { g_nativeMon = on; if (on) g_monNeedKey = true; }
 
 static void requestMonKey() {
-    static double last = 0;
+    static std::atomic<double> last{0};
     g_monNeedKey = true;
-    if (nowMs() - last < 300) return;
-    last = nowMs();
+    const double current = nowMs();
+    double prev=last.load();
+    if(current-prev<300 || !last.compare_exchange_strong(prev,current)) return;
     sendPacket("{\"type\":\"winkey\",\"id\":2147418114}");
 }
 
@@ -883,8 +930,11 @@ static void receiveMon(const uint8_t *p, size_t n) {
                 else {
                     memcpy(buf, p + 10, len);
                     static uint64_t ts = 0;
-                    AMediaCodec_queueInputBuffer(g_monCodec, (size_t)idx, 0, len, ++ts, 0); wakeDrain();
-                    if (key) g_monNeedKey = false;
+                    ts = std::max<uint64_t>(ts+1, uint64_t(nowMs()*1000.));
+                    if (AMediaCodec_queueInputBuffer(g_monCodec, (size_t)idx, 0, len, ts, 0) == AMEDIA_OK) {
+                        wakeDrain();
+                        if (key) g_monNeedKey = false;
+                    } else askKey = true;
                 }
             }
         }
@@ -963,7 +1013,7 @@ Java_org_questvrbridge_client_VrActivity_nativeSetUsbNet(JNIEnv *env, jclass, jl
     // Enchufar el cable permite descubrir Macs, nunca cambia de transporte por sí solo.
     std::lock_guard<std::mutex> lk(g_macLock);
     if (g_selectedUsb && g_selectedUsb != uint64_t(handle)) {
-        g_selectedUsb = 0;
+        g_selectedUsb = 0; g_retry = {};
         g_target.clear();
     }
 }
@@ -972,7 +1022,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeConnectTo(JNIEnv *env, jclass, jstring name) {
     const char *c = env->GetStringUTFChars(name, nullptr);
     bool other;
-    { std::lock_guard<std::mutex> lk(g_macLock); g_target = c ? c : ""; g_selectedUsb = g_usbNet.load(); other = g_target != g_serverName; }
+    { std::lock_guard<std::mutex> lk(g_macLock); g_retry = {}; g_target = c ? c : ""; g_selectedUsb = g_usbNet.load(); other = g_target != g_serverName; }
     if (c) env->ReleaseStringUTFChars(name, c);
     int fd = g_sock.load();
     if (other && fd >= 0) shutdown(fd, SHUT_RDWR);   // estaba conectada a otra Mac
@@ -980,7 +1030,7 @@ Java_org_questvrbridge_client_VrActivity_nativeConnectTo(JNIEnv *env, jclass, js
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeDisconnect(JNIEnv *, jclass) {
-    { std::lock_guard<std::mutex> lk(g_macLock); g_target.clear(); g_selectedUsb = 0; }
+    { std::lock_guard<std::mutex> lk(g_macLock); g_target.clear(); g_selectedUsb = 0; g_retry = {}; }
     int fd = g_sock.load();
     if (fd >= 0) shutdown(fd, SHUT_RDWR);
 }
@@ -1025,6 +1075,10 @@ static const int GAME_MENU_ID = 0x2FFFFFD0;
 static const int VRTICE_NOTE_ID = 0x2FFFFFD1;
 static const int GUION_ID = 0x2FFFFFD2;          // el guion para grabar: lo ve quien tiene el visor, y no sale en la grabación
 static std::atomic<bool> g_guionOn{false};
+static jmethodID g_jGameWrist=nullptr;
+static std::atomic<int> g_wristSide{-1}, g_wristCapture{-1}, g_wristWindow{-1};
+static float g_gameWristPos[3]={};
+static XrPosef g_wristGrip[2]={};
 static std::atomic<bool> g_gameMenu{false};      // el menú del juego está abierto (el juego no recibe los botones)
 static std::atomic<bool> g_gameHands{false};     // manos reales también durante el juego (experimental)
 static std::atomic<bool> g_steamVR{false};       // el juego corre con SteamVR real (lo avisa la Mac): se le mandan los dedos
@@ -1440,7 +1494,7 @@ static void javaPointer(int id, int action, float u, float v, float scroll) {
 }
 
 struct UiHeld { AImage *img; EGLImageKHR egl; };
-constexpr int ORBIT_ENV=19, CAVE=23, SIROCO=24, CITY=28, STUDIO=29;   // (del 25 al 27, tus VRtice)
+constexpr int ORBIT_ENV=19, CAVE=23, SIROCO=24, CITY=28, STUDIO=29, TRAIN=30;   // (del 25 al 27, tus VRtice)
 
 struct UndoPanel { int id; XrPosef pose; float wm, hm, curve; int glue; float gx, gy; bool follow=false; };
 struct UiPanel {
@@ -1499,6 +1553,10 @@ struct UiPanel {
     float fillOff[2] = {0, 0}, fillSize[2] = {1, 1};   // dónde va y de qué tamaño (en metros, respecto de la pantalla)
     int lastMode = -1;
     bool hud = false;                // indicador de rendimiento: va pegado a la vista
+    bool savedBeforeGame = false;
+    XrPosef beforeGamePose{};
+    int beforeGameGlue = 0;
+    float beforeGameW = 0, beforeGameH = 0;
     bool inGame = false;             // se ve durante un juego VR (el menú del juego y las ventanas abiertas desde él)
     float curveAmt = 0;              // cuánto se curva (0 = plana, 1 = muy curva)
     float flatFrom = 0;              // (la curva que tenía antes de poner plano su grupo: vuelve al curvarlo)
@@ -1572,13 +1630,19 @@ static std::atomic<float> g_laserGain{1.f};    // intensidad del láser (0,15 a 
 static std::mutex g_imgLock;
 static float g_img[5] = {1, 1, 1, 0, 0};
 static std::atomic<uint32_t> g_imgVer{0};
-static std::atomic<bool> g_sgsr{false};
+static std::atomic<bool> g_sgsr{false}, g_sgsrActive{false}, g_lockDisplay{true};
+static std::atomic<bool> g_mixedHands{false}, g_companion{false};
+static std::atomic<int> g_simulState{0};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeLiveVR(JNIEnv *, jclass, jboolean lock, jboolean mixed, jboolean companion) {
+    g_lockDisplay = lock; g_mixedHands = mixed; g_companion = companion;
+}
 static std::atomic<float> g_3dStrength{0.008f};
 static std::atomic<bool> g_leds{true};
 static std::atomic<float> g_lightGain{1.0f};   // brillo de la pantalla y de las luces de atrás
 constexpr int AURORA_ENV = 18;
 // Los paisajes con día y noche propios: 90 Hz, su presupuesto de placa y la luz de la pantalla encima
-static bool sunny(int env) { return env==AURORA_ENV || env==SIROCO || env==CAVE || env==CITY || env==ORBIT_ENV || env==STUDIO; }
+static bool sunny(int env) { return env==AURORA_ENV || env==SIROCO || env==CAVE || env==CITY || env==ORBIT_ENV || env==STUDIO || env==TRAIN; }
 static bool mirrors(int env) { return env==AURORA_ENV || env==CAVE || env==CITY; }   // (tienen agua que refleja las ventanas)
 static std::atomic<int> g_env{0};              // 0 living, 1 espacio, 2 cine, 3 passthrough (tu cuarto real, sin moverte), 4 carga (el vacío de la pantalla de carga)
 static std::atomic<bool> g_envChanged{false};
@@ -1849,13 +1913,13 @@ Java_org_questvrbridge_client_VrActivity_nativeStats(JNIEnv *env, jclass) {
     double secs = lastT > 0 ? std::max(0.2, (t - lastT) / 1000.0) : 1.0;
     uint64_t b = g_bytesIn;
     uint32_t r = g_rendered, in = g_framesIn, dec = g_framesDecoded, desk = g_deskIn, drop = g_framesDropped;
-    char out[400];
+    char out[512];
     float shownFps = (r - lastR) / secs * (g_frameGenOn && g_frameGenMode == 2 ? 2.f : 1.f);   // con el modo de Meta, el visor muestra el doble
-    snprintf(out, sizeof out, "{\"hz\":%d,\"pantalla\":%.0f,\"generando\":%s,\"visor\":%.0f,\"juego\":%.0f,\"decod\":%.0f,\"escritorio\":%.0f,\"mbps\":%.1f,\"lat\":%.0f,\"perdidos\":%u,\"conectado\":%s,\"enJuego\":%s,\"usb\":%s,\"fondo\":%d,\"lectura\":%s}",
+    snprintf(out, sizeof out, "{\"hz\":%d,\"pantalla\":%.0f,\"generando\":%s,\"visor\":%.0f,\"juego\":%.0f,\"decod\":%.0f,\"escritorio\":%.0f,\"mbps\":%.1f,\"lat\":%.0f,\"perdidos\":%u,\"conectado\":%s,\"enJuego\":%s,\"usb\":%s,\"fondo\":%d,\"lectura\":%s,\"sgsrActive\":%s,\"mixedStatus\":%d}",
              g_pwrHz.load(), shownFps, g_frameGenOn ? "true" : "false", (r - lastR) / secs, (in - lastIn) / secs, (dec - lastDec) / secs, (desk - lastDesk) / secs,
              (b - lastBytes) * 8.0 / 1e6 / secs, (double)g_latency.load(), drop - lastDrop,
              g_sock >= 0 ? "true" : "false", g_gameActive ? "true" : "false", g_connUsb ? "true" : "false",
-             g_backgroundPct.load(),g_restActive.load()?"true":"false");
+             g_backgroundPct.load(),g_restActive.load()?"true":"false",g_sgsrActive?"true":"false",g_simulState.load());
     lastT = t; lastBytes = b; lastR = r; lastIn = in; lastDec = dec; lastDesk = desk; lastDrop = drop;
     return env->NewStringUTF(out);
 }
@@ -2067,9 +2131,26 @@ Java_org_questvrbridge_client_VrActivity_nativeCreatePanel(JNIEnv *env, jclass, 
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeWristWindow(JNIEnv *, jclass, jint id) { g_wristWindow=id; }
+extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetPanelInGame(JNIEnv *, jclass, jint id, jboolean on) {
     std::lock_guard<std::mutex> lk(g_uiLock);
-    for (UiPanel *p : g_ui) if (p->id == id) { p->inGame = on; if (on && g_inGameNow) p->placed = false; }   // durante el juego: delante tuyo
+    for (UiPanel *p : g_ui) if (p->id == id && !p->dead) {
+        if (on && !p->inGame && p->placed) {
+            p->savedBeforeGame = true;
+            p->beforeGamePose = p->pose;
+            p->beforeGameGlue = p->glue; p->glue = 0;
+            p->beforeGameW = p->wm; p->beforeGameH = p->hm;
+        }
+        if (!on && p->savedBeforeGame) {
+            p->pose = p->beforeGamePose; p->placed = true;
+            p->glue = p->beforeGameGlue; p->savedBeforeGame = false;
+            p->wm = p->beforeGameW; p->hm = p->beforeGameH;
+        }
+        p->inGame = on;
+        if (uint32_t(id)==MON_STREAM) g_overlayMon=on;
+        if (on && g_inGameNow) p->placed = false;
+    }   // durante el juego: delante tuyo
 }
 
 // ---------------------------------------------------------------- VRmin OS: el mouse de la Mac en el visor
@@ -2330,6 +2411,7 @@ Java_org_questvrbridge_client_VrActivity_nativeSetFollow(JNIEnv *, jclass, jint 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeDestroyPanel(JNIEnv *, jclass, jint id) {
     if(id==ARC_ID) arcRequested=false;
+    if(uint32_t(id)==MON_STREAM) g_overlayMon=false;
     int expected=id; g_pinWindow.compare_exchange_strong(expected,-1);
     expected=id; g_swipePanel.compare_exchange_strong(expected,-1);
     std::lock_guard<std::mutex> lk(g_uiLock);
@@ -2375,20 +2457,51 @@ Java_org_questvrbridge_client_VrActivity_nativeExitVR(JNIEnv *, jclass) { g_exit
 // y se le manda en pedazos de 10 ms: [0x0B] + PCM de 16 bits, 48 kHz, mono. La Mac lo saca por «VRmin Mic».
 // ---------------------------------------------------------------------------
 static std::atomic<bool> g_micWant{false}, g_micAsked{false}, g_micThread{false};
+static std::atomic<unsigned> g_micSession{0};
 static std::atomic<int> g_micAllowed{-1};   // permiso de grabar: -1 sin preguntar, 0 no, 1 sí
 static jmethodID g_jAskMic = nullptr;
 extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetMicAllowed(JNIEnv *, jclass, jboolean ok) { g_micAllowed = ok ? 1 : 0; }
+Java_org_questvrbridge_client_VrActivity_nativeSetMicAllowed(JNIEnv *, jclass, jboolean ok) {
+    if (g_micAllowed.exchange(ok ? 1 : 0) != (ok ? 1 : 0)) ++g_micSession;
+}
+// AAudio can lose its input when Horizon starts another capture. Try shared
+// unprocessed input (Obelisk FX compatibility approach) only after an error.
+// Never interpret valid silent PCM as a fault: the user may have muted it.
+struct MicRecovery {
+    int failures = 0, emptyReads = 0, stableFrames = 0;
+    bool compatibility = false;
+    double nextAttempt = 0;
+    void failed(double now) {
+        compatibility = !compatibility;
+        emptyReads = stableFrames = 0;
+        nextAttempt = now + (250 << std::min(failures, 4));
+        failures = std::min(failures + 1, 4);
+    }
+    bool stalled(int frames, int rate) {
+        if (frames < 0) return true;
+        if (!frames) return ++emptyReads >= 5;
+        emptyReads = 0;
+        if (stableFrames < rate && (stableFrames += frames) >= rate) failures = 0;
+        return false;
+    }
+};
 static void micLoop() {
     AAudioStream *st = nullptr;
     int rate = 48000;
     bool warned = false;
+    MicRecovery recovery;
+    unsigned session = 0;
     std::vector<int16_t> in(960);
     std::string pkt;
     auto closeStream = [&]() { if (st) { AAudioStream_requestStop(st); AAudioStream_close(st); st = nullptr; sendLog("Micrófono del visor: apagado"); } };
     while (g_running) {
+        const unsigned current = g_micSession.load();
+        if (current != session) {
+            closeStream(); session = current; recovery = {}; warned = false;
+        }
         if (!g_micWant || g_sock < 0) { closeStream(); usleep(100000); continue; }
         if (g_micAllowed != 1) {
+            closeStream();
             if (!g_micAsked.exchange(true)) {   // (lo pide la parte Java: aparece el permiso en el visor)
                 JNIEnv *e = jenv();
                 if (e && g_act && g_jAskMic) { e->CallVoidMethod(g_act, g_jAskMic); if (e->ExceptionCheck()) e->ExceptionClear(); }
@@ -2398,31 +2511,35 @@ static void micLoop() {
             continue;
         }
         if (!st) {
+            if (nowMs() < recovery.nextAttempt) { usleep(50000); continue; }
             AAudioStreamBuilder *b = nullptr;
-            if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) { usleep(1000000); continue; }
+            if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) { recovery.failed(nowMs()); continue; }
             AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_INPUT);
             AAudioStreamBuilder_setSampleRate(b, 48000);
             AAudioStreamBuilder_setChannelCount(b, 1);
             AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
-            AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-            AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);   // (con cancelación de eco)
+            AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
+            AAudioStreamBuilder_setPerformanceMode(b, recovery.compatibility ?
+                AAUDIO_PERFORMANCE_MODE_NONE : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+            AAudioStreamBuilder_setInputPreset(b, recovery.compatibility ?
+                AAUDIO_INPUT_PRESET_UNPROCESSED : AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
             aaudio_result_t r = AAudioStreamBuilder_openStream(b, &st);
             AAudioStreamBuilder_delete(b);
+            if (r == AAUDIO_OK && st) r = AAudioStream_requestStart(st);
             if (r != AAUDIO_OK || !st) {
-                st = nullptr;
-                if (!warned) { warned = true; sendLog("Micrófono del visor: no se pudo abrir (%d)", (int)r); }
-                usleep(2000000);
+                closeStream();
+                if (!warned) { warned = true; sendLog("Micrófono del visor: no se pudo iniciar (%d)", (int)r); }
+                recovery.failed(nowMs());
                 continue;
             }
             rate = AAudioStream_getSampleRate(st);
-            AAudioStream_requestStart(st);
-            sendLog("Micrófono del visor: grabando (%d Hz)", rate);
+            sendLog("Micrófono del visor: grabando (%d Hz, %s)", rate, recovery.compatibility ? "compatible" : "voz");
         }
         const int want = std::max(1, rate / 100);   // 10 ms
         if ((int)in.size() < want) in.resize(want);
         aaudio_result_t n = AAudioStream_read(st, in.data(), want, 200000000LL);
-        if (n < 0) { closeStream(); continue; }
-        if (n == 0) continue;
+        if (recovery.stalled(n, rate)) { closeStream(); recovery.failed(nowMs()); continue; }
+        if (n == 0) { usleep(10000); continue; }
         pkt.assign(1, (char)0x0B);
         if (rate == 48000) pkt.append((const char *)in.data(), (size_t)n * 2);
         else {   // (otra frecuencia: se pasa a 48 kHz, lineal)
@@ -2433,12 +2550,14 @@ static void micLoop() {
                 pkt.append((const char *)&v, 2);
             }
         }
-        sendPacket(pkt);
+        std::lock_guard<std::mutex> lk(g_sendLock);
+        if (session == g_micSession.load() && g_micWant && g_micAllowed == 1 && g_running)
+            sendPacketLocked(pkt);
     }
     closeStream();
 }
 static void micSet(bool on) {
-    g_micWant = on;
+    if (g_micWant.exchange(on) != on) ++g_micSession;
     if (on && !g_micThread.exchange(true)) std::thread(micLoop).detach();
 }
 
@@ -2451,6 +2570,7 @@ static void networkLoop() {
         auto selected = [&]() {
             std::lock_guard<std::mutex> lk(g_macLock);
             return !g_target.empty() && g_target == g_serverName &&
+                   g_retry.allows(nowMs(), ip.find(':') != std::string::npos) &&
                    (ip.find(':') == std::string::npos || (g_selectedUsb && g_selectedUsb == g_usbNet.load()));
         };
         if (!selected()) continue;
@@ -2473,14 +2593,22 @@ static void networkLoop() {
         }
         if (!selected()) { close(fd); continue; }
         // Cifrar, y mirar que sea la Mac de siempre, antes de mandar la clave o el código
-        bool tls;
-        { std::lock_guard<std::mutex> lk(g_macLock); auto it = g_macs.find(g_serverName); tls = it != g_macs.end() && it->second.tls; }
+        bool tls, recovering;
+        {
+            std::lock_guard<std::mutex> lk(g_macLock);
+            auto it = g_macs.find(g_serverName);
+            tls = it != g_macs.end() && it->second.tls;
+            recovering = g_retry.until != 0;
+        }
+        if (recovering && !javaKnowsIdentity(g_serverName)) { close(fd); sleep(1); continue; }
         char huella[RED_HUELLA] = "";
-        if ((tls || javaKnowsIdentity(g_serverName)) && red_cifrar(fd, 5000, huella) != 0) {
+        if ((recovering || tls || javaKnowsIdentity(g_serverName)) && red_cifrar(fd, 5000, huella) != 0) {
             LOGE("No se pudo cifrar la conexión con %s", ip.c_str());
             close(fd); sleep(1); continue;
         }
+        if (!selected()) { red_cerrar(fd); continue; }
         if (!javaTrust(g_serverName, huella)) { red_cerrar(fd); sleep(1); continue; }
+        if (!selected()) { red_cerrar(fd); continue; }
         LOGI("Conectado a la Mac %s (%s)", ip.c_str(), g_serverName.c_str());
         {   // lo primero que recibe la Mac (antes que cualquier otro mensaje)
             uint32_t len = htonl((uint32_t)auth.size());
@@ -2532,6 +2660,7 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);   // la parte Java guarda la clave o pide el código
                         if (!authed && t.find("\"ok\":true") != std::string::npos) {
                             authed = true;
+                            { std::lock_guard<std::mutex> lk(g_macLock); g_retry = {}; }
                             g_frameGenSent = false;   // decirle a la Mac si el juego dibuja la mitad de cuadros
                             javaConnection(true, g_serverName.empty() ? ip : g_serverName);
                             requestKey();
@@ -2671,9 +2800,13 @@ static void networkLoop() {
         { std::lock_guard<std::mutex> send(g_sendLock); g_sock=-1; }
         if (authed && g_connUsb) {
             std::lock_guard<std::mutex> lk(g_macLock);
-            if (g_target == g_serverName) { g_target.clear(); g_selectedUsb = 0; }
+            if (g_target == g_serverName) {
+                if (!g_retry.begin(nowMs(), g_selectedUsb, g_usbNet.load(), huella[0] && g_running && !g_exitVR)) {
+                    g_target.clear(); g_selectedUsb = 0;
+                } else LOGI("USB-C: reintentando la sesión cifrada en el mismo cable (8 s)");
+            }
         }
-        g_micWant = false;
+        micSet(false);
         red_cerrar(fd);
         decoderDestroy();
         { std::lock_guard<std::mutex> lk(g_panelLock); g_lobby = false; }
@@ -2747,14 +2880,16 @@ struct HandInput {
 #include "aurora_mesh.h"
 static GLuint compileShader(GLenum type, const char *src);
 #include "scene_light.h"
+#include "soft_look.h"
 #include "astc_tex.h"
 struct Sala {   // un lugar horneado (sala.h)
-    GLuint sky=0,room[2][2]{},vao[2]{},vbo[2]{},tex[12]{},fbo=0,depth=0;
+    GLuint sky=0,room[2][2]{},vao[2]{},vbo[2]{},tex[13]{},fbo=0,depth=0;
     GLuint plain[5]{},dress[2]{},dressFbo[2]{};   // (el Estudio: el jardín sin la hora puesta, y con qué se le pone)
-    SolarClock clock; SceneLight sun; float dressed=-1,fall=0; int undone=0,part=0;
+    SolarClock clock; SceneLight sun; float dressed=-1,fall=0; int undone=0,part=0; bool soft=false;
     std::vector<AuroraMesh::Part> parts[2];
     uint32_t count=0;
-    double time=0;
+    double time=0,road=0;   // (road: por dónde va el Tren; se frena y arranca con speed)
+    float speed=1.f,blurred=-1.f;
     float glow=1.f,mirrored=-1.f;
     int stale=0;
     bool failed=false;
@@ -2927,6 +3062,10 @@ struct App {
     // Teletransporte (joystick derecho hacia abajo)
     float headPos[3] = {0, 1.2f, 0};
     float headFwd[3] = {0, 0, -1};   // hacia dónde mirás (para poner el menú del juego delante)
+    float push[2] = {0, 0}, pushed[2] = {0, 0};   // (cuánto se corrió el lugar porque ibas a pasar una pared, y cuánto las ventanas: holdInside)
+    // Dónde empezaste y hacia dónde mirabas: ahí van las ventanas. anc y fwd son del lugar, que se puede girar (turnPlace)
+    float home[2] = {0, 0}, face[3] = {0, 0, -1};
+    int seat = 0;             // (el asiento del Tren: limites.h)
     float worldY = 0;   // altura del piso donde estás parado respecto del piso real (gradas del cine)
     bool tpByHand = false;   // el arco del teletransporte sale de la mano (pistola) y no del joystick
     float heightOff = 0, lastEyeY = 0;   // altura elegida: cuánto se sube (o baja) todo respecto del piso real
@@ -2936,7 +3075,7 @@ struct App {
     bool hasPassthrough = false;
     bool hasAlphaBlend = false;      // (Pico) el visor mezcla él solo con el cuarto real: no hace falta la capa de Meta
     bool hasTriMesh = false, hasHandTracking = false, hasHandMesh = false, hasHandAim = false;   // manos reales
-    bool hasRenderModel = false, hasTimespec = false, hasSimul = false;
+    bool hasRenderModel = false, hasTimespec = false, hasSimul = false, hasHandHz = false;
     bool hasSpaceWarp = false;           // generación de cuadros de Meta (Application SpaceWarp)
     uint32_t frameSeq = 0;               // cuántos cuadros nuevos del juego llegaron   // modelo del control, reloj de la cámara, manos y controles a la vez
     XrPassthroughFB pt = XR_NULL_HANDLE;
@@ -2977,7 +3116,7 @@ struct App {
         GLint centers=-1, sizes=-1, echoRight=-1, echoUp=-1;
         GLint spill=-1,spillAt=-1,aperture=-1;
     } aurora;
-    Sala orbit,studio;
+    Sala orbit,studio,train;
     float daylight = -1.f, solar[3]={};
     SolarClock clock;
     float moonFade=-1;
@@ -3637,6 +3776,7 @@ static bool initXR(App &app) {
     if (hasExt(exts, XR_FB_RENDER_MODEL_EXTENSION_NAME)) { enable.push_back(XR_FB_RENDER_MODEL_EXTENSION_NAME); app.hasRenderModel = true; }
     if (hasExt(exts, "XR_KHR_convert_timespec_time")) { enable.push_back("XR_KHR_convert_timespec_time"); app.hasTimespec = true; }
     if (app.hasHandTracking && hasExt(exts, "XR_META_simultaneous_hands_and_controllers")) { enable.push_back("XR_META_simultaneous_hands_and_controllers"); app.hasSimul = true; }
+    if (app.hasHandTracking && hasExt(exts, "XR_META_hand_tracking_frequency_hint")) { enable.push_back("XR_META_hand_tracking_frequency_hint"); app.hasHandHz = true; }
     // Ventanas curvas
     if(hasExt(exts,XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME)) {
         enable.push_back(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME);
@@ -3932,6 +4072,7 @@ static bool initXR(App &app) {
 // ---------------------------------------------------------------------------
 static void rotate(const XrQuaternionf &q, const float v[3], float out[3]);
 
+#include "phone_grip.h"
 typedef XrResult (XRAPI_PTR *PFN_convTimespecToXr)(XrInstance, const struct timespec *, XrTime *);
 struct SimulResumeInfo { XrStructureType type; const void *next; };
 typedef XrResult (XRAPI_PTR *PFN_simulResume)(XrSession, const SimulResumeInfo *);
@@ -3940,6 +4081,8 @@ struct RealHands {
     bool ok = false;                 // hay passthrough proyectado (respaldo)
     bool tracking = false;           // hay seguimiento de manos
     XrPassthroughLayerFB layer = XR_NULL_HANDLE;
+    // El borde suave: la misma forma, un poco más grande y más transparente, en dos capas debajo de la entera (de afuera hacia adentro)
+    XrPassthroughLayerFB soft[2] = {};
     PFN_xrCreateTriangleMeshFB createMesh = nullptr;
     PFN_xrTriangleMeshBeginVertexBufferUpdateFB beginVB = nullptr;
     PFN_xrTriangleMeshGetVertexBufferFB getVB = nullptr;
@@ -3962,8 +4105,8 @@ struct RealHands {
     bool modelPaths = false;
     struct Hand {
         XrHandTrackerEXT tracker = XR_NULL_HANDLE;
-        XrTriangleMeshFB mesh = XR_NULL_HANDLE;
-        XrGeometryInstanceFB geo = XR_NULL_HANDLE;    // la mano (respaldo)
+        XrTriangleMeshFB mesh = XR_NULL_HANDLE, softMesh[2] = {};
+        XrGeometryInstanceFB geo = XR_NULL_HANDLE, softGeo[2] = {}, cmSoft[2] = {}, phoneSoft[2] = {};    // la mano (y los bordes suaves de la mano, el control y el celular)
         XrGeometryInstanceFB ctl = XR_NULL_HANDLE;    // forma redondeada alrededor del control (si no hay modelo)
         std::vector<XrVector3f> basePos, baseNrm;     // malla de la mano en reposo y sus normales
         std::vector<XrVector4sFB> bi;
@@ -3988,6 +4131,7 @@ struct RealHands {
         bool gPoint = false, gShot = false;           // «pistola»: índice estirado y los otros tres cerrados · pulgar abajo
         float gPointO[3] = {0, 0, 0}, gPointD[3] = {0, 0, -1};   // punta del índice y hacia dónde apunta
         bool gGripOk = false;
+        XrVector3f wrist{}; bool wristOk=false;
         XrPosef palmPose{}; bool palmOk = false;      // la palma (para la calibración con los controles)
         // Gestos configurables (ver g_gm): valor de cada gesto (0 a 1), joystick virtual y el control que resulta
         float gv[9] = {0};
@@ -4013,6 +4157,11 @@ struct RealHands {
         GLuint cvbo = 0, cibo = 0;
         bool ctlCamDraw = false, ctlCamBlob = false;
         XrPosef ctlPose{};
+        // El celular en la mano: un rectángulo de su tamaño, con las cámaras del Quest (va pegado a la palma)
+        PhoneGrip phone;
+        XrGeometryInstanceFB phoneGeo = XR_NULL_HANDLE;
+        XrPosef phoneAt{}, phoneIn{};                 // en la sala · respecto de la palma
+        float phoneSize = 0; double phoneMs = 0; bool phoneShown = false;
     } h[2];
     // VRmin OS, como en visionOS: con las manos en posición de escribir, se ve tu teclado real (passthrough en un
     // rectángulo debajo de tus manos, donde está el teclado)
@@ -4064,9 +4213,16 @@ static RealHands::Hand::VCtl vctl(int h) {
     }
     return v;
 }
+#include "hand_source.h"
+static HandSource handSource[2];
+static float getFloat(App &app, XrAction a, int h);
+static bool getBool(App &app, XrAction a, int h);
 static bool g_ctlHere[2] = {false, false};   // (cada control: el visor sabe dónde está)
 static XrVector3f g_ctlAt[2]{};
 static bool g_ctlInUse = false;               // hay un control en uso (entonces no se usan las manos)
+static bool freeHand(int side) {
+    return !g_ctlInUse || (g_mixedHands && g_simulState == 1 && !g_ctlHere[side]);
+}
 static std::atomic<bool> g_handsOff{false};   // seguimiento de manos apagado del todo (solo controles)
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetHandTracking(JNIEnv *, jclass, jboolean on) { g_handsOff = !on; }
@@ -4150,6 +4306,14 @@ static void realHandsInit(App &app) {
         XrResult r = cpl(app.session, &lci, &g_rh.layer);
         if (XR_FAILED(r)) { g_rh.layer = XR_NULL_HANDLE; g_rhErr = (int)r; }
         else {
+            PFN_xrPassthroughLayerSetStyleFB style = nullptr;
+            xrProc(app, "xrPassthroughLayerSetStyleFB", style);
+            for (int k = 0; k < 2 && style; k++) {
+                XrPassthroughStyleFB st{XR_TYPE_PASSTHROUGH_STYLE_FB};
+                st.textureOpacityFactor = k ? .52f : .27f;
+                if (XR_FAILED(cpl(app.session, &lci, &g_rh.soft[k])) || XR_FAILED(style(g_rh.soft[k], &st))) { g_rh.soft[k] = XR_NULL_HANDLE; break; }
+            }
+            sendLog("Manos: borde suave %s", g_rh.soft[1] ? "sí" : "no");
             XrTriangleMeshCreateInfoFB mci{XR_TYPE_TRIANGLE_MESH_CREATE_INFO_FB};
             mci.windingOrder = XR_WINDING_ORDER_UNKNOWN_FB;   // (como el ejemplo oficial de Meta)
             mci.vertexCount = (uint32_t)bv.size(); mci.vertexBuffer = bv.data();
@@ -4159,16 +4323,32 @@ static void realHandsInit(App &app) {
             g_rh.ok = true;
         }
     }
-    auto makeGeo = [&](XrTriangleMeshFB mesh, XrGeometryInstanceFB &out, int step) {
+    auto makeGeo = [&](XrTriangleMeshFB mesh, XrGeometryInstanceFB &out, int step, XrPassthroughLayerFB on = XR_NULL_HANDLE) {
         if (!g_rh.layer || !mesh) return;
         XrGeometryInstanceCreateInfoFB gci{XR_TYPE_GEOMETRY_INSTANCE_CREATE_INFO_FB};
-        gci.layer = g_rh.layer; gci.mesh = mesh; gci.baseSpace = app.space;
+        gci.layer = on ? on : g_rh.layer; gci.mesh = mesh; gci.baseSpace = app.space;
         gci.pose.orientation.w = 1; gci.pose.position = {0, -1000, 0};   // escondida hasta que haga falta
         gci.scale = {1, 1, 1};
         XrResult r = g_rh.createGeo(app.session, &gci, &out);
         if (XR_FAILED(r)) { out = XR_NULL_HANDLE; g_rhErr = (int)r; g_rhE[step] = (int)r; }
     };
     for (int s = 0; s < 2; s++) makeGeo(g_rh.blob, g_rh.h[s].ctl, 1);
+    if (g_rh.layer) {   // el celular: 10 × 19 cm con las esquinas redondas (con margen: no se sabe cuál es el tuyo)
+        std::vector<XrVector3f> pv{{0, 0, 0}};
+        std::vector<uint32_t> pi;
+        for (int i = 0; i < 32; i++) {
+            const float a = 6.2831853f * (i / 8 * 8 + i % 8 * 8.f / 7) / 32;
+            pv.push_back({(i / 8 == 0 || i / 8 == 3 ? .03f : -.03f) + .02f * cosf(a), (i < 16 ? .075f : -.075f) + .02f * sinf(a), 0});
+            pi.insert(pi.end(), {0u, uint32_t(1 + i), uint32_t(1 + (i + 1) % 32)});
+        }
+        XrTriangleMeshCreateInfoFB mci{XR_TYPE_TRIANGLE_MESH_CREATE_INFO_FB};
+        mci.windingOrder = XR_WINDING_ORDER_UNKNOWN_FB;
+        mci.vertexCount = (uint32_t)pv.size(); mci.vertexBuffer = pv.data();
+        mci.triangleCount = (uint32_t)pi.size() / 3; mci.indexBuffer = pi.data();
+        XrTriangleMeshFB mesh = XR_NULL_HANDLE;
+        if (XR_SUCCEEDED(g_rh.createMesh(app.session, &mci, &mesh)))
+            for (int s = 0; s < 2; s++) { makeGeo(mesh, g_rh.h[s].phoneGeo, 1); for (int k = 0; k < 2; k++) if (g_rh.soft[1]) makeGeo(mesh, g_rh.h[s].phoneSoft[k], 1, g_rh.soft[k]); }
+    }
 
     // Seguimiento de manos y la malla de cada mano
     if (app.hasHandTracking) {
@@ -4219,20 +4399,24 @@ static void realHandsInit(App &app) {
                 XrResult r = g_rh.createMesh(app.session, &mci, &H.mesh);
                 if (XR_FAILED(r)) { H.mesh = XR_NULL_HANDLE; g_rhErr = (int)r; g_rhE[2] = (int)r; continue; }
             }
-            {
+            bool filled = true;
+            for (int n = 0; n < (g_rh.soft[1] ? 3 : 1); n++) {   // (la entera, y las dos del borde)
+                if (n && XR_FAILED(g_rh.createMesh(app.session, &mci, &H.softMesh[n - 1]))) { H.softMesh[n - 1] = XR_NULL_HANDLE; break; }
+                const XrTriangleMeshFB mesh = n ? H.softMesh[n - 1] : H.mesh;
                 XrVector3f *vb = nullptr;
                 uint32_t *ib = nullptr;
-                XrResult r = g_rh.beginUpd ? g_rh.beginUpd(H.mesh) : XR_ERROR_FUNCTION_UNSUPPORTED;
-                if (XR_SUCCEEDED(r) && g_rh.getVB) r = g_rh.getVB(H.mesh, &vb);
-                if (XR_SUCCEEDED(r) && g_rh.getIB) r = g_rh.getIB(H.mesh, &ib);
+                XrResult r = g_rh.beginUpd ? g_rh.beginUpd(mesh) : XR_ERROR_FUNCTION_UNSUPPORTED;
+                if (XR_SUCCEEDED(r) && g_rh.getVB) r = g_rh.getVB(mesh, &vb);
+                if (XR_SUCCEEDED(r) && g_rh.getIB) r = g_rh.getIB(mesh, &ib);
                 if (XR_SUCCEEDED(r) && vb && ib) {
                     for (size_t i = 0; i < pos.size(); i++) vb[i] = pos[i];
                     for (size_t i = 0; i < idx.size(); i++) ib[i] = idx[i];
-                    r = g_rh.endUpd(H.mesh, (uint32_t)pos.size(), (uint32_t)idx.size() / 3);
+                    r = g_rh.endUpd(mesh, (uint32_t)pos.size(), (uint32_t)idx.size() / 3);
                 }
-                if (XR_FAILED(r) || !vb || !ib) { g_rhErr = (int)r; g_rhE[3] = XR_FAILED(r) ? (int)r : -99; continue; }
+                if (XR_FAILED(r) || !vb || !ib) { g_rhErr = (int)r; g_rhE[3] = XR_FAILED(r) ? (int)r : -99; if (n) H.softMesh[n - 1] = XR_NULL_HANDLE; else filled = false; break; }
+                if (n) makeGeo(mesh, H.softGeo[n - 1], 4, g_rh.soft[n - 1]); else makeGeo(mesh, H.geo, 4);
             }
-            makeGeo(H.mesh, H.geo, 4);
+            if (!filled) continue;
         }
     }
     snprintf(g_rhStatus, sizeof g_rhStatus, "respaldo de Meta %s · seguimiento %s (ext %d, malla %d, rayo %d) · mallas de manos %s%s · modelos de control %s · errores %d/%d/%d/%d/%d",
@@ -4293,6 +4477,7 @@ static void ctlModelsTry(App &app) {
                     gci.pose.orientation.w = 1; gci.pose.position = {0, -1000, 0};
                     gci.scale = {1, 1, 1};
                     if (XR_FAILED(g_rh.createGeo(app.session, &gci, &H.cmGeo))) H.cmGeo = XR_NULL_HANDLE;
+                    for (int k = 0; k < 2 && g_rh.soft[1]; k++) { gci.layer = g_rh.soft[k]; if (XR_FAILED(g_rh.createGeo(app.session, &gci, &H.cmSoft[k]))) H.cmSoft[k] = XR_NULL_HANDLE; }
                 } else H.cmMesh = XR_NULL_HANDLE;
             }
             sendLog("Modelo del control %s: %u vértices, %u triángulos", s ? "der." : "izq.", (unsigned)(gp.size() / 3), (unsigned)(idx.size() / 3));
@@ -4310,10 +4495,11 @@ static void geoPose(XrGeometryInstanceFB g, XrSpace space, XrTime t, const XrPos
     tf.baseSpace = space; tf.time = t; tf.pose = p; tf.scale = scale;
     g_rh.setGeo(g, &tf);
 }
-static void geoHide(XrGeometryInstanceFB g, XrSpace space, XrTime t, bool &shown) {
+static void geoHide(XrGeometryInstanceFB g, XrSpace space, XrTime t, bool &shown, const XrGeometryInstanceFB *soft = nullptr) {
     if (!shown) return;
     XrPosef away{}; away.orientation.w = 1; away.position = {0, -1000, 0};
     geoPose(g, space, t, away, {1, 1, 1});
+    for (int k = 0; soft && k < 2; k++) geoPose(soft[k], space, t, away, {1, 1, 1});
     shown = false;
 }
 
@@ -4364,7 +4550,7 @@ static bool skinHand(const RealHands::Hand &H, const XrHandJointLocationEXT *jl,
 }
 
 static void hideHand(RealHands::Hand &H, XrSpace space, XrTime t) {
-    geoHide(H.geo, space, t, H.handShown);
+    geoHide(H.geo, space, t, H.handShown, H.softGeo);
 }
 
 /// Antebrazo hasta la mitad (unos 13 cm desde la muñeca): tubo ovalado, más ancho hacia el codo
@@ -4477,10 +4663,14 @@ static void handCalTick(App &app, XrTime t) {
         g_rh.simul = XR_SUCCEEDED(r) ? (on ? 1 : 0) : (int)r;
         return XR_SUCCEEDED(r);
     };
+    const bool mixed = g_mixedHands && !g_handsOff && app.hasSimul;
+    if (!g_handCalStart && app.session && app.sessionRunning && g_rh.simul >= 0 && mixed != (g_rh.simul == 1))
+        simul(mixed);
+    g_simulState = !app.hasSimul ? -1 : g_rh.simul;
     if (g_handCalReq.exchange(false)) {
         std::lock_guard<std::mutex> lk(g_handCalLock);
         memset(g_calQ, 0, sizeof g_calQ); memset(g_calP, 0, sizeof g_calP); g_calN[0] = g_calN[1] = 0;
-        if (simul(true)) { g_handCalStart = nowMs(); g_handCalStatus = -1; }
+        if (g_rh.simul == 1 || simul(true)) { g_handCalStart = nowMs(); g_handCalStatus = -1; }
         else { g_handCalStart = 0; g_handCalStatus = 8; sendLog("Calibrar las manos: el visor no siguió manos y controles a la vez (%d)", g_rh.simul); }
         return;
     }
@@ -4513,7 +4703,7 @@ static void handCalTick(App &app, XrTime t) {
         }
     }
     if (el >= 2200) {
-        simul(false);
+        if (!mixed) simul(false);
         std::lock_guard<std::mutex> lk(g_handCalLock);
         g_handCalStart = 0;
         int st = 0;
@@ -4758,6 +4948,59 @@ static bool locateJoints(RealHands::Hand &H, XrSpace space, XrTime t, XrHandJoin
     return XR_SUCCEEDED(g_rh.locate(H.tracker, &li, &locs)) && locs.isActive;
 }
 
+/// El celular en la mano (phone_grip.h): jl nulo si el visor no ve la mano. allowed: se puede mostrar ahora
+static void phoneUpdate(App &app, RealHands::Hand &H, int side, const XrHandJointLocationEXT *jl, bool allowed, XrTime t) {
+    const double now = nowMs();
+    const bool was = H.phone.on;
+    PhoneGrip::Measure m;
+    if (jl && H.palmOk) {
+        float j[XR_HAND_JOINT_COUNT_EXT][3], out[3];
+        for (int i = 0; i < XR_HAND_JOINT_COUNT_EXT; i++) std::copy_n(&jl[i].pose.position.x, 3, j[i]);
+        const float down[3] = {0, -1, 0};   // (la palma mira hacia -Y)
+        rotate(H.palmPose.orientation, down, out);
+        m = PhoneGrip::measure(j, out, app.headPos, app.headFwd);
+    }
+    if (!allowed) H.phone = {};
+    else H.phone.step(now, m.ok ? &m : nullptr);
+    if (H.phone.on && m.ok) {
+        // Pegado a la palma, y suave respecto de ella: no tiembla con los dedos ni se atrasa al mover la mano
+        const float *x = m.right, *y = m.up, *z = m.out;
+        const float tr = x[0] + y[1] + z[2];
+        XrQuaternionf q;
+        if (tr > 0) { const float s = sqrtf(tr + 1) * 2; q = {(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, s / 4}; }
+        else if (x[0] > y[1] && x[0] > z[2]) { const float s = sqrtf(1 + x[0] - y[1] - z[2]) * 2; q = {s / 4, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s}; }
+        else if (y[1] > z[2]) { const float s = sqrtf(1 + y[1] - x[0] - z[2]) * 2; q = {(y[0] + x[1]) / s, s / 4, (z[1] + y[2]) / s, (z[0] - x[2]) / s}; }
+        else { const float s = sqrtf(1 + z[2] - x[0] - y[1]) * 2; q = {(z[0] + x[2]) / s, (z[1] + y[2]) / s, s / 4, (x[1] - y[0]) / s}; }
+        const XrQuaternionf ip = qconj(H.palmPose.orientation), in = qmulq(ip, q);
+        const float d[3] = {m.at[0] - H.palmPose.position.x, m.at[1] - H.palmPose.position.y, m.at[2] - H.palmPose.position.z};
+        float o[3]; rotate(ip, d, o);
+        XrPosef &I = H.phoneIn;
+        const float k = was ? .08f : 1.f, sg = in.x * I.orientation.x + in.y * I.orientation.y + in.z * I.orientation.z + in.w * I.orientation.w < 0 ? -1.f : 1.f;
+        for (int i = 0; i < 3; i++) (&I.position.x)[i] += (o[i] - (&I.position.x)[i]) * k;
+        float l = 0;
+        for (int i = 0; i < 4; i++) { float &v = (&I.orientation.x)[i]; v += ((&in.x)[i] * sg - v) * k; l += v * v; }
+        l = sqrtf(l);
+        for (int i = 0; i < 4; i++) (&I.orientation.x)[i] /= l;
+        H.phoneAt.orientation = qmulq(H.palmPose.orientation, I.orientation);
+        const float at[3] = {I.position.x, I.position.y, I.position.z};
+        rotate(H.palmPose.orientation, at, o);
+        H.phoneAt.position = {H.palmPose.position.x + o[0], H.palmPose.position.y + o[1], H.palmPose.position.z + o[2]};
+    }
+    if (was != H.phone.on)
+        sendLog("Celular en la mano %s: %s (%s, dedos %.0f°, pulgar a %.1f cm, palma %.2f)", side ? "derecha" : "izquierda",
+                H.phone.on ? "se ve" : "se va", !allowed ? "ahora no" : m.ok ? "mano a la vista" : "no se ve la mano", m.bend, m.gap * 100, m.facing);
+    // (aparece y se va creciendo o achicándose un poco, en 0,15 s)
+    const float dt = (float)std::min(50.0, now - H.phoneMs) / 150.f;
+    H.phoneMs = now;
+    H.phoneSize = !allowed ? 0.f : H.phone.on ? std::min(1.f, H.phoneSize + dt) : std::max(0.f, H.phoneSize - dt);
+    if (H.phoneSize > 0) {
+        const float z = .7f + .3f * H.phoneSize * (2.f - H.phoneSize);
+        geoPose(H.phoneGeo, app.space, t, H.phoneAt, {z, z, z});
+        for (int k = 0; k < 2; k++) { const float w = z * (k ? 1.04f : 1.08f); geoPose(H.phoneSoft[k], app.space, t, H.phoneAt, {w, w, w}); }
+        H.phoneShown = true;
+    } else geoHide(H.phoneGeo, app.space, t, H.phoneShown, H.phoneSoft);
+}
+
 /// Una vez por cuadro: lee las manos (articulaciones, rayo y pellizco) y los controles, y prepara lo que se ve.
 /// show = false: esconde todo (por ejemplo, durante un juego). cam: dibujar con la cámara (tc: cuándo se tomó su imagen)
 struct KbSee {
@@ -4778,26 +5021,62 @@ static KbSee g_see;
 static std::atomic<bool> g_kbHandsOn{false};   // (una mano encima del teclado ahora)
 static bool kbSeeGet(float p[3], float &yaw, float &w, float &d);
 static float g_deskY = -100.f;          // VRmin OS: la altura de la mesa (de tus manos al escribir; si no, supuesta)
+/// Cuántas veces por segundo mira tus manos el visor. Lo normal (30) es más preciso, tiembla menos, ve mejor con poca luz y deja andar
+/// el rastreo del teclado y las manos junto a los controles. El modo rápido (60), solo en un juego con las manos
+static void handRate(App &app) {
+    static int was = 0; const int want = g_inGameNow && !g_ctlInUse && g_handGestures ? 2 : 1;   // (XrHandTrackingFrequencyHintMETA)
+    if (!app.hasHandHz || want == was) return;
+    static XrResult (XRAPI_PTR *hint)(XrSession, int) = nullptr;
+    if (!hint) xrGetInstanceProcAddr(app.instance, "xrSetHandTrackingFrequencyHintMETA", (PFN_xrVoidFunction *)&hint);
+    was = want;
+    if (hint) sendLog("Seguimiento de manos: %s (respuesta %d)", want == 2 ? "rápido" : "preciso", (int)hint(app.session, want));
+}
 static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) {
+    handRate(app);
     const bool meta = show && !cam && g_rh.ok && app.ptRunning;   // respaldo: passthrough proyectado de Meta
-    // O las manos o los controles: si hay algún control en uso, las manos no se siguen ni se ven
+    const bool mixed = g_mixedHands && !g_handsOff && g_simulState == 1 && !g_handCalStart;
+    XrHandJointLocationEXT sample[2][XR_HAND_JOINT_COUNT_EXT];
+    XrHandTrackingAimStateFB sampledAim[2] = {{XR_TYPE_HAND_TRACKING_AIM_STATE_FB},{XR_TYPE_HAND_TRACKING_AIM_STATE_FB}};
+    bool sampled[2] = {};
     g_ctlInUse = false;
-    for (int s = 0; s < 2; s++) {
+    for (int side = 0; side < 2; side++) {
         XrSpaceLocation g{XR_TYPE_SPACE_LOCATION};
         const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if (XR_SUCCEEDED(xrLocateSpace(app.gripSpace[s], app.space, t, &g)) && (g.locationFlags & need) == need) { g_ctlInUse = g_ctlHere[s] = true; g_ctlAt[s] = g.pose.position; }
-        else g_ctlHere[s] = false;
+        bool valid=XR_SUCCEEDED(xrLocateSpace(app.gripSpace[side], app.space, t, &g)) && (g.locationFlags & need)==need;
+        auto &hand=g_rh.h[side];
+        bool tracked=false, touched=false;
+        float d2=0;
+        if (valid && mixed && hand.tracker && g_rh.locate) {
+            touched=getBool(app,app.aTrigTouch,side) || getBool(app,app.aStickTouch,side) ||
+                    getFloat(app,app.aSqueeze,side)>.1f || getFloat(app,app.aTrigger,side)>.1f;
+            if (!touched && locateJoints(hand,app.space,t,sample[side],&sampledAim[side])) {
+                sampled[side]=true;
+                const auto &palm=sample[side][XR_HAND_JOINT_PALM_EXT];
+                tracked=(palm.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT)!=0;
+                if (tracked) {
+                    const auto &p=palm.pose.position, &q=g.pose.position;
+                    float x=p.x-q.x,y=p.y-q.y,z=p.z-q.z;
+                    d2=x*x+y*y+z*z;
+                }
+            }
+        }
+        g_ctlHere[side]=handSource[side].controller(valid,mixed,touched,tracked,d2,nowMs());
+        if (g_ctlHere[side]) { g_ctlInUse=true; g_ctlAt[side]=g.pose.position; g_wristGrip[side]=g.pose; }
     }
     for (int s = 0; s < 2; s++) {
         RealHands::Hand &H = g_rh.h[s];
         H.active = false; H.aimValid = false; H.camDraw = false; H.ctlCamDraw = false; H.edgeOk = false; H.armDraw = false; H.tipOk = false;
-        if (g_ctlInUse) hideHand(H, app.space, t);
-        if (g_handsOff && !g_ctlInUse) hideHand(H, app.space, t);
-        if (H.tracker && g_rh.locate && !g_ctlInUse && !g_handsOff) {
-            XrHandJointLocationEXT jl[XR_HAND_JOINT_COUNT_EXT];
-            XrHandTrackingAimStateFB aim{XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
-            if (locateJoints(H, app.space, t, jl, &aim)) {
-                H.active = true;
+        const bool available = freeHand(s) && !g_handsOff;
+        const bool phoneOk = available && meta && H.phoneGeo && !g_inGameNow;
+        const XrHandJointLocationEXT *seen = nullptr;
+        if (!available) hideHand(H, app.space, t);
+        if (H.tracker && g_rh.locate && available) {
+            auto &jl=sample[s];
+            auto &aim=sampledAim[s];
+            if (sampled[s] || locateJoints(H, app.space, t, jl, &aim)) {
+                H.active = true; seen = jl;
+                H.wristOk=(jl[XR_HAND_JOINT_WRIST_EXT].locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)!=0;
+                if(H.wristOk) H.wrist=jl[XR_HAND_JOINT_WRIST_EXT].pose.position;
                 if (jl[XR_HAND_JOINT_INDEX_TIP_EXT].locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
                     const XrVector3f &tp = jl[XR_HAND_JOINT_INDEX_TIP_EXT].pose.position;
                     H.tip[0] = tp.x; H.tip[1] = tp.y; H.tip[2] = tp.z; H.tipOk = true;
@@ -4867,12 +5146,19 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
                         if (okSkin) {
                             XrPosef id{}; id.orientation.w = 1;
                             geoPose(H.geo, app.space, t, id, {1, 1, 1});   // los vértices ya están en la sala
+                            for (int k = 0; k < 2; k++) if (H.softGeo[k] && XR_SUCCEEDED(g_rh.beginVB(H.softMesh[k], &vc))) {   // (el borde suave: 6 mm y 3 mm más afuera)
+                                const bool good = XR_SUCCEEDED(g_rh.getVB(H.softMesh[k], &vb)) && vb && vc == H.basePos.size() && skinHand(H, use, grow + (k ? .003f : .006f), vb, nullptr);
+                                g_rh.endVB(H.softMesh[k]);
+                                if (good) geoPose(H.softGeo[k], app.space, t, id, {1, 1, 1});
+                            }
                             H.handShown = true;
                         } else hideHand(H, app.space, t);
                     }
                 } else hideHand(H, app.space, t);
             } else hideHand(H, app.space, t);
         }
+        phoneUpdate(app, H, s, seen, phoneOk, t);
+        if (H.phone.on) { H.aimValid = false; H.pinch = 0; }   // (tocar el celular con el pulgar no es hacer clic)
         // Control: su forma (1,5 mm más grande) en la pose de agarre; sin modelo, una forma redondeada
         bool ctlOk = false, cmOk = false;
         if (show && g_realHands) {
@@ -4882,7 +5168,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
             bool gOk = XR_SUCCEEDED(xrLocateSpace(app.gripSpace[s], app.space, when, &g)) && (g.locationFlags & need) == need;
             if (gOk && H.cmLoaded) {
                 if (cam) { H.ctlPose = g.pose; H.ctlCamDraw = true; H.ctlCamBlob = false; }
-                else if (meta && H.cmGeo) { geoPose(H.cmGeo, app.space, t, g.pose, {1, 1, 1}); H.cmShown = true; cmOk = true; }
+                else if (meta && H.cmGeo) { geoPose(H.cmGeo, app.space, t, g.pose, {1, 1, 1}); for (int q = 0; q < 2; q++) { const float z = q ? 1.05f : 1.10f; geoPose(H.cmSoft[q], app.space, t, g.pose, {z, z, z}); } H.cmShown = true; cmOk = true; }
             } else if (gOk && !H.active && XR_SUCCEEDED(xrLocateSpace(app.aimSpace[s], app.space, when, &a)) && (a.locationFlags & need) == need) {
                 XrPosef p = g.pose;
                 p.position = {g.pose.position.x + (a.pose.position.x - g.pose.position.x) * 0.3f,
@@ -4893,7 +5179,7 @@ static void realHandsUpdate(App &app, XrTime t, bool show, bool cam, XrTime tc) 
             }
         }
         if (!ctlOk) geoHide(H.ctl, app.space, t, H.ctlShown);
-        if (!cmOk) geoHide(H.cmGeo, app.space, t, H.cmShown);
+        if (!cmOk) geoHide(H.cmGeo, app.space, t, H.cmShown, H.cmSoft);
         // buffers del modelo del control (una vez)
         if (H.cmLoaded && !H.cvbo) {
             glGenBuffers(1, &H.cvbo); glGenBuffers(1, &H.cibo);
@@ -6128,6 +6414,7 @@ static std::string threadLoad() {
 static std::atomic<int64_t> lastRoomFrameMs{0};
 static std::atomic<bool> g_pwrPt{false}, g_pwrGame{false};
 static std::atomic<float> g_calmSlack{1.f};
+static bool g_roomShort = false;   // (el lugar no llega a los cuadros ni con la imagen al mínimo)
 static std::atomic<unsigned> g_roomDrawn{0}, g_roomRepeated{0};   // (veces que un ojo se dibujó de nuevo, o se mostró el mismo: calm_room.h)
 static std::atomic<int> g_pwrPtWhy{0};   // (por qué está prendido: 1 transición · 2 manos sin las cámaras de VRmin · 4 tu cuarto · 8 perilla · 16 teclado · 32 Pico MR · 64 portal)
 extern "C" JNIEXPORT jstring JNICALL
@@ -6168,12 +6455,13 @@ static void applyRefreshRate(App &app) {
     // Y si ahí arriba le sobra mucho, prueba una vez con el nivel bajo: gasta menos batería.
     static int frames = 0, slow = 0, place = -1, spare = 0; static double from = nowMs(), boost = 0;
     // (los más pesados perdían cuadros el primer minuto, mientras se encontraba el punto: ahora llegan ya acomodados, y de ahí se afloja)
-    const bool heavy = g_env == CITY || g_env == CAVE || g_env == STUDIO;
-    if (place != g_env) { place = g_env; boost = heavy ? nowMs() + 600000 : 0; slow = spare = 0; g_calmSlack = heavy ? 2.5f : 1.f; frames = 0; from = nowMs(); }
+    const bool heavy = g_env == CITY || g_env == CAVE || g_env == STUDIO || g_env == TRAIN;
+    if (place != g_env) { place = g_env; boost = heavy ? nowMs() + 600000 : 0; slow = spare = 0; g_calmSlack = heavy ? 2.5f : 1.f; frames = 0; from = nowMs(); g_roomShort = false; }
     frames++;
     if (const double span = nowMs() - from; span > 5000) {
         const double fps = frames * 1000. / span;
         slow = lakeDesk && span < 6000 && g_pwrHz > 0 && fps < g_pwrHz * .93 ? slow + 1 : 0;
+        if (slow >= 2 && place == TRAIN && !g_roomShort) { g_roomShort = true; sendLog("Tren: %.0f de %d cuadros, menos detalle en los bordes de la vista", fps, g_pwrHz.load()); }
         if (slow >= 2) { boost = nowMs() + 600000; slow = 0; sendLog("Procesador y gráficos: %.0f de %d cuadros, sube", fps, g_pwrHz.load()); }
         if (nowMs() < boost && spare >= 0) {
             spare = lakeDesk && span < 6000 && fps > g_pwrHz * .985 && g_pwrGpu > 1 && g_pwrGpu < 55 ? spare + 1 : 0;
@@ -6252,7 +6540,7 @@ static void latchFrame(App &app) {
         AImage_delete(app.held.front().img);
         app.held.pop_front();
     }
-    uint32_t pid = (uint32_t)(ts / 1000);
+    uint32_t pid = gamePoseId(ts,gameCodecHz.load());
     {
         std::lock_guard<std::mutex> lk(g_histLock);
         const PoseSnap &h = g_hist[pid % HIST];
@@ -6287,8 +6575,8 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
 
     std::string s;
     s.reserve(3000);
-    char head[96];
-    snprintf(head, sizeof head, "{\"type\":\"pose\",\"id\":%u,\"t\":%.1f,\"native\":1,\"views\":[", id, nowMs());
+    char head[144];
+    snprintf(head, sizeof head, "{\"type\":\"pose\",\"id\":%u,\"t\":%.1f,\"native\":1,\"lockHz\":%d,\"views\":[", id, nowMs(), g_lockDisplay ? g_pwrHz.load() : 0);
     s += head;
     // Modo Centinela: todo pasa al marco del juego (mirando hacia adelante, en el centro)
     const bool vg = g_vigia.load();
@@ -6321,11 +6609,12 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
         xrLocateSpace(app.gripSpace[h], app.space, t, &g);
         xrLocateSpace(app.aimSpace[h], app.space, t, &a);
         bool present = (g.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && (g.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+        if (handSource[h].parked && g_mixedHands && g_simulState==1) present=false;
         if (!present) {
             // Sin control: la mano hace de control con gestos (si está activado y la mano se ve)
             const RealHands::Hand &H = g_rh.h[h];
-            if (g_handGestures && H.active && H.aimValid && !g_ctlInUse) {
-                const bool blk = g_gameMenu.load();
+            if (g_handGestures && H.active && H.aimValid && freeHand(h)) {
+                const bool blk = g_gameMenu.load(), triggerBlocked = blk || g_wristCapture.load()==h;
                 add(1);
                 for (int k = 0; k < 2; k++) {   // agarre (desde la palma) y rayo (el de la mano), con el ajuste del usuario
                     XrPosef p = (k == 0 && H.gGripOk) ? H.gGripPose : H.aim;
@@ -6339,10 +6628,10 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
                 }
                 // (el control que arman los gestos configurados para los juegos)
                 const RealHands::Hand::VCtl V = vctl(h);
-                add(blk ? 0.f : V.trig); add(blk ? 0.f : V.grip);
+                add(triggerBlocked ? 0.f : V.trig); add(blk ? 0.f : V.grip);
                 add(blk ? 0.f : V.sx); add(blk ? 0.f : V.sy);
                 add(!blk && V.click); add(!blk && V.a); add(!blk && V.b);
-                add(!blk && V.trig > 0.1f); add(!blk && V.joy);
+                add(!triggerBlocked && V.trig > 0.1f); add(!blk && V.joy);
                 add(!blk && V.a); add(!blk && V.b);
                 add(h == 0 ? (float)V.menu : 0.f);
                 XrHandJointLocationEXT jl[XR_HAND_JOINT_COUNT_EXT];
@@ -6428,12 +6717,12 @@ static void sendPose(App &app, const XrView views[2], XrTime t) {
             add(p->orientation.x); add(p->orientation.y); add(p->orientation.z); add(p->orientation.w);
         }
         // con el menú del juego abierto, el juego no recibe los botones (solo la posición de los controles)
-        const bool blk = g_gameMenu.load();
+        const bool blk = g_gameMenu.load(), triggerBlocked = blk || g_wristCapture.load()==h;
         XrVector2f st = blk ? XrVector2f{0, 0} : getVec2(app, app.aStick, h);
-        add(blk ? 0.f : getFloat(app, app.aTrigger, h)); add(blk ? 0.f : getFloat(app, app.aSqueeze, h));
+        add(triggerBlocked ? 0.f : getFloat(app, app.aTrigger, h)); add(blk ? 0.f : getFloat(app, app.aSqueeze, h));
         add(st.x); add(st.y);
         add(!blk && getBool(app, app.aStickClick, h)); add(!blk && getBool(app, app.aA, h)); add(!blk && getBool(app, app.aB, h));
-        add(!blk && getBool(app, app.aTrigTouch, h)); add(!blk && getBool(app, app.aStickTouch, h));
+        add(!triggerBlocked && getBool(app, app.aTrigTouch, h)); add(!blk && getBool(app, app.aStickTouch, h));
         add(!blk && getBool(app, app.aATouch, h)); add(!blk && getBool(app, app.aBTouch, h));
         add(h == 0 ? getBool(app, app.aMenu, h) : 0.f);
     }
@@ -6709,7 +6998,7 @@ static void updateList(App &app) {
 /// VRmin OS: el decodificador del monitor virtual (como el de la pantalla principal)
 static void updateMon(App &app) {
     const int ww = g_monWantW, wh = g_monWantH;
-    if (!g_nativeMon) {
+    if (!g_nativeMon || (g_gameActive && !g_overlayMon)) {
         if (g_monCodec || g_monReader) {
             glFinish();
             for (auto &h : app.monHeld) { app.destroyImage(app.display, h.egl); AImage_delete(h.img); }
@@ -6744,7 +7033,9 @@ static void updateMon(App &app) {
                 AMediaFormat_setInt32(f, "low-latency", 1);
                 AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
                 AMediaFormat_setInt32(f, "priority", 0);            // (VRmin OS: tiempo real, como el del juego: menos demora)
-                AMediaFormat_setInt32(f, "operating-rate", 60);
+                const int hz = g_overlayMon ? 30 : 60;
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, hz);
+                AMediaFormat_setInt32(f, "operating-rate", hz);
                 if (!g_monCodec || AMediaCodec_configure(g_monCodec, f, win, nullptr, 0) != AMEDIA_OK ||
                     AMediaCodec_start(g_monCodec) != AMEDIA_OK) {
                     LOGE("Monitor virtual: no se pudo iniciar el decodificador");
@@ -6845,7 +7136,7 @@ static void gpuReport(bool aurora) {
     static bool complete=true;
     // (se acuerda de cuánto necesitó cada lugar: al volver no pierde cuadros un minuto hasta encontrarlo)
     static std::map<int,int> known; static int place=-1;
-    if(place!=g_env) { if(place>=0) known[place]=auroraBudget.steps; place=g_env; auroraBudget.steps=known.count(place)?known[place]:place==CAVE?9:place==CITY || place==STUDIO?7:place==SIROCO || place==ORBIT_ENV?3:0; auroraBudget.most=place==CAVE?9:7; complete=false; }
+    if(place!=g_env) { if(place>=0) known[place]=auroraBudget.steps; place=g_env; auroraBudget.steps=known.count(place)?known[place]:place==CAVE || place==TRAIN?9:place==CITY || place==STUDIO?7:place==SIROCO || place==ORBIT_ENV?3:0; auroraBudget.most=place==CAVE || place==TRAIN?9:7; complete=false; }
     if(!aurora) complete=false;
     static double last = nowMs();
     static bool invalid=false;
@@ -6854,6 +7145,7 @@ static void gpuReport(bool aurora) {
         if(disjoint) invalid=true;
     }
     g_gtPlace.collect(); g_gtPanels.collect(); g_gtHands.collect(); g_gtAuroraSky.collect(); g_gtSkyBake.collect();
+    static int frames=0; frames++;
     const double dt = (nowMs() - last) / 1000.0;
     if (dt < 10) return;
     static unsigned was[2]; const unsigned drawn=g_roomDrawn-was[0],again=g_roomRepeated-was[1]; was[0]+=drawn; was[1]+=again;
@@ -6868,18 +7160,20 @@ static void gpuReport(bool aurora) {
     }
     const double roomMs=(g_gtPlace.sumMs+g_gtAuroraSky.sumMs+g_gtSkyBake.sumMs)/dt;
     if (!timerSupported() || invalid) sendLog("GPU sin medición: %s", invalid?"reloj discontinuo":"extensión no disponible");
-    else sendLog("Procesador gráfico (ms por segundo): lugar %.0f · ventanas %.0f (%d redibujadas/s, %.0f Mpx/s: %s) · manos %.0f",
-            roomMs, g_gtPanels.sumMs / dt, (int)(g_panelRedraws / dt), g_panelMpx / dt, tops, g_gtHands.sumMs / dt);
+    else sendLog("Procesador gráfico (ms por segundo): lugar %.0f (%.1f por cuadro) · ventanas %.0f (%d redibujadas/s, %.0f Mpx/s: %s) · manos %.0f",
+            roomMs, roomMs*dt/frames, g_gtPanels.sumMs / dt, (int)(g_panelRedraws / dt), g_panelMpx / dt, tops, g_gtHands.sumMs / dt);
     if(complete && !invalid && timerSupported() && dt<11) {
         if(g_gtAuroraSky.sumMs>0) sendLog("Aurora GPU ms/s · cielo, agua y costa %.1f · geometría %.1f · actualización del cielo %.1f",
             g_gtAuroraSky.sumMs/dt,g_gtPlace.sumMs/dt,g_gtSkyBake.sumMs/dt);
         // (lo que cuesta dibujarlo, sin contar los cuadros repetidos: si no, al quedarte quieto subiría la imagen y volvería a calentar)
-        { const double k=72./std::max(72,g_pwrHz.load())*(drawn?double(drawn+again)/drawn:1); auroraBudget.sample(roomMs*k,g_gtPanels.sumMs/dt*72./std::max(72,g_pwrHz.load())); }   // (por cuadro, no por segundo: a 90 Hz no baja la imagen)
+        // (por cuadro y no por segundo: a 90 Hz no baja la imagen, y si faltan cuadros no parece que el lugar cuesta menos. Así era antes,
+        //  y en un lugar que no llegaba la imagen subía: con 45 cuadros medía la mitad)
+        { const double k=dt*72./frames; auroraBudget.sample(roomMs*k*(drawn?double(drawn+again)/drawn:1),g_gtPanels.sumMs/dt*k,frames/dt<g_pwrHz*.955); }
     }
     complete=true;
     invalid=false;
     g_gtSkyBake.sumMs = g_gtAuroraSky.sumMs = g_gtPlace.sumMs = g_gtPanels.sumMs = g_gtHands.sumMs = 0; g_panelRedraws = 0; g_panelMpx = 0; g_panelMpxById.clear();
-    last = nowMs();
+    last = nowMs(); frames = 0;
 }
 
 static bool windowLike(const UiPanel *p);
@@ -8784,6 +9078,77 @@ static void overlayBounds(App &app, int e, const XrView &view, const Ray *rays, 
     }
     a.pixels(app.overlay[e].w, app.overlay[e].h, px);
 }
+#include "limites.h"
+/// Dónde está el lugar en tu cuarto: su origen y su frente. En el Tren, según el asiento
+static void placeFrame(const App &app,int env,float &x,float &z,float &fx,float &fz) {
+    x=app.anc[0]; z=app.anc[2]; fx=app.fwd[0]; fz=app.fwd[2];
+    if(env==TRAIN) seatPlace(TRAIN_SEATS[app.seat],x,z,fx,fz);
+}
+/// Las paredes frenan: lo que tu cabeza se pasó de una pared o de un vidrio, el lugar se corre con ella (limites.h)
+static void holdInside(App &app,const XrVector3f &head) {
+    float x,z,fx,fz; placeFrame(app,g_env,x,z,fx,fz);
+    const float dx=head.x-x,dz=head.z-z,at[2]={-fz*dx+fx*dz,fx*dx+fz*dz}; float to[2]={at[0],at[1]};
+    if(keepInside(g_env,head.y+(app.stageSpace?0.f:1.6f),to[0],to[1])) {
+        const float ex=at[0]-to[0],ez=at[1]-to[1];
+        app.push[0]=-fz*ex+fx*ez; app.push[1]=fx*ex+fz*ez;
+        app.anc[0]+=app.push[0]; app.anc[2]+=app.push[1];
+    }
+    // (y las ventanas lo mismo: si siguieran de largo, parecería que la pared se aleja en vez de que te quedaste pegado)
+    const float mx=app.push[0]-app.pushed[0],mz=app.push[1]-app.pushed[1];
+    if(mx==0 && mz==0) return;
+    std::lock_guard<std::mutex> lk(g_uiLock);
+    for(UiPanel *p:g_ui) if(windowLike(p) && p->placed && !p->pinned && !p->follow) { p->pose.position.x+=mx; p->pose.position.z+=mz; }
+    app.pushed[0]=app.push[0]; app.pushed[1]=app.push[1];
+}
+/// Girar el lugar a tu alrededor, de a 45°: el joystick derecho a los costados, o el botón del centro de control. Las ventanas quedan
+static std::atomic<int> g_placeTurn{0};
+extern "C" JNIEXPORT void JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeTurnPlace(JNIEnv *, jclass) { g_placeTurn++; }
+static void turnPlace(App &app,const XrVector3f &head,bool on) {
+    static bool held=false; int turn=g_placeTurn.exchange(0);
+    if(g_env<5) return;
+    const float x=getVec2(app,app.aStick,1).x;
+    if(fabsf(x)<.3f) held=false;
+    else if(on && !held && fabsf(x)>.7f && app.hp[1].hover<0 && app.hp[1].down<0 && app.hp[1].grab<0) { held=true; turn+=x>0?1:-1; }
+    if(!turn) return;
+    const float a=turn*float(M_PI/4),c=cosf(a),n=sinf(a); auto rot=[&](float &u,float &v) { const float p=u,q=v; u=p*c+q*n; v=q*c-p*n; };
+    float dx=app.anc[0]-head.x,dz=app.anc[2]-head.z; rot(dx,dz); app.anc[0]=head.x+dx; app.anc[2]=head.z+dz;
+    rot(app.fwd[0],app.fwd[2]); rot(app.push[0],app.push[1]);
+    if(g_vignette) g_vigAmt=std::max(g_vigAmt,.85f);
+}
+/// Los asientos del Tren: al apuntar cerca de uno aparecen sus círculos, y con un clic pasás a ese. Las ventanas quedan como las tenías
+static float g_seatShow=0; static int g_seatNear=-1;
+static bool seatInput(App &app,Ray *rays,int nr,bool on) {
+    static int armed=-1; static bool down=false; static double was=0;
+    int near_=-1; float best=.6f; bool some=false; const Ray *by=nullptr;
+    float x,z,fx,fz; placeFrame(app,TRAIN,x,z,fx,fz);
+    on=on && g_env==TRAIN && app.exitStart==0 && !app.envSwitchStart && g_homeK<.01f;
+    for(int i=0;on && i<nr;i++) {
+        Ray &r=rays[i]; if(r.hand!=app.activeHand || r.mouse || r.quiet) continue;
+        by=&r; if(r.hit) break;
+        for(int k=0;k<TRAIN_SEAT_COUNT;k++) {
+            const TrainSeat &s=TRAIN_SEATS[k]; if(k==app.seat) continue;
+            const float d[3]={x-fz*s.x+fx*s.z-r.o[0],s.y-(app.stageSpace?0.f:1.6f)-r.o[1],z+fx*s.x+fz*s.z-r.o[2]},t=dot3(d,r.d);
+            if(t<.3f) continue;
+            const float off=sqrtf(std::max(0.f,dot3(d,d)-t*t)); if(off>best) continue;
+            best=off; some=true; near_=off<.26f?k:-1; if(near_>=0) r.len=t;
+        }
+        break;
+    }
+    const bool press=by && by->trig>.7f,held=by && by->trig>.3f;
+    if(!down && press) { down=true; armed=near_; }
+    if(down && !held) {
+        down=false;
+        if(armed>=0 && armed==near_) {
+            app.seat=armed; near_=-1; app.anc[0]=app.home[0]; app.anc[2]=app.home[1]; app.push[0]=app.push[1]=0; for(int k=0;k<3;k++) app.fwd[k]=app.face[k];   // (mirando a donde mira ese asiento)
+            if(g_vignette) g_vigAmt=1.f; uiPulse(app.activeHand,.3f,20); sendLog("Tren: asiento %d",armed); }
+        armed=-1;
+    }
+    const double now=nowMs(); const float dt=float(std::min(50.,now-was))/200.f; was=now;
+    g_seatShow=std::clamp(g_seatShow+(some?dt:-dt),0.f,1.f); g_seatNear=near_;
+    return g_seatShow>0;
+}
+
 static bool renderOverlay(App &app, int e, const XrView &view, const Ray *rays, int nr, const std::vector<Bar> &bars, bool teleport, const int *px) {
     Swapchain &s = app.overlay[e];
     uint32_t idx = 0;
@@ -8842,6 +9207,14 @@ static bool renderOverlay(App &app, int e, const XrView &view, const Ray *rays, 
             if (app.tpOk) glUniform4f(app.uCol, accentRGB()[0], accentRGB()[1], accentRGB()[2], last ? 0.85f : 0.7f);   // el color de la app
             else glUniform4f(app.uCol, 1.0f, 0.35f, 0.3f, last ? 0.6f : 0.5f);
             drawQuad(app, q);
+        }
+    }
+    if(g_seatShow>0) {
+        float x,z,fx,fz; placeFrame(app,TRAIN,x,z,fx,fz); glUniform1f(app.uRound,1);
+        for(int k=0;k<TRAIN_SEAT_COUNT;k++) if(k!=app.seat) for(int ring=0;ring<2;ring++) {   // (un círculo claro con uno lleno adentro)
+            const TrainSeat &s=TRAIN_SEATS[k]; const bool here=k==g_seatNear; const float at[3]={x-fz*s.x+fx*s.z,s.y+.01f-(app.stageSpace?0.f:1.6f),z+fx*s.x+fz*s.z},w=(here?.20f:.16f)*(ring?.55f:1.f); float q[20];
+            for(int j=0;j<4;j++) { const float u=j&1?1:-1,v=j&2?1:-1; q[j*5]=at[0]+u*w; q[j*5+1]=at[1]; q[j*5+2]=at[2]+v*w; q[j*5+3]=(u+1)/2; q[j*5+4]=(v+1)/2; }
+            glUniform4f(app.uCol,accentRGB()[0],accentRGB()[1],accentRGB()[2],g_seatShow*(ring?(here?.95f:.55f):(here?.40f:.22f))); drawQuad(app,q);
         }
     }
     // Portal: el trazo mientras lo dibujás (puntitos ámbar)
@@ -9509,11 +9882,13 @@ static void landscapeAperture(const App &app, GLint location) {
         glUniform4f(location,0,0,0,-1);
         return;
     }
-    const float x=app.dialFwd[0], z=app.dialFwd[2], fx=app.fwd[0], fz=app.fwd[2];
+    float ax,az,fx,fz; placeFrame(app,g_env,ax,az,fx,fz);
+    const float x=app.dialFwd[0], z=app.dialFwd[2];
     glUniform4f(location,-fz*x+fx*z,app.dialFwd[1],fx*x+fz*z,cosf(angle));
 }
 
 #include "aurora.h"
+#include "nieve_visor.h"
 #include "lake_echo.h"
 /// Las imágenes de la Mac que tapan el lugar (planas, quietas y enteras; tv: también su pantalla): el centro y medio ancho y
 /// medio alto de cada una, en metros, hasta 4. Un poco más chicas: el borde de vidrio y las esquinas redondas
@@ -9556,6 +9931,7 @@ static int opaqueWindows(bool tv, float *oc, float *oa, float *ob, App &app) {
 #include "sala.h"
 #include "orbita.h"
 #include "estudio.h"
+#include "tren.h"
 #include "ambiente_visor.h"
 #include "vrtice.h"
 #include "calm_room.h"
@@ -9576,7 +9952,7 @@ static void renderRoom(App &app, const XrView &view, const TvInfo *tv,int eye) {
         const bool boat=renderPlace(app,view,eye);
         const bool timed=g_gtPlace.open>=0;
         if(timed) { g_gtPlace.end(); g_gtAuroraSky.begin(); }
-        if (!renderAurora(app,view,boat)) renderLake(app,view);
+        if (renderAurora(app,view,boat)) renderSnow(app,view); else renderLake(app,view);
         if(timed) g_gtAuroraSky.end();
         return;
     }
@@ -10041,7 +10417,7 @@ static void placePanel(App &app, UiPanel *p) {
         p->placed=true; p->fromLayout=true;
         return;
     }
-    if (p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
+    if (!p->inGame && p->id == MONITOR_PANEL && placeMonitor(app, p)) { p->fromLayout = false; return; }
     {   // VRmin OS: si ya lo habías acomodado en esta habitación, vuelve ahí
         XrPosef saved;
         // (las apps de VRmin OS no: como en visionOS, una app que abrís aparece delante tuyo, donde estaba el Inicio)
@@ -10134,8 +10510,8 @@ static void placePanel(App &app, UiPanel *p) {
         }
         float off = 0, dist = 1.45f, y = app.eyeH - 0.40f;
         if (n > 0) off = (n % 2 ? 1.f : -1.f) * ((n + 1) / 2) * 0.9f;
-        float rx = -app.fwd[2], rz = app.fwd[0];                      // (a la derecha de adelante)
-        float pos[3] = {app.anc[0] + app.fwd[0] * dist + rx * off, y, app.anc[2] + app.fwd[2] * dist + rz * off};
+        float rx = -app.face[2], rz = app.face[0];                      // (a la derecha de adelante)
+        float pos[3] = {app.home[0] + app.face[0] * dist + rx * off, y, app.home[1] + app.face[2] * dist + rz * off};
         p->pose.position = {pos[0], pos[1], pos[2]};
         p->pose.orientation = facingTilt(pos, app.headPos);
         p->placed = true;
@@ -10183,7 +10559,7 @@ static void placePanel(App &app, UiPanel *p) {
         p->placed = true;
         return;
     }
-    if (p->inGame && g_inGameNow) {
+    if (p->inGame && g_inGameNow && p->id!=WRIST_MENU_ID) {
         // Durante un juego: delante de donde mirás (el menú más cerca, las ventanas un poco más lejos)
         float d = p->id == GAME_MENU_ID ? 0.95f : 1.6f;
         float f[3] = {app.headFwd[0], 0, app.headFwd[2]};
@@ -10204,9 +10580,9 @@ static void placePanel(App &app, UiPanel *p) {
         p->placed = true;
         return;
     }
-    if (p->id == WRIST_MENU_ID && g_menuAtDock) {
+    if (p->id == WRIST_MENU_ID && !p->inGame && g_menuAtDock) {
         // Menú abierto desde el dock: delante tuyo, a la altura de la vista, arriba del grupo de widgets
-        float pos[3] = {app.anc[0] + app.fwd[0] * 1.25f, app.eyeH - 0.04f, app.anc[2] + app.fwd[2] * 1.25f};
+        float pos[3] = {app.home[0] + app.face[0] * 1.25f, app.eyeH - 0.04f, app.home[1] + app.face[2] * 1.25f};
         p->pose.position = {pos[0], pos[1], pos[2]};
         p->pose.orientation = facingTilt(pos, app.headPos);
         p->placed = true;
@@ -10253,9 +10629,9 @@ static void placePanel(App &app, UiPanel *p) {
     if (!p->tv) { ang = angles[app.placedWindows % 8] * (float)M_PI / 180.f; dist = 2.0f; y = app.eyeH - 0.05f; app.placedWindows++; }
     float c = cosf(ang), sn = sinf(ang);
     // rotar el "adelante" alrededor del eje vertical (ángulo positivo = hacia la derecha)
-    float dx = app.fwd[0] * c - app.fwd[2] * sn, dz = app.fwd[0] * sn + app.fwd[2] * c;
-    float pos[3] = {app.anc[0] + dx * dist, y, app.anc[2] + dz * dist};
-    float tgt[3] = {app.anc[0], y, app.anc[2]};
+    float dx = app.face[0] * c - app.face[2] * sn, dz = app.face[0] * sn + app.face[2] * c;
+    float pos[3] = {app.home[0] + dx * dist, y, app.home[1] + dz * dist};
+    float tgt[3] = {app.home[0], y, app.home[1]};
     p->pose.position = {pos[0], pos[1], pos[2]};
     p->pose.orientation = facing(pos, tgt);
     p->placed = true;
@@ -10593,7 +10969,18 @@ static void updateUiPanels(App &app) {
             for (int k = 0; k < 3; k++) pp[k] += (tgt[k] - pp[k]) * 0.2f;
             p->pose.orientation = facingTilt(pp, app.headPos);
         }
-        if (p->id == WRIST_MENU_ID && p->placed && g_wristFollow && g_watchNowOk) {
+        if(g_inGameNow && g_wristSide>=0 && p->inGame && (p->id==WRIST_MENU_ID || p->id==g_wristWindow)) {
+            const bool window=p->id!=WRIST_MENU_ID;
+            if(window && p->wm>0 && p->hm>0) {
+                float scale=std::min(.29f/p->wm,.17f/p->hm);
+                p->wm*=scale; p->hm*=scale;
+            }
+            float at[3]={g_gameWristPos[0],g_gameWristPos[1]+(window?.105f:.012f)+p->hm*.5f,g_gameWristPos[2]};
+            p->pose.position={at[0],at[1],at[2]};
+            p->pose.orientation=facingTilt(at,app.headPos);
+            p->placed=true;
+        }
+        if (p->id == WRIST_MENU_ID && !p->inGame && p->placed && g_wristFollow && g_watchNowOk) {
             // Menú del reloj: encima del reloj, un poco hacia vos, mirándote; sigue al reloj (suave, sin temblar)
             float tgt[3] = {g_watchNow[0], g_watchNow[1] + 0.06f + p->hm / 2, g_watchNow[2]};
             float toHead[3] = {app.headPos[0] - tgt[0], 0, app.headPos[2] - tgt[2]};
@@ -10891,7 +11278,7 @@ static void updateUiPanels(App &app) {
 /// Las barras de botones aparecen solo mientras apuntás a su ventana (o a ellas), como en visionOS
 /// Se ve durante un juego: el menú del juego, las ventanas abiertas desde él y sus barras de botones
 static bool panelInGame(const UiPanel *p) {
-    if (p->inGame) return true;
+    if (p->inGame || p->hud) return true;
     if (p->parent) for (UiPanel *q : g_ui) if (q->id == p->parent) return q->inGame;
     return false;
 }
@@ -10904,7 +11291,7 @@ static bool hiddenByLoading(const UiPanel *p) {
     const UiPanel *top = p;
     if (p->parent) for (UiPanel *q : g_ui) if (q->id == p->parent) top = q;
     if (top->id == LOADING_ID) return !g_loadingNow;
-    if (g_winsAway && windowLike(top)) return true;
+    if (g_winsAway && !top->inGame && windowLike(top)) return true;
     // VRmin OS, como en visionOS: con el Inicio abierto, las ventanas se ocultan (vuelven al cerrarlo o al abrir una app)
     // (se desvanecen —ver g_homeK—; recién del todo ocultas dejan de dibujarse y de tocarse)
     if (!g_inGameNow && windowLike(top) && g_homeK > 0.98f) return true;
@@ -10912,6 +11299,8 @@ static bool hiddenByLoading(const UiPanel *p) {
 }
 
 static bool panelShown(const UiPanel *p) {
+    if(g_inGameNow && p->inGame && (p->id==WRIST_MENU_ID || p->id==g_wristWindow)) return g_wristSide>=0;
+    if(g_inGameNow && p->parent && p->parent==g_wristWindow) return false;
     if(p->id==WIDGET_BASE_ID && roomPins::wallOn.load() &&
        (g_inGameNow || (g_env!=3 && g_envBlend.load()>.5f))) return false;
     if (!p->parent || p->dock == 2 || p->dock == 3 ) return true;   // (el menú de los efectos queda abierto hasta que lo cerrás)
@@ -11198,6 +11587,68 @@ static void dialInput(App &app, XrTime time, const XrView &head) {
 /// y el índice de esa mano y se abre o cierra el Inicio. Solo con las manos (con los controles está el botón ≡).
 static float g_palmBestFacing = -2, g_palmBestCentered = -2;   // (para el registro: lo mejor que se logró)
 static int g_palmOpens = 0;
+// In-game watch. Both the hand and Touch sources produce a wrist point
+// and a dorsal normal in tracking space. No dependence on the OS watch mesh.
+static void updateGameWatch(App &app, const XrView &head, bool valid) {
+    static WristGate gate;
+    const bool enabled = valid && g_inGameNow && g_companion && !g_gameMenu;
+    if (!enabled && gate.side<0 && gate.candidate<0) return;
+    const auto &eye=head.pose.position;
+    const float forward[3]={0,0,-1};
+    float look[3]; rotate(head.pose.orientation,forward,look);
+    int best=-1;
+    float score=-10, center[3]={};
+    for(int h=0;enabled && h<2;h++) {
+        if(gate.side>=0 && gate.side!=h) continue;
+        const auto &hand=g_rh.h[h];
+        float n[3], w[3];
+        if(g_ctlHere[h]) {
+            const auto &q=g_wristGrip[h];
+            const float axis[3]={h==0?-1.f:1.f,0,0}, offset[3]={0,-.035f,.085f};
+            rotate(q.orientation,axis,n); rotate(q.orientation,offset,w);
+            for(int k=0;k<3;k++) w[k]+=(&q.position.x)[k];
+        } else if(freeHand(h) && hand.active && hand.edgeOk && hand.wristOk) {
+            for(int k=0;k<3;k++) {
+                n[k]=(h==0?-1.f:1.f)*hand.palmN[k];
+                w[k]=(&hand.wrist.x)[k];
+            }
+        } else continue;
+        float v[3]={eye.x-w[0],eye.y-w[1],eye.z-w[2]};
+        float dist=sqrtf(dot3(v,v));
+        if(dist<.01f || v[1]<-.05f) continue;
+        for(float &x:v) x/=dist;
+        float facingEye=dot3(v,n), centered=-dot3(v,look);
+        if(!WristGate::matches(gate.side==h,dist,centered,facingEye,n[1]) || centered+facingEye<=score) continue;
+        best=h; score=centered+facingEye;
+        for(int k=0;k<3;k++) center[k]=w[k]+n[k]*.035f;
+    }
+    int old=gate.side, side=gate.step(nowMs(),best,enabled);
+    if(side>=0 && best==side) {
+        for(int k=0;k<3;k++) {
+            float &pos=g_gameWristPos[k];
+            pos=old<0?center[k]:pos+.28f*(center[k]-pos);
+        }
+    }
+    if(old!=side) {
+        g_wristSide=side;
+        g_wristCapture=-1;
+        static int previousHand=0;
+        if(side>=0) {
+            previousHand=app.activeHand;
+            app.activeHand=1-side;
+        } else {
+            auto &pointer=app.hp[1-old];
+            if(pointer.hover==WRIST_MENU_ID) pointer.hover=-1;
+            if(pointer.down==WRIST_MENU_ID) {
+                javaPointer(WRIST_MENU_ID,3,0,0,0);
+                pointer.down=-1;
+            }
+            app.activeHand=previousHand;
+        }
+        javaBool(g_jGameWrist,side>=0);
+    }
+}
+
 static void palmMenuUpdate(App &app, XrTime time, const XrView &head) {
     static int showHand = -1;          // la mano que muestra el puntito
     static float prevPinch[2] = {0, 0};
@@ -11209,7 +11660,8 @@ static void palmMenuUpdate(App &app, XrTime time, const XrView &head) {
     g_watchNowOk = false;
     int lookHand = -1;
     float bestScore = -10;
-    for (int s = 0; s < 2 && g_watchOn && !g_ctlInUse; s++) {
+    for (int s = 0; s < 2 && (g_inGameNow ? g_companion.load() : g_watchOn.load()); s++) {
+        if (!freeHand(s) || g_rh.h[s].phone.on) continue;   // (con el celular en la mano, no va el puntito encima)
         const RealHands::Hand &H = g_rh.h[s];
         if (!H.active || !H.palmOk) continue;
         const XrVector3f &pp = H.palmPose.position;
@@ -11328,7 +11780,7 @@ static bool gluable(const UiPanel *p) {
 /// Un miembro de un grupo que se ve ahora
 static bool glueShown(const UiPanel *p) {
     if (!p->glue || p->dead || !p->ready || !p->placed || p->closeAt > 0 || !panelShown(p)) return false;
-    if (g_inGameNow && !p->inGame) return false;
+    if (g_inGameNow && !panelInGame(p)) return false;
     return !hiddenByLoading(p);
 }
 /// Dónde queda algo del grupo (gx, gy) respecto de su punto de referencia: plano, o sobre la curva de radio R (girado
@@ -11642,7 +12094,11 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     {
         UiPanel *tvp = nullptr;
         for (UiPanel *p : g_ui) if (p->tv && !p->dead && p->placed) tvp = p;
-        if (g_mouseOn && (!tvp || !g_deskVisible || g_inGameNow)) { g_mouseOn = false; g_mouseBtn = 0; }
+        // (al cambiar la forma de la pantalla de la Mac, su imagen falta unos segundos: el mouse sigue en el visor. Si no vuelve,
+        //  se le avisa a la Mac: si no, lo dejaba escondido hasta apretar Escape)
+        static double deskSeen = 0;
+        if (g_deskVisible || !g_mouseOn) deskSeen = nowMs();
+        if (g_mouseOn && (!tvp || g_inGameNow || nowMs() - deskSeen > 10000)) mouseBack(0.5f, 0.5f);
     }
     if (g_mouseOn) {
         std::lock_guard<std::mutex> lk(g_mouseLock);
@@ -11762,10 +12218,12 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
     workspace::update(app,hpos,orbitDelta);
     for (int h = 1; h >= 0; h--) {   // la derecha tiene prioridad
         XrSpaceLocation a{XR_TYPE_SPACE_LOCATION};
+        if (g_inGameNow && g_wristSide==h) continue;
         // Con el control: su rayo. Sin control (seguimiento de manos): el rayo de la mano, y pellizcar es hacer clic
         bool ctl = XR_SUCCEEDED(xrLocateSpace(app.aimSpace[h], app.space, time, &a)) &&
                    (a.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && (a.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
-        bool byHand = !ctl && !g_ctlInUse && g_rh.h[h].aimValid;
+        if (handSource[h].parked && g_mixedHands && g_simulState==1) ctl=false;
+        bool byHand = !ctl && freeHand(h) && g_rh.h[h].aimValid;
         const bool mouseHere = g_mouseOn && h == app.activeHand;   // (el mouse usa el lugar de la mano del láser, aunque el control esté apagado)
         if (!ctl && !byHand && !mouseHere) continue;
         // Explicit pinch takes over from a parked Mac pointer, never during a drag.
@@ -12143,12 +12601,13 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         float best = 1e9f, noTouchT = 1e9f;
         for (UiPanel *p : g_ui) {
             if (p->dead || p->closeAt > 0 || !p->ready || !p->placed || !panelShown(p) || p->hud) continue;   // (cerrándose: ya no se toca)
+            if (g_inGameNow && g_wristSide>=0 && p->id!=WRIST_MENU_ID) continue;
             if (g_inGameNow && !panelInGame(p)) continue;
             if (hiddenByLoading(p)) continue;
             if(closingMac && p->id!=WIDGET_BASE_ID+0x85) continue;
             // (el menú de VRmin abierto sobre la pantalla principal es un menú: ahí el láser siempre toca)
             const bool menuOnTv = p->tv && !g_deskVisible;
-            if (!r.mouse && !closingMac && g_laserNoTouch && p->id != WRIST_MENU_ID && p->id != GAME_MENU_ID && p->id != KEYBOARD_ID && !menuOnTv) continue;   // solo el menú
+            if (!r.mouse && !closingMac && g_laserNoTouch && !(g_inGameNow && panelInGame(p)) && p->id != WRIST_MENU_ID && p->id != GAME_MENU_ID && p->id != KEYBOARD_ID && !menuOnTv) continue;   // solo el menú
             float t, u, v;
             int k = hitUi(p, r.o, r.d, t, u, v);
             // (la pantalla fija y una pantalla sin toque igual muestran sus botones al apuntarles: así se puede volver a activar el toque)
@@ -12157,7 +12616,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
             if (k == 1 && p->noTouch && !menuOnTv) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }
             // VRmin OS, como en visionOS: la pantalla de la Mac se maneja con el mouse y el teclado de la Mac; el láser no la
             // toca (su barrita, el puntito y las esquinas sí)
-            if (k == 1 && ((p->tv && g_deskVisible) || p->macScreen) && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
+            if (k == 1 && ((p->tv && g_deskVisible) || p->macScreen) && !p->inGame && !r.mouse) { if (t < noTouchT) noTouchT = t; k = 0; markHot(p->id); }   // el láser no toca esta pantalla (se puede mover igual, y su barra se usa)
             if (k && t < best) { best = t; hitPanel[h] = p->id; hitKind[h] = k; hu[h] = u; hv[h] = v; }
         }
         // VRmin OS: la píldora de un grupo de ventanas pegadas
@@ -12411,7 +12870,7 @@ static int uiInput(App &app, XrTime time, const XrView &head, Ray rays[2], std::
         if (p->dead || !p->ready || !p->placed || p->parent || p->hud || (p->tv && fixedScreenEnv())) continue;
         if (p->id == WRIST_MENU_ID && g_wristFollow) continue;
         if (noBarOs(p)) continue;
-        if (g_inGameNow && (!p->inGame || p->id == GAME_MENU_ID)) continue;
+        if (g_inGameNow && (!panelInGame(p) || p->id == GAME_MENU_ID)) continue;
         if (p->id == LOADING_ID && g_loadBar[2] > 0) {   // la barrita que va y viene: la punta sale primero y la cola la alcanza
             auto soft = [](float x) { x = std::clamp(x, 0.f, 1.f); return x * x * x * (x * (6 * x - 15) + 10); };
             const float u = float(fmod(barNow, 1400.) / 1400.) * 1.25f, head = soft(u), tail = soft(u - .25f);
@@ -12881,7 +13340,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     if (g_loadingNow) { app.tpAim = false; return false; }   // en la pantalla de carga no te movés ni girás
     XrVector2f st = getVec2(app, app.aStick, 1);
     // Sin controles: el joystick virtual de la mano derecha (gestos de la sala)
-    if (g_handMove && !g_ctlInUse && g_rh.h[1].active && g_rh.h[1].v.joy) st = {g_rh.h[1].v.sx, g_rh.h[1].v.sy};
+    if (g_handMove && freeHand(1) && g_rh.h[1].active && g_rh.h[1].v.joy) st = {g_rh.h[1].v.sx, g_rh.h[1].v.sy};
     if (g_env == 3 || g_env >= 5) st = {0, 0};   // passthrough y los lugares de VRmin OS: no te movés (ni girás ni te teletransportás), como en visionOS
     if (g_env == 1) st.y = 0;      // espacio: flotás (girar sí; ir a otro lado no: no hay piso)
     // Sin controles, con la mano derecha en «pistola» (índice estirado, los otros tres dedos cerrados):
@@ -12889,7 +13348,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     //  · apuntando a un costado (más de 40°), el pulgar gira la sala hacia ese lado
     const RealHands::Hand &RH = g_rh.h[1];
     // (en tu cuarto y en los lugares de VRmin OS no te movés: tampoco con la mano)
-    const bool handPoint = g_handMove && g_env != 3 && g_env < 5 && !g_ctlInUse && RH.active && RH.gPoint && app.hp[1].down < 0 && app.hp[1].grab < 0;   // (aunque el láser esté sobre una pantalla)
+    const bool handPoint = g_handMove && g_env != 3 && g_env < 5 && freeHand(1) && RH.active && RH.gPoint && app.hp[1].down < 0 && app.hp[1].grab < 0;   // (aunque el láser esté sobre una pantalla)
     static bool shotPrev = false;
     const bool shot = handPoint && RH.gShot && !shotPrev;
     shotPrev = handPoint && RH.gShot;
@@ -12924,8 +13383,9 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
         // también hasta donde estás: si te habías corrido del lugar donde empezaste (o el botón de Meta movió el
         // espacio), la sala y las ventanas vienen con vos; si no, quedaban donde estabas antes
         {
-            const float d[2] = {head.pose.position.x - app.anc[0], head.pose.position.z - app.anc[2]};
-            app.anc[0] += d[0]; app.anc[2] += d[1];
+            const float d[2] = {head.pose.position.x - app.home[0], head.pose.position.z - app.home[1]};
+            app.anc[0] = head.pose.position.x; app.anc[2] = head.pose.position.z; app.push[0] = app.push[1] = app.pushed[0] = app.pushed[1] = 0;
+            for (int k = 0; k < 3; k++) app.fwd[k] = app.face[k];   // (el lugar, derecho otra vez)
             std::lock_guard<std::mutex> lk(g_uiLock);
             for (UiPanel *p : g_ui) { p->pose.position.x += d[0]; p->pose.position.z += d[1]; }
         }
@@ -12956,7 +13416,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
     // Caminar con el joystick izquierdo (o el puño izquierdo con el pulgar encima), hacia donde mirás
     if (g_moveMode >= 1 && dt > 0 && g_env != 3 && g_env < 5) {
         XrVector2f mv = getVec2(app, app.aStick, 0);
-        if (g_handMove && !g_ctlInUse && g_rh.h[0].active && g_rh.h[0].v.joy) mv = {g_rh.h[0].v.sx, g_rh.h[0].v.sy};   // (joystick virtual de la mano)
+        if (g_handMove && freeHand(0) && g_rh.h[0].active && g_rh.h[0].v.joy) mv = {g_rh.h[0].v.sx, g_rh.h[0].v.sy};   // (joystick virtual de la mano)
         float ml = sqrtf(mv.x * mv.x + mv.y * mv.y);
         if (ml > 0.2f && app.hp[0].down < 0 && app.hp[0].grab < 0) {   // (también con el láser sobre una pantalla)
             float m[9]; quatToMat(head.pose.orientation, m);
@@ -13005,6 +13465,7 @@ static bool teleportInput(App &app, XrTime time, const XrView &head) {
                                    q.w * o.z + q.x * o.y - q.y * o.x + q.z * o.w, q.w * o.w - q.x * o.x - q.y * o.y - q.z * o.z};
         }
     }
+    if (gather) { app.home[0] = app.anc[0]; app.home[1] = app.anc[2]; for (int k = 0; k < 3; k++) app.face[k] = app.fwd[k]; }
     if (gather && !fixedScreenEnv()) {   // (la sala ya mira con vos: ahora, la pantalla de la Mac —o la ventana más grande— adelante, con las demás alrededor)
         std::lock_guard<std::mutex> lk(g_uiLock);
         UiPanel *lead = nullptr;
@@ -14181,7 +14642,7 @@ static void renderFrame(App &app) {
         static bool armed = true;
         const RealHands::Hand &R = g_rh.h[1];
         const bool combo = (getBool(app, app.aA, 0) && getBool(app, app.aB, 0)) || (getBool(app, app.aA, 1) && getBool(app, app.aB, 1));
-        const bool gest = !g_handsOff && R.active && R.gPinchLittle > 0.85f && R.gTrig < 0.4f && R.gPinchMid < 0.4f && R.gPinchRing < 0.4f;
+        const bool gest = !g_handsOff && R.active && !R.phone.on && R.gPinchLittle > 0.85f && R.gTrig < 0.4f && R.gPinchMid < 0.4f && R.gPinchRing < 0.4f;
         bool toggle = g_inputLockReq.exchange(false) && !g_inputLock;   // (el botón solo pausa: en pausa no se toca nada)
         if ((combo || gest) && !g_inGameNow) {
             if (since == 0) since = nowMs();
@@ -14286,10 +14747,16 @@ static void renderFrame(App &app) {
     if(!g_gameActive && !g_loading && !g_inGameNow) {
     if(!g_quietMotion.load() && !g_inGameNow)
         app.waterTime=fmod(app.waterTime+orbitDt,96000.);
-    for(int env:{ORBIT_ENV,STUDIO}) {
-        Sala &q=salaAt(app,env); const int k=env==STUDIO;
+    for(int env:{ORBIT_ENV,STUDIO,TRAIN}) {
+        Sala &q=salaAt(app,env); const int k=bakedIndex(env);
         q.fall=g_quietMotion?0.f:1.f;
-        if(placeMoving[k].load() && !g_quietMotion.load() && !g_inGameNow && (g_env==env || (app.envSwitchStart>0 && app.envFrom==env)))
+        const bool here=!g_quietMotion.load() && !g_inGameNow && (g_env==env || (app.envSwitchStart>0 && app.envFrom==env));
+        if(env==TRAIN) {   // (el tren frena y arranca de a poco; la lluvia sigue)
+            const float to=placeMoving[k].load() && !g_quietMotion.load()?1.f:0.f,most=float(orbitDt/6000.);
+            q.speed+=std::clamp(to-q.speed,-most,most);
+            q.road=fmod(q.road+orbitDt*q.speed*q.speed*(3-2*q.speed),720000.);
+        }
+        if((placeMoving[k].load() || env==TRAIN) && here)
             q.time=fmod(q.time+orbitDt,720000.);
         q.glow+=((placeLights[k].load()?1.f:0.f)-q.glow)*float(orbitDt/140.);
     }
@@ -14300,6 +14767,7 @@ static void renderFrame(App &app) {
     app.cueva.clock.update(float(cuevaMinute.load()),float(app.environmentMs-previousEnvironmentMs),g_env==CAVE);
     app.ciudad.clock.update(float(ciudadMinute.load()),float(app.environmentMs-previousEnvironmentMs),g_env==CITY);
     app.studio.clock.update(float(estudioMinute.load()),float(app.environmentMs-previousEnvironmentMs),g_env==STUDIO);
+    app.train.clock.update(float(trenMinute.load()),float(app.environmentMs-previousEnvironmentMs),g_env==TRAIN);
     if(g_env==AURORA_ENV) {
         const float angle=(minute-720.f)*float(M_PI/720.);
         float altitude=cosf(angle);
@@ -14351,7 +14819,7 @@ static void renderFrame(App &app) {
         static bool armed = true;
         // (con las manos: el gesto que tenga «Menú» en el perfil de la sala o del juego)
         bool mb = getBool(app, app.aMenu, 0) ||
-                  ((!showVideo || g_handGestures) && !g_ctlInUse && (vctl(0).menu || vctl(1).menu));
+                  ((!showVideo || g_handGestures) && ((freeHand(0) && vctl(0).menu) || (freeHand(1) && vctl(1).menu)));
         // VRmin OS (como la corona de visionOS): tocarlo abre o cierra el Inicio; mantenerlo trae todo delante tuyo.
         // En un juego: mantenerlo medio segundo abre el menú del juego (como siempre).
         const bool roomOk = !gameSession && !g_vigia && !g_inputLock && !g_loadingNow;
@@ -14429,6 +14897,9 @@ static void renderFrame(App &app) {
         (views[0].pose.position.y + views[1].pose.position.y) * 0.5f,
         (views[0].pose.position.z + views[1].pose.position.z) * 0.5f
     };
+    app.anc[0] -= app.push[0]; app.anc[2] -= app.push[1]; app.push[0] = app.push[1] = 0;
+    auto settle = [&] { app.home[0] = app.anc[0]; app.home[1] = app.anc[2]; for (int k = 0; k < 3; k++) app.face[k] = app.fwd[k]; };
+    if (g_env < 5) settle();   // (en las salas te movés vos: las ventanas van con la sala)
     if (valid && !app.anchor) {
         // Punto de referencia: dónde estabas y hacia dónde mirabas al entrar
         XrPosef hp = views[0].pose;
@@ -14438,7 +14909,7 @@ static void renderFrame(App &app) {
         if (l > 1e-3f) { app.fwd[0] = fx / l; app.fwd[2] = fz / l; }
         app.anc[0] = hp.position.x; app.anc[1] = 0; app.anc[2] = hp.position.z;
         app.eyeH = std::max(1.0f, hp.position.y);
-        app.anchor = true;
+        app.anchor = true; settle();
         app.anchorAt = nowMs();
         // empieza detrás tuyo y avanza hacia adelante
         app.revealFwd[0] = m[6]; app.revealFwd[1] = 0; app.revealFwd[2] = m[8];
@@ -14462,6 +14933,8 @@ static void renderFrame(App &app) {
         {
             float dx = center.x - app.anc[0], dz = center.z - app.anc[2];
             app.anc[0] += dx; app.anc[2] += dz;
+            for (int k = 0; k < 3; k++) app.fwd[k] = app.face[k];
+            settle();
             if (fixedRoom) for (UiPanel *p : g_ui) { p->pose.position.x += dx; p->pose.position.z += dz; }
         }
         if (fixedRoom) for (UiPanel *p : g_ui) if (p->tv) {   // la TV va a su lugar en el ambiente nuevo
@@ -14469,6 +14942,7 @@ static void renderFrame(App &app) {
             placePanel(app, p);
         }
     }
+    if (valid && app.anchor && !g_inGameNow) holdInside(app, center);
     float reveal = revealAmount(app);
     const float cross = crossAmount(app);
     dialHideUpdate(app, views, app.hasPassthrough && !gameSession && g_env != 3 && reveal >= 1.f && cross >= 1.f && !g_loadingNow);
@@ -14523,7 +14997,7 @@ static void renderFrame(App &app) {
     static bool heavyCity=false; heavyCity=(g_env==CITY || baked(g_env)) && (heavyCity || auroraBudget.steps>6);
     const bool lakeEdge=sunny(g_env) && ((g_env!=CITY && !baked(g_env)) || heavyCity) &&
         !g_inGameNow && !app.fovEye && app.fovLake;
-    const bool deepEdge=lakeEdge && g_env==CAVE && app.fovDeep;   // (la Cueva es la más pesada, y en su penumbra el borde casi no se ve)
+    const bool deepEdge=lakeEdge && (g_env==CAVE || (g_env==TRAIN && g_roomShort)) && app.fovDeep;   // (la Cueva es la más pesada, y en su penumbra el borde casi no se ve)
     const int profileState=fovOff?0:deepEdge?3:lakeEdge?2:1;
     if (app.hasFoveation && app.fovState!=profileState) {
         app.fovState=profileState;
@@ -14649,17 +15123,19 @@ static void renderFrame(App &app) {
     }
     auto capturePair=vrtice::begin(app,showVideo && valid && app.vrtReadable &&
         !g_vigia && !g_mrOn.load() && !fgFill && !fgOn);
+    if (!showVideo || !g_sgsr) g_sgsrActive = false;
     const bool wantSgsr = g_sgsr.load() && app.sgsrEyeWidth > 0;
     // Con la cabeza casi quieta, el lugar se dibuja un ojo por cuadro (calm_room.h). Nunca en medio de un cambio.
-    static CalmRoom calm;
+    // Ni en el Tren andando: en 11 ms lo de afuera corre 24 cm, y con un ojo atrasado se vería doble y a otra distancia
+    static CalmRoom calm; static int seatWas=0; static float fwdWas[2]={}; const bool seatMoved=app.seat!=seatWas || app.fwd[0]!=fwdWas[0] || app.fwd[2]!=fwdWas[1]; seatWas=app.seat; fwdWas[0]=app.fwd[0]; fwdWas[1]=app.fwd[2];
     const int keep = calm.reuse(views, valid && app.anchor && app.roomProg && g_env != 3 && !showVideo && !gameSession && !activeDriver && !g_loading &&
         reveal >= 1.f && cross >= 1.f && !g_spOn && !app.envSwitchStart && app.exitStart == 0 && dialShown() >= .999f && !g_rh.kbShown &&
-        fabsf(app.roomBrightness - requestedDim) < .001f && !holeMoved && !(app.gameTransAt > 0 && nowMs() - app.gameTransAt < 1900));
+        fabsf(app.roomBrightness - requestedDim) < .001f && !holeMoved && !seatMoved && !(g_env==TRAIN && app.train.speed>0) && !(app.gameTransAt > 0 && nowMs() - app.gameTransAt < 1900));
     if (keep) { pv[0] = calm.pv[0]; pv[1] = calm.pv[1]; backgroundPct = calm.pct; }
     if(!activeDriver && !g_loading && valid && g_env==AURORA_ENV && !app.envSwitchStart && dialShown()>.001f)
         prepareAuroraSky(app);
     if(!activeDriver && !g_loading && valid && !showVideo && !gameSession && g_env==CITY && dialShown()>.001f) updateCiudad(app,keep);   // (el tránsito y los reflejos)
-    if(!activeDriver && !g_loading && valid && !showVideo && !gameSession && baked(g_env) && dialShown()>.001f) { if(g_env==STUDIO) updateEstudio(app); updateSala(app,lugar(g_env)); }
+    if(!activeDriver && !g_loading && valid && !showVideo && !gameSession && baked(g_env) && dialShown()>.001f) { if(g_env==STUDIO) updateEstudio(app); if(g_env==TRAIN) updateTren(app); updateSala(app,lugar(g_env)); }
     if(!activeDriver && !g_loading && valid && !showVideo && !gameSession && g_env==CAVE && dialShown()>.001f) updateCueva(app);    // (sus rayos de luz)
     updateAmbience(app,views[0],valid && !showVideo && !gameSession && !activeDriver && !g_loading && sunny(g_env) && !app.envSwitchStart && app.exitStart == 0 && (app.state==XR_SESSION_STATE_VISIBLE || app.state==XR_SESSION_STATE_FOCUSED));
     for (int e = 0; e < 2; e++) {
@@ -14739,6 +15215,7 @@ static void renderFrame(App &app) {
             glBindVertexArray(app.vao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             glUniform1i(app.uStereo, 0);
+            g_sgsrActive = upscale && !app.fovOn;
             if (upscale) glUniform2f(app.uSgsrSize, 0.f, 0.f);
             glUniform2f(app.uFlowK, 0.f, 0.f);
             glUniform1f(app.uFovOn, 0.f);
@@ -14825,7 +15302,7 @@ static void renderFrame(App &app) {
         if (nowMs() - lastLog > 10000 && app.roomMsN > 0) {
             static const char *names[] = {"living", "espacio", "cine", "passthrough", "carga", "lago"};
             int en = g_env.load();
-            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en==SIROCO?"Siroco":en==CAVE?"Cueva del valle":en==CITY?"Ciudad":en == ORBIT_ENV ? "Órbita" : en == STUDIO ? "Estudio con lluvia" : en == AURORA_ENV ? "Aurora austral" : en >= 0 && en <= 5 ? names[en] : en >= 25 && en <= 27 ? "VRtice" : "?",
+            sendLog("Sala %s: %.2f ms por cuadro para armarla (procesador) · foveated rendering %s", en==SIROCO?"Siroco":en==CAVE?"Cueva del valle":en==CITY?"Ciudad":en == ORBIT_ENV ? "Órbita" : en == STUDIO ? "Estudio con lluvia" : en == TRAIN ? "Tren" : en == AURORA_ENV ? "Aurora austral" : en >= 0 && en <= 5 ? names[en] : en >= 25 && en <= 27 ? "VRtice" : "?",
                     app.roomMsSum / app.roomMsN, app.fovState > 0 && app.fovOk ? "sí" : "no");
             app.roomMsSum = 0; app.roomMsN = 0; lastLog = nowMs();
         }
@@ -14868,6 +15345,7 @@ static void renderFrame(App &app) {
     if(g_nativeDesk && !activeDriver && !g_loading && g_sock>=0 &&
        (app.state==XR_SESSION_STATE_VISIBLE || app.state==XR_SESSION_STATE_FOCUSED)) updateDesk(app);
     else if(app.deskSurface) stopDirect(app);
+    if (activeDriver && (g_overlayMon || g_monCodec || g_monReader)) updateMon(app);
     if(!activeDriver && !g_loading) {
         updateMon(app);
         monArrange(app);
@@ -15452,8 +15930,16 @@ static void renderFrame(App &app) {
     // (tu teclado se ve aunque las manos vayan con la cámara de VRmin)
     if (recovery<2 && g_rh.ok && app.ptRunning && nLayers < limit - 1 &&
         ((g_realHands && (showUi || (g_inGameNow && g_gameHands)) && !useCam &&
-          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown))
+          (g_rh.h[0].handShown || g_rh.h[1].handShown || g_rh.h[0].ctlShown || g_rh.h[1].ctlShown || g_rh.h[0].cmShown || g_rh.h[1].cmShown ||
+           g_rh.h[0].phoneShown || g_rh.h[1].phoneShown))
          || g_portal.geo)) {
+        // (el borde suave, debajo: solo si sobran capas y hay algo que no sea el portal)
+        static XrCompositionLayerPassthroughFB ptSoft[2];
+        for (int k = 0; k < 2 && g_rh.soft[1] && nLayers + 6 < limit; k++) {
+            ptSoft[k] = {XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+            ptSoft[k].layerHandle = g_rh.soft[k]; ptSoft[k].flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptSoft[k];
+        }
         ptHands.layerHandle = g_rh.layer;
         ptHands.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&ptHands;
@@ -15470,17 +15956,26 @@ static void renderFrame(App &app) {
     }
     XrCompositionLayerProjection over{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView ov[2];
-    const bool overlayGame = g_inGameNow && valid && (g_gameMenu || (g_gameHands && g_camMode));
+    updateGameWatch(app, views[0], valid);
+    const int wristSide=g_wristSide.load();
+    if (g_inGameNow) g_watchProg = 0;
+    const bool overlayGame = g_inGameNow && valid && (g_gameMenu || wristSide>=0 || (g_gameHands && g_camMode));
     if (((showUi && valid) || overlayGame) && app.overlay[0].handle && app.overlay[1].handle) {
         Ray rays[2];
         std::vector<Bar> bars;
         // en un juego, el láser solo con el menú del juego abierto (si no, los botones son del juego)
         const bool locked = g_inputLock && !g_inGameNow;   // (en pausa: ni láser, ni clics, ni moverse)
-        int nr = (showUi || g_gameMenu) && !locked ? uiInput(app, fs.predictedDisplayTime, views[0], rays, bars) : 0;
+        int nr = (showUi || g_gameMenu || wristSide>=0) && !locked ? uiInput(app, fs.predictedDisplayTime, views[0], rays, bars) : 0;
+        if(wristSide>=0) {
+            const auto &pointer=app.hp[1-wristSide];
+            g_wristCapture=(nr>0 && (pointer.hover==WRIST_MENU_ID || pointer.down==WRIST_MENU_ID))?1-wristSide:-1;
+        }
         bool tp = showUi && !windowArc::engaged && !locked && teleportInput(app, fs.predictedDisplayTime, views[0]);
+        turnPlace(app, center, showUi && !windowArc::engaged && !locked);
+        const bool seats = seatInput(app, rays, nr, showUi && !windowArc::engaged && !locked);
         // Seguir calculando la entrada aunque no haya nada que componer.
         g_pwrOverlay=0;
-        bool paint=tp || !bars.empty() || g_vigAmt>.01f || g_watchProg.load()>.05f ||
+        bool paint=tp || seats || !bars.empty() || g_vigAmt>.01f || g_watchProg.load()>.05f ||
                    (g_portal.state==1 && !g_portal.trail.empty()) || g_camMode;
         for(int i=0;i<nr && !paint;i++) {
             const Ray &r=rays[i];
@@ -15491,7 +15986,7 @@ static void renderFrame(App &app) {
         bool overlayReady=true;
         for (int e = 0; e < 2; e++) {
             int px[4];
-            overlayBounds(app,e,views[e],rays,nr,bars,tp || g_vigAmt>.01f || g_watchProg.load()>.05f ||
+            overlayBounds(app,e,views[e],rays,nr,bars,tp || seats || g_vigAmt>.01f || g_watchProg.load()>.05f ||
                 (g_portal.state==1 && !g_portal.trail.empty()) || g_camMode,px);
             if(!renderOverlay(app,e,views[e],rays,nr,bars,tp,px)) overlayReady=false;
             g_pwrOverlay=100*(px[2]*px[3]/64)/std::max(1,app.overlay[e].w*app.overlay[e].h/64);
@@ -15688,14 +16183,7 @@ static void pollXrEvents(App &app) {
                 bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                 XRCHK(xrBeginSession(app.session, &bi));
                 app.sessionRunning = true;
-                // Manos y controles a la vez (ver tus manos mientras sostenés los controles)
-                if (false && app.hasSimul) {   // (o manos o controles: sin las dos cosas a la vez)
-                    PFN_simulResume resume = nullptr;
-                    xrGetInstanceProcAddr(app.instance, "xrResumeSimultaneousHandsAndControllersTrackingMETA", (PFN_xrVoidFunction *)&resume);
-                    SimulResumeInfo ri{(XrStructureType)1000532002, nullptr};
-                    XrResult r = resume ? resume(app.session, &ri) : XR_ERROR_FUNCTION_UNSUPPORTED;
-                    g_rh.simul = XR_SUCCEEDED(r) ? 1 : (int)r;
-                }
+                g_rh.simul = 0; // handCalTick applies the requested mode per session.
                 app.appliedFps=0; app.appliedPerf=-1;
                 app.perfRetry=app.refreshRetry=0;
             } else if (sc->state == XR_SESSION_STATE_STOPPING) {
@@ -15817,6 +16305,7 @@ void android_main(android_app *a) {
     g_jTrust = env->GetMethodID(ac, "trustMac", "(Ljava/lang/String;Ljava/lang/String;)Z");
     g_jKnows = env->GetMethodID(ac, "knowsIdentity", "(Ljava/lang/String;)Z");
     g_jGameState = env->GetMethodID(ac, "onGameState", "(Z)V");
+    g_jGameWrist = env->GetMethodID(ac, "onGameWrist", "(Z)V");
     g_jGameMenu = env->GetMethodID(ac, "onGameMenu", "(Z)V");
     g_jInputLock = env->GetMethodID(ac, "onInputLock", "(Z)V");
     g_jAskMic = env->GetMethodID(ac, "askMic", "()V");

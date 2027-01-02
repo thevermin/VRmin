@@ -55,9 +55,9 @@ def main():
     require(re.fullmatch(r'(?:https://github.com/|git@github.com:)thevermin/VRmin(?:\.git)?',
                          git('remote','get-url','origin')), 'Usá el repositorio público thevermin/VRmin.')
     require(not git('tag','--list',args.tag), 'Ya existe la etiqueta local.')
-    refs = git('ls-remote','origin','refs/heads/vrmin-os','refs/tags/'+args.tag).splitlines()
+    refs = git('ls-remote','origin','refs/heads/main','refs/tags/'+args.tag).splitlines()
     require(not any(x.endswith('refs/tags/'+args.tag) for x in refs), 'Ya existe la etiqueta remota.')
-    require(commit+'\trefs/heads/vrmin-os' in refs, 'HEAD debe coincidir con vrmin-os en GitHub.')
+    require(commit+'\trefs/heads/main' in refs, 'HEAD debe coincidir con main en GitHub.')
     require(git('var','GIT_COMMITTER_IDENT').startswith('thevermin <341828814+thevermin@users.noreply.github.com> '),
             'Revisá la identidad de Git para la etiqueta.')
     with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +66,7 @@ def main():
         subprocess.run(['git','checkout','--quiet','--detach',commit],cwd=src,check=True)
         expected = versions(src)
         name, code, host, build = expected
-        require('v'+host==args.tag and int(code)>166 and int(build)>64 and name!='1.66',
+        require('v'+host==args.tag and int(code)>167 and int(build)>65,
                 'Actualizá las versiones y números de compilación de Quest y Host.')
         print(commit,args.tag,'Quest',name,code,'Host',host,build)
         if not args.build:

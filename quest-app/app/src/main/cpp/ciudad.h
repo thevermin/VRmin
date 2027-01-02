@@ -14,7 +14,7 @@ static bool loadCiudad(App &app) {
     auto program=[&](const char *vs,const char *fs,const char *extra) {
         // (las fachadas y la terraza se calculan con 16 bits, como la roca de la Cueva; lo que necesita más lo pide)
         const std::string head="#version 300 es\n", precision=fs==CIUDAD_FS || fs==CIUDAD_AUTO_FS?"mediump":"highp", v=head+(vs==CIUDAD_TUBE_VS?CIUDAD_TUBES:"")+vs,
-            f=head+extra+"precision "+precision+" float;\nprecision mediump sampler2DArray;\n"+SceneLight::uniforms(CIUDAD_LIGHT,precision.c_str())+CIUDAD_TUBES+CIUDAD_COMMON+SCREEN_ECHO+fs;
+            f=head+extra+"precision "+precision+" float;\nprecision mediump sampler2DArray;\n"+SceneLight::uniforms(CIUDAD_LIGHT,precision.c_str())+CIUDAD_TUBES+SOFT_LOOK+CIUDAD_COMMON+SCREEN_ECHO+fs;
         GLuint a=compileShader(GL_VERTEX_SHADER,v.c_str()),b=compileShader(GL_FRAGMENT_SHADER,f.c_str()),p=glCreateProgram();
         glAttachShader(p,a); glAttachShader(p,b); glLinkProgram(p); glDeleteShader(a); glDeleteShader(b);
         GLint ok=0; glGetProgramiv(p,GL_LINK_STATUS,&ok);

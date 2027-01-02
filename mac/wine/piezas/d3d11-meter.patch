@@ -1,0 +1,569 @@
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index fc5e12f..bdc591a 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "dxmt_command_queue.hpp"
++#include "dxmt_profiler.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_statistics.hpp"
+ #include "util_env.hpp"
+@@ -61,6 +62,7 @@ CommandQueue::CommandQueue(WMT::Device device) :
+     chunk.reset();
+   };
+   event = device.newSharedEvent();
++  StartProfiler();
+ 
+   std::string env = env::getEnvVar("DXMT_CAPTURE_FRAME");
+ 
+@@ -108,6 +110,7 @@ CommandQueue::CommitCurrentChunk() {
+   }
+   auto t1 = clock::now();
+   statistics.commit_interval += (t1 - t0);
++  MeterBlocked(t1 - t0);
+ #endif
+ 
+   auto chunk_id = ready_for_encode.load(std::memory_order_relaxed);
+@@ -187,7 +190,9 @@ CommandQueue::EncodingThread() {
+       break;
+     // perform...
+     auto &chunk = chunks[internal_seq % kCommandChunkCount];
++    auto t0 = clock::now();
+     CommitChunkInternal(chunk, internal_seq);
++    meter_encode_ns_.fetch_add(std::chrono::nanoseconds(clock::now() - t0).count(), std::memory_order_relaxed);
+     internal_seq++;
+   }
+   TRACE("encoder thread gracefully terminates");
+@@ -200,6 +205,10 @@ CommandQueue::WaitForFinishThread() {
+   env::setThreadName("dxmt-finish-thread");
+   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+   uint64_t internal_seq = 1;
++  /* VRmin's meter: every 10 seconds, as a share of that time, how long the GPU worked for this process, how long the
++     encoding thread did, and how long the application waited for either. */
++  auto meter_since = clock::now();
++  uint64_t gpu_ns = 0, gpu_until = 0, commands = 0, buffers = 0;
+   while (!stopped.load()) {
+     ready_for_commit.wait(internal_seq, std::memory_order_acquire);
+     if (stopped.load())
+@@ -217,6 +226,25 @@ CommandQueue::WaitForFinishThread() {
+       }
+     }
+ 
++    /* (command buffers can overlap on the GPU: the overlap counts once) */
++    const uint64_t gpu_start = chunk.attached_cmdbuf.gpuStartTime(), gpu_end = chunk.attached_cmdbuf.gpuEndTime();
++    if (gpu_end > std::max(gpu_start, gpu_until))
++      gpu_ns += gpu_end - std::max(gpu_start, gpu_until);
++    gpu_until = std::max(gpu_until, gpu_end);
++    commands += chunk.commands_;
++    buffers++;
++    const double meter_ns = std::chrono::nanoseconds(clock::now() - meter_since).count();
++    if (meter_ns >= 10e9) {
++      auto share = [=](uint64_t ns) { return std::to_string(int(100.0 * ns / meter_ns + .5)) + " %"; };
++      const uint64_t encode = meter_encode_ns_.exchange(0), blocked = meter_blocked_ns_.exchange(0);
++      if (gpu_ns > meter_ns * .05)
++        Logger::info(str::format("VRmin meter: GPU ", share(gpu_ns), ", encoding ", share(encode), ", application waiting ",
++             share(blocked), ", ", int(commands / (meter_ns / 1e9)), " commands/s in ", int(buffers / (meter_ns / 1e9)),
++             " command buffers/s"));
++      gpu_ns = commands = buffers = 0;
++      meter_since = clock::now();
++    }
++
+     if (chunk.signal_frame_latency_fence_ != ~0ull)
+       frame_latency_fence_.signal(chunk.signal_frame_latency_fence_);
+ 
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index a7b7d5d..3ef7f27 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -103,6 +103,7 @@ public:
+   template <CommandWithContext<ArgumentEncodingContext> F>
+   void
+   emitcc(F &&func) {
++    commands_++;
+     list_enc.emit(std::forward<F>(func), allocate_cpu_heap(list_enc.calculateCommandSize<F>(), 16));
+   }
+ 
+@@ -136,6 +137,7 @@ private:
+   
+   CommandList<ArgumentEncodingContext> list_enc;
+   AllocationRefTracking ref_tracker;
++  uint64_t commands_ = 0;
+ 
+   friend class CommandQueue;
+ 
+@@ -148,6 +150,7 @@ public:
+     readback = {};
+     list_enc.reset();
+     ref_tracker.clear();
++    commands_ = 0;
+     attached_cmdbuf = nullptr;
+   }
+ };
+@@ -166,6 +169,9 @@ private:
+   std::atomic_uint64_t chunk_ongoing = 0;
+   CpuFence cpu_coherent;
+   CpuFence frame_latency_fence_;
++  /* VRmin's meter: what holds the application back, the GPU or the CPU (see WaitForFinishThread) */
++  std::atomic_uint64_t meter_blocked_ns_ = 0;
++  std::atomic_uint64_t meter_encode_ns_ = 0;
+   std::atomic_bool stopped;
+ 
+   std::array<CommandChunk, kCommandChunkCount> chunks;
+@@ -269,6 +275,7 @@ public:
+       auto t0 = clock::now();
+       frame_latency_fence_.wait(frame_count - max_latency_);
+       auto t1 = clock::now();
++      MeterBlocked(t1 - t0);
+       statistics.at(frame_count).present_latency_interval += (t1 - t0);
+     }
+     statistics.at(frame_count).latency = max_latency_;
+@@ -286,9 +293,16 @@ public:
+ 
+   void
+   WaitCPUFence(uint64_t seq) {
++    auto t0 = clock::now();
+     cpu_coherent.wait(seq);
++    MeterBlocked(clock::now() - t0);
+   };
+ 
++  void
++  MeterBlocked(clock::duration d) {
++    meter_blocked_ns_.fetch_add(std::chrono::nanoseconds(d).count(), std::memory_order_relaxed);
++  }
++
+   std::tuple<WMT::Buffer, uint64_t>
+   AllocateStagingBuffer(size_t size, size_t alignment) {
+     auto [block, offset] = staging_allocator.allocate(ready_for_encode, cpu_coherent.signaledValue(), size, alignment);
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 0cb604e..7ab7e1c 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "dxmt_context.hpp"
++#include "dxmt_profiler.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_command_queue.hpp"
+ #include "dxmt_deptrack.hpp"
+@@ -967,6 +968,20 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+         render_pass_info.render_target_array_length = data->render_target_array_length;
+         render_pass_info.render_target_width = data->render_target_width;
+         render_pass_info.render_target_height = data->render_target_height;
++        uint32_t colors = 0, loads = 0, stores = 0;
++        for (auto &c : data->colors) {
++          if (!c.attachment)
++            continue;
++          colors++;
++          loads += c.load_action == WMTLoadActionLoad;
++          stores += c.store_action != WMTStoreActionDontCare;
++        }
++        if (data->depth.attachment) {
++          loads += data->depth.load_action == WMTLoadActionLoad;
++          stores += data->depth.store_action != WMTStoreActionDontCare;
++        }
++        NotePass(data->render_target_width, data->render_target_height, data->default_raster_sample_count, colors,
++                 bool(data->depth.attachment), loads, stores);
+       }
+       if (data->use_visibility_result) {
+         assert(readbacks.visibility);
+diff --git a/src/dxmt/dxmt_profiler.cpp b/src/dxmt/dxmt_profiler.cpp
+new file mode 100644
+index 0000000..8211f56
+--- /dev/null
++++ b/src/dxmt/dxmt_profiler.cpp
+@@ -0,0 +1,343 @@
++/*
++ * VRmin: a small sampling profiler. A game that runs slow with an idle GPU is held back by the processor, and macOS's own
++ * tools can't name the Windows modules of a Wine process. This stops the busiest threads for an instant a few hundred
++ * times, notes where each one was, and adds it up.
++ *
++ * While a thread is stopped it can hold any lock: nothing here may allocate, log or take a lock between SuspendThread
++ * and ResumeThread.
++ */
++#include "dxmt_profiler.hpp"
++#include "log/log.hpp"
++#include "thread.hpp"
++#include "util_env.hpp"
++#include "util_string.hpp"
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++#include <chrono>
++#include <map>
++#include <mutex>
++#include <string>
++#include <vector>
++#include <windows.h>
++#include <tlhelp32.h>
++
++#ifdef _WIN64
++
++namespace dxmt {
++
++namespace {
++
++constexpr size_t kStackWords = 256;
++constexpr int kPickRounds = 40, kRounds = 500, kThreads = 3;
++
++struct Sample {
++  uint64_t pc, sp;
++  uint32_t words;
++  uint64_t stack[kStackWords];
++};
++
++struct Module {
++  uint64_t base, end;
++  std::string name;
++};
++
++struct Target {
++  DWORD id;
++  HANDLE handle;
++  uint64_t stack_base;
++  int busy = 0;
++  uint64_t last_pc = 0, last_sp = 0;
++  std::vector<Sample> samples;
++};
++
++/* (the end of its stack, or 0) */
++uint64_t
++StackBase(HANDLE thread) {
++  struct {
++    LONG status;
++    NT_TIB *teb;
++    uint64_t rest[4];
++  } info = {};
++  static auto query = (LONG(WINAPI *)(HANDLE, int, void *, ULONG, ULONG *))GetProcAddress(
++      GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
++  if (!query || query(thread, 0 /* ThreadBasicInformation */, &info, sizeof(info), nullptr) || !info.teb)
++    return 0;
++  return (uint64_t)info.teb->StackBase;
++}
++
++bool
++Take(HANDLE thread, Sample &out, uint64_t stack_base) {
++  alignas(16) CONTEXT context;
++  context.ContextFlags = CONTEXT_CONTROL;
++  if (SuspendThread(thread) == (DWORD)-1)
++    return false;
++  const bool ok = GetThreadContext(thread, &context);
++  out.words = 0;
++  /* (from where it is up to its base, a stack is always readable) */
++  if (ok && context.Rsp < stack_base && stack_base - context.Rsp < (64 << 20)) {
++    const uint64_t bytes = std::min<uint64_t>(stack_base - context.Rsp, sizeof(out.stack));
++    out.words = bytes / 8;
++    std::memcpy(out.stack, (const void *)context.Rsp, out.words * 8);
++  }
++  ResumeThread(thread);
++  out.pc = ok ? context.Rip : 0;
++  out.sp = ok ? context.Rsp : 0;
++  return ok;
++}
++
++class Waits {
++  std::vector<uint64_t> at_;
++
++public:
++  Waits() {
++    HMODULE ntdll = GetModuleHandleA("ntdll.dll"), win32u = GetModuleHandleA("win32u.dll");
++    for (const char *name : {"NtWaitForSingleObject", "NtWaitForMultipleObjects", "NtDelayExecution",
++                             "NtWaitForAlertByThreadId", "NtRemoveIoCompletion", "NtRemoveIoCompletionEx",
++                             "NtSignalAndWaitForSingleObject", "NtWaitForKeyedEvent", "NtWaitForWorkViaWorkerFactory"})
++      if (auto p = GetProcAddress(ntdll, name))
++        at_.push_back((uint64_t)p);
++    if (win32u)
++      for (const char *name : {"NtUserMsgWaitForMultipleObjectsEx", "NtUserGetMessage", "NtUserWaitMessage"})
++        if (auto p = GetProcAddress(win32u, name))
++          at_.push_back((uint64_t)p);
++  }
++  bool
++  operator()(uint64_t pc) const {
++    for (auto p : at_)
++      if (pc >= p && pc < p + 32)
++        return true;
++    return false;
++  }
++};
++
++std::vector<Module>
++Modules() {
++  std::vector<Module> out;
++  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
++  if (snap == INVALID_HANDLE_VALUE)
++    return out;
++  MODULEENTRY32 entry = {};
++  entry.dwSize = sizeof(entry);
++  for (BOOL more = Module32First(snap, &entry); more; more = Module32Next(snap, &entry))
++    out.push_back({(uint64_t)entry.modBaseAddr, (uint64_t)entry.modBaseAddr + entry.modBaseSize, entry.szModule});
++  CloseHandle(snap);
++  return out;
++}
++
++const Module *
++Find(const std::vector<Module> &modules, uint64_t pc) {
++  for (auto &m : modules)
++    if (pc >= m.base && pc < m.end)
++      return &m;
++  return nullptr;
++}
++
++/* "server.dll+1a2b30": the start of the function, when the module says where they start */
++std::string
++Function(const std::vector<Module> &modules, uint64_t pc) {
++  auto m = Find(modules, pc);
++  if (!m)
++    return "?";
++  DWORD64 base = 0;
++  auto entry = RtlLookupFunctionEntry(pc, &base, nullptr);
++  char text[32];
++  snprintf(text, sizeof(text), "+%llx", (unsigned long long)(entry ? entry->BeginAddress : pc - m->base));
++  return m->name + text;
++}
++
++/* Modules that work for others: of these, who called is what matters */
++bool
++IsSystem(const std::string &name) {
++  for (const char *s : {"ntdll.dll", "win32u.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll",
++                        "vcruntime140.dll", "msvcp140.dll", "user32.dll", "winemetal.dll"})
++    if (!_stricmp(name.c_str(), s))
++      return true;
++  return false;
++}
++
++std::string
++Top(const std::map<std::string, int> &counts, int total, size_t n) {
++  std::vector<std::pair<int, std::string>> order;
++  for (auto &[name, count] : counts)
++    order.push_back({count, name});
++  std::sort(order.rbegin(), order.rend());
++  std::string out;
++  for (size_t i = 0; i < order.size() && i < n && order[i].first * 100 >= total; i++)
++    out += (i ? ", " : "") + order[i].second + " " + std::to_string((order[i].first * 100 + total / 2) / total) + " %";
++  return out;
++}
++
++void
++Report(const Target &t, const std::vector<Module> &modules, const Waits &waits) {
++  std::map<std::string, int> by_module, by_function, by_caller;
++  const int total = t.samples.size();
++  int waiting = 0;
++  uint64_t last_pc = 0, last_sp = 0;
++  for (auto &s : t.samples) {
++    auto m = Find(modules, s.pc);
++    /* (stopped inside a system call, at the very same place as the last time) */
++    const bool wait = waits(s.pc) || (m && IsSystem(m->name) && s.pc == last_pc && s.sp == last_sp);
++    last_pc = s.pc;
++    last_sp = s.sp;
++    waiting += wait;
++    if (!wait) {
++      by_module[m ? m->name : "?"]++;
++      by_function[Function(modules, s.pc)]++;
++    }
++    if (m && !IsSystem(m->name))
++      continue;
++    /* the first address on the stack that belongs to a function of another module */
++    for (uint32_t i = 0; i < s.words; i++) {
++      auto c = Find(modules, s.stack[i]);
++      DWORD64 base = 0;
++      if (!c || IsSystem(c->name) || !RtlLookupFunctionEntry(s.stack[i], &base, nullptr))
++        continue;
++      by_caller[Function(modules, s.stack[i]) + " > " + Function(modules, s.pc)]++;
++      break;
++    }
++  }
++  if (!total || (total - waiting) * 100 < total * 20)
++    return;
++  Logger::info(str::format("VRmin profile: thread ", t.id, ", working ", (total - waiting) * 100 / total, " %: ",
++                           Top(by_module, total, 10)));
++  Logger::info(str::format("VRmin profile:   functions: ", Top(by_function, total, 14)));
++  Logger::info(str::format("VRmin profile:   system calls and waits: ", Top(by_caller, total, 10)));
++}
++
++void
++Profile(const Waits &waits) {
++  std::vector<Target> threads;
++  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++  if (snap == INVALID_HANDLE_VALUE)
++    return;
++  THREADENTRY32 entry = {};
++  entry.dwSize = sizeof(entry);
++  for (BOOL more = Thread32First(snap, &entry); more; more = Thread32Next(snap, &entry)) {
++    if (entry.th32OwnerProcessID != GetCurrentProcessId() || entry.th32ThreadID == GetCurrentThreadId())
++      continue;
++    if (HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
++                              entry.th32ThreadID))
++      threads.push_back({entry.th32ThreadID, h, StackBase(h)});
++  }
++  CloseHandle(snap);
++
++  /* which ones work the most */
++  Sample s;
++  for (int i = 0; i < kPickRounds; i++) {
++    for (auto &t : threads)
++      if (Take(t.handle, s, 0)) {
++        /* (at the very same place as the last time: it is stopped there, whatever it waits for) */
++        t.busy += !waits(s.pc) && (s.pc != t.last_pc || s.sp != t.last_sp);
++        t.last_pc = s.pc;
++        t.last_sp = s.sp;
++      }
++    Sleep(25);
++  }
++  std::sort(threads.begin(), threads.end(), [](auto &a, auto &b) { return a.busy > b.busy; });
++  const size_t n = std::min<size_t>(kThreads, threads.size());
++  for (size_t i = 0; i < n; i++)
++    threads[i].samples.reserve(kRounds);
++  for (int r = 0; r < kRounds; r++) {
++    for (size_t i = 0; i < n; i++) {
++      threads[i].samples.emplace_back();
++      if (!Take(threads[i].handle, threads[i].samples.back(), threads[i].stack_base))
++        threads[i].samples.pop_back();
++    }
++    Sleep(8);
++  }
++  const auto modules = Modules();
++  for (size_t i = 0; i < n; i++)
++    Report(threads[i], modules, waits);
++  for (auto &t : threads)
++    CloseHandle(t.handle);
++}
++
++struct Passes {
++  uint64_t count = 0, loads = 0, stores = 0;
++};
++std::mutex g_passes_mutex;
++std::map<std::string, Passes> g_passes;
++
++bool
++Enabled() {
++  static const bool on = !env::getEnvVar("VRMIN_PROFILE").empty();
++  return on;
++}
++
++/* What the GPU was asked to draw: the sizes that cover the most pixels, and how much of it goes from and to memory */
++void
++ReportPasses(double seconds) {
++  std::map<std::string, Passes> passes;
++  {
++    std::lock_guard<std::mutex> lock(g_passes_mutex);
++    passes.swap(g_passes);
++  }
++  std::vector<std::pair<uint64_t, std::string>> order;
++  Passes all;
++  for (auto &[name, p] : passes) {
++    all.count += p.count;
++    all.loads += p.loads;
++    all.stores += p.stores;
++    order.push_back({p.loads + p.stores, name + " x" + std::to_string(int(p.count / seconds + .5))});
++  }
++  if (!all.count)
++    return;
++  std::sort(order.rbegin(), order.rend());
++  Logger::info(str::format("VRmin passes, each second: ", int(all.count / seconds), " render passes, ",
++                           int(all.loads / seconds / 1e6), " million pixels read and ", int(all.stores / seconds / 1e6),
++                           " written"));
++  std::string top;
++  for (size_t i = 0; i < order.size() && i < 12; i++)
++    top += (i ? ", " : "") + order[i].second;
++  Logger::info(str::format("VRmin passes:   ", top));
++}
++
++} // namespace
++
++void
++NotePass(uint32_t width, uint32_t height, uint32_t samples, uint32_t colors, bool depth, uint32_t loads, uint32_t stores) {
++  if (!Enabled())
++    return;
++  char name[64];
++  snprintf(name, sizeof(name), "%ux%u%s %uc%s r%u w%u", width, height, samples > 1 ? " msaa" : "", colors, depth ? "+d" : "",
++           loads, stores);
++  const uint64_t pixels = uint64_t(width) * height;
++  std::lock_guard<std::mutex> lock(g_passes_mutex);
++  auto &p = g_passes[name];
++  p.count++;
++  p.loads += pixels * loads;
++  p.stores += pixels * stores;
++}
++
++void
++StartProfiler() {
++  static std::atomic_flag started;
++  if (!Enabled() || started.test_and_set())
++    return;
++  dxmt::thread([] {
++    env::setThreadName("vrmin-profiler");
++    const Waits waits;
++    auto since = std::chrono::steady_clock::now();
++    while (true) {
++      Sleep(50000);
++      const auto now = std::chrono::steady_clock::now();
++      ReportPasses(std::chrono::duration<double>(now - since).count());
++      since = now;
++      Profile(waits);
++    }
++  }).detach();
++}
++
++} // namespace dxmt
++
++#else
++
++namespace dxmt {
++void
++StartProfiler() {}
++void
++NotePass(uint32_t, uint32_t, uint32_t, uint32_t, bool, uint32_t, uint32_t) {}
++} // namespace dxmt
++
++#endif
+diff --git a/src/dxmt/dxmt_profiler.hpp b/src/dxmt/dxmt_profiler.hpp
+new file mode 100644
+index 0000000..813fd0f
+--- /dev/null
++++ b/src/dxmt/dxmt_profiler.hpp
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include <cstdint>
++
++namespace dxmt {
++
++/* VRmin: with VRMIN_PROFILE set, once a minute, writes to the log where the game's busiest threads spend their time,
++   by module and function (see dxmt_profiler.cpp) */
++void StartProfiler();
++
++/* One render pass: its size, its attachments, and how many of them are read from memory at the start and written at the
++   end. Only counted with VRMIN_PROFILE set */
++void NotePass(uint32_t width, uint32_t height, uint32_t samples, uint32_t colors, bool depth, uint32_t loads, uint32_t stores);
++
++} // namespace dxmt
+diff --git a/src/dxmt/meson.build b/src/dxmt/meson.build
+index af9628f..589d7b4 100644
+--- a/src/dxmt/meson.build
++++ b/src/dxmt/meson.build
+@@ -2,6 +2,7 @@ dxmt_src = [
+   'dxmt_format.cpp',
+   'dxmt_names.cpp',
+   'dxmt_command_queue.cpp',
++  'dxmt_profiler.cpp',
+   'dxmt_command.cpp',
+   'dxmt_capture.cpp',
+   'dxmt_info.cpp',
+diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
+index 57cc35c..714eca1 100644
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -675,6 +675,11 @@ public:
+     return LogContainer{MTLCommandBuffer_logs(handle)};
+   }
+ 
++  uint64_t
++  gpuStartTime() {
++    return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUStartTime);
++  }
++
+   uint64_t
+   gpuEndTime() {
+     return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUEndTime);

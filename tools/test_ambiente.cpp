@@ -19,7 +19,7 @@ static AmbienceScene scene(int place,float turn) {   // (la cabeza girada hacia 
 int main() {
     float out[1920]; double e[2];
     auto play=[&](AmbienceMix &m,const AmbienceScene &s,int blocks) { e[0]=e[1]=0; for(int k=0;k<blocks;k++) { m.render(out,960,s,load); for(int i=0;i<1920;i++) { assert(fabsf(out[i])<=1); e[i&1]+=out[i]*out[i]; } } };
-    for(int place:{18,19,29,24,23,28}) {
+    for(int place:{18,19,29,30,24,23,28}) {
         AmbienceMix m; const auto s=scene(place,0); assert(!AmbienceMix::sources(place).empty());
         play(m,s,100); play(m,s,500); const double level=10*log10((e[0]+e[1])/(500*1920.));
         printf("%d: %.1f dB\n",place,level); assert(level>-40 && level<-20);
@@ -29,6 +29,14 @@ int main() {
     assert(!missing);
     {   // el Estudio: sin lluvia no suena la lluvia, y queda más callado
         AmbienceMix m; auto s=scene(29,0); s.rain=1; play(m,s,150); play(m,s,300); const double wet=e[0]+e[1]; s.rain=0; play(m,s,60); play(m,s,300); printf("Estudio seco: %.1f dB menos\n",10*log10(wet/(e[0]+e[1]))); assert(e[0]+e[1]>0 && wet>4*(e[0]+e[1]));
+    }
+    {   // el Tren: parado, no suenan las ruedas
+        AmbienceMix m; auto s=scene(30,0); s.rain=0; play(m,s,150); play(m,s,300); const double run=e[0]+e[1]; s.go=0; play(m,s,60); play(m,s,300); assert(run>20*(e[0]+e[1]));
+    }
+    {   // la bocina: sola, a los 75 s y no antes; y no otra vez en los cuatro minutos siguientes
+        AmbienceMix m; auto s=scene(30,0); s.rain=0; const auto only=[](const char *n) { return std::string(n)=="bocina_tren"?load(n):AmbienceMix::Sound{}; };
+        double first=-1,last=-1; int times=0; for(int k=0;k<500*50;k++) { m.render(out,960,s,only); double w=0; for(float v:out) w+=v*v; if(w>1e-3) { const double at=k/50.; if(at-last>20) { times++; if(first<0) first=at; } last=at; } }
+        printf("bocina: a los %.0f s, %d veces en 500 s\n",first,times); assert(first>=74 && first<=77 && times==2);
     }
     // un auto que pasa de izquierda a derecha: primero se oye de un lado y después del otro
     double was[2]; AmbienceMix m; auto s=scene(28,0); s.car[0].id=7;

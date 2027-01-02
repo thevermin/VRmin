@@ -1,5 +1,9 @@
 """La luz de un paisaje a una hora, calculada una sola vez con su propio shader, como scene_light.h en el visor."""
-import re, numpy as np
+import os, re, numpy as np
+from pathlib import Path
+# La imagen suave (soft_look.h); con SUAVE=0 o 1 antes de vista.py, otra fuerza para comparar
+LOOK=re.search(r'SOFT_LOOK = R"\((.*?)\)";',(Path(__file__).resolve().parents[1]/'quest-app/app/src/main/cpp/soft_look.h').read_text(),re.S)[1]
+if 'SUAVE' in os.environ: LOOK=LOOK.replace('suave=.2;','suave=%f;'%float(os.environ['SUAVE']))
 def names(src): return [(n.strip(),int(k)) for k,l in re.findall(r'flat out vec(\d) ([^;]*);',src) for n in l.split(',')]
 def uniforms(src,precision='highp'): return ''.join(f'uniform {precision} vec{k} {n};\n' for n,k in names(src))
 class Light:

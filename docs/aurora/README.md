@@ -30,7 +30,7 @@ python3 tools/test_aurora_boat.py --preview
 
 La escena añade un dibujo por ojo. Los últimos 6.672 triángulos forman el reflejo de las islas y se omiten con ahorro o calor intenso. Si falla la carga de los archivos, Aurora conserva el bote analítico. En el Quest revisá la estabilidad del piso y las bancas, los bordes de los pinos al girar, la iluminación nocturna y la visibilidad de las ventanas al cerrar Inicio.
 
-## Luz y profundidad
+## Luz y profundidad en Lab
 
 La franja de montañas conserva los detalles de la textura original de 6144 × 320. Durante la generación, la ladera visible de cada montaña aporta una distancia y dos pendientes. El archivo aurora_light.rgba contiene siete mapas de 2048 × 256. En la mitad inferior de cada mapa se guarda la iluminación de la roca en RGB y la distancia inversa en A. La mitad superior contiene la luz del cielo. Las horas son 00:00, 04:30, 06:07, 08:30, 12:00, 17:40 y 19:15. La última se funde con la primera al pasar por medianoche.
 
@@ -44,3 +44,7 @@ Para regenerar la iluminación y las sombras de contacto en macOS desde la raíz
 ```
 
 El exportador traza 16 rayos cortos por posición y normal para sombrear las uniones del bote y las islas. Las tarjetas de follaje y los objetos de estudio quedan excluidos del cálculo de oclusión. Los atributos de material se conservan en el archivo editable.
+
+## Nieve
+
+Nieva un poco de 15 a 17 y de 22 a 24, con la hora del paisaje (`nieve.h`; empieza y termina en 20 minutos). Los copos se dibujan en `nieve_visor.h`, después del lago: 1600 puntos que calcula la placa, sin nada guardado. Con «Reducir movimiento» no nieva. Prueba e imágenes: `python3 tools/test_nieve.py <carpeta>`.

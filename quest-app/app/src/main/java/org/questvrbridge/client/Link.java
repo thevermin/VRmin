@@ -70,6 +70,11 @@ final class Link {
     private volatile Socket sock;
     private WifiManager.MulticastLock mlock;
     private volatile JSONObject lastState;
+    boolean windowsHost() {
+        JSONObject state=lastState;
+        return state!=null && "windows".equals(state.optString("os"));
+    }
+    private final java.util.Set<Integer> overlays=ConcurrentHashMap.newKeySet();
     private volatile boolean connected = false;
     private volatile String macName = "";
 
@@ -135,20 +140,23 @@ final class Link {
         });
     }
 
-    void openWindow(int id, StreamDecoder d) {
+    void openWindow(int id, StreamDecoder d, boolean overlay) {
         d.resumeStream();
+        if(overlay) overlays.add(id); else overlays.remove(id);
         StreamDecoder old=windows.put(id,d);
         if(old!=null && old!=d) old.pauseStream();
-        send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true}");
+        send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true,\"overlay\":" + overlay + "}");
     }
 
     void pauseDisplay(int id) {
+        overlays.remove(id);
         StreamDecoder old=windows.remove(id);
         if(old!=null) old.pauseStream();
         send("{\"type\":\"winpause\",\"id\":" + id + "}");
     }
 
     void closeWindow(int id) {
+        overlays.remove(id);
         StreamDecoder old=windows.remove(id);
         if(old!=null) old.pauseStream();
         send("{\"type\":\"win\",\"id\":" + id + ",\"on\":false}");
@@ -284,7 +292,7 @@ final class Link {
                 }
                 sock = s;
                 send("{\"type\":\"hello\",\"mode\":\"2d\"}");
-                for (Integer id : windows.keySet()) send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true}");
+                for (Integer id : windows.keySet()) send("{\"type\":\"win\",\"id\":" + id + ",\"on\":true,\"overlay\":" + overlays.contains(id) + "}");
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 byte[] buf = new byte[1 << 20];
                 while (running && g == gen && target != null) {
