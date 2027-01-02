@@ -32,7 +32,7 @@ make -C "$native/host" -j"$(sysctl -n hw.ncpu)" MVK_DIR=./moltenvk-game
 rm -rf "${out:?}"/*; mkdir -p "$out/moltenvk-game" "$out/preparation/gb"
 strip -S -o "$out/alyx_host" "$native/build/host/alyx_host"
 xcrun clang++ -arch arm64 -std=c++17 -O2 -mmacosx-version-min=14.2 "$here/puente.cpp" -o "$out/puente"
-cp -L "$kl/vendor-moltenvk/out/macos/libMoltenVK.dylib" "$out/moltenvk-game/"
+lipo -thin arm64 "$kl/vendor-moltenvk/out/macos/libMoltenVK.dylib" -output "$out/moltenvk-game/libMoltenVK.dylib"
 cp "$m/vr_fidelity_levels_override.csv" "$m/prepare_native_ui.py" "$m/normalize_save_names.py" "$out/"
 cp "$m/preparation/"{alyx.recipe,pipelines.py,install_cache.py,manage_cache.py,cache_control.py,merge_recordings.py,SOURCE.json} "$out/preparation/"
 cp "$m/preparation/gb/"*.py "$out/preparation/gb/"

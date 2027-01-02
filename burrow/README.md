@@ -11,6 +11,8 @@ It's being built for VRmin, but it doesn't depend on VRmin.
 
 ## Status
 
+**Half-Life: Alyx for Linux ARM64** goes another way, without imitating a whole Linux: see [alyx](alyx/README.md).
+
 elfuse as is: Linux ARM64 programs (static or dynamic, with threads, signals and processes). Nothing for games yet.
 
 ## Build and run (Mac with Apple Silicon)

@@ -109,6 +109,14 @@ cerrar_vrchat() {
   pkill -9 -f "$RES/vrchat.py"; pkill -9 -f "$P/voile/v"
   return 0
 }
+# Alyx ARM64 (alyx.py) se cierra solo y guarda: se le da su tiempo. Falso si no estaba
+cerrar_alyx() {
+  [ -z "${VRMIN_VOILE_SIGUE:-}" ] && pgrep -f "$RES/alyx.py" >/dev/null 2>&1 || return 1
+  pkill -f "$RES/alyx.py"
+  local i; for i in $(seq 1 100); do pgrep -f "$RES/alyx.py" >/dev/null 2>&1 || return 0; sleep 0.5; done
+  pkill -9 -f "$RES/alyx.py"; pkill -9 -f "$P/alyx/runtime/"
+  return 0
+}
 motor_listo() { [ -x "$WINE_REAL" ] && [ -f "$WINEDIR/lib/wine/x86_64-unix/winemetal.so" ] && [ -d "$FW" ] \
   && [ "$(cat "$WINEPREFIX/.wine_usado" 2>/dev/null)" = "$MARCA_MOTOR" ]; }
 # (solo el steam.exe de verdad: el «start.exe /exec …\steam.exe» con que Wine lo abrió puede quedar vivo después de

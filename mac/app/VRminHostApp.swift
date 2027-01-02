@@ -502,6 +502,19 @@ final class AppModel: ObservableObject {
         do { try process.run(); chatProcess = process }
         catch { voileBusy = false; voileEvent = error.localizedDescription }
     }
+    /// Half-Life: Alyx de Linux ARM64 (burrow/alyx), sin terminar: viene con VRmin Host si se compiló con probar_lab.sh
+    var hasAlyx: Bool { FileManager.default.fileExists(atPath: res.appendingPathComponent("alyx/alyx_host").path) }
+    @Published var alyxStep: String?   // qué está haciendo, mientras está abierto
+    private var alyxProcess: Process?
+    func stopAlyx() { alyxProcess?.terminate() }   // (alyx.py le pide al juego que se cierre, así guarda)
+    func playAlyx() {
+        guard !changingStorage, alyxStep == nil else { return }
+        if !serverRunning { startServer() }
+        let process = makeProcess(["/bin/bash", res.appendingPathComponent("alyx.sh").path, "play"], tag: "alyx")
+        process.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.alyxStep = nil; self?.refresh() } }
+        do { try process.run(); alyxProcess = process; alyxStep = L("Preparando Alyx ARM64…") }
+        catch { append("[Alyx] " + error.localizedDescription) }
+    }
     private func waitForVRChatServer(_ remaining: Int) {
         if gamePortReady && serverRunning { voileBusy = false; vrchat("play"); return }
         guard remaining > 0, serverRunning else {
@@ -1034,6 +1047,7 @@ final class AppModel: ObservableObject {
     private func handleLine(_ l: String, tag: String) {
         if tag == "srv", l == "[VRmin] GAME_PORT_READY" { gamePortReady = true }
         if tag == "vrchat", l.hasPrefix("[VRChat] ") { voileEvent = String(l.dropFirst(9)) }
+        if tag == "alyx", l.hasPrefix("[Alyx] ") { alyxStep = String(l.dropFirst(7)) }
         if tag == "srv", l.hasPrefix("[Voile] ") {
             if l == "[Voile] VRS1" { voileEvent = L("Memoria compartida validada") }
             if l == "[Voile] TCP" { voileEvent = L("Se usará TCP. Revisá el registro de VRChat.") }

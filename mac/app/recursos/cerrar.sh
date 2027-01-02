@@ -4,6 +4,7 @@
 # terminan a la fuerza los procesos que hayan quedado (solo los de este Windows, no el Steam de Mac).
 source "$(dirname "$0")/entorno.sh"
 cerrar_vrchat
+cerrar_alyx
 # El Steam para Mac que abrió VRmin para VRChat (si ya estaba abierto de antes, no se toca)
 [ -z "${VRMIN_VOILE_SIGUE:-}" ] && [ -f "$P/voile/VRChat/steam_mac" ] && bash "$RES/vrchat.sh" close-steam >/dev/null 2>&1
 # SteamVR primero y por las buenas (ver cerrar_steamvr_bien en runtime.sh): si no, la vez siguiente arranca en modo seguro

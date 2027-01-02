@@ -4,6 +4,7 @@
 #   cerrar_juego.sh <carpeta>  solo ese juego (su carpeta en steamapps/common)
 source "$(dirname "$0")/entorno.sh"
 case "${1:-VRChat}" in VRChat) cerrar_vrchat && { say "Juego cerrado." "Game closed."; exit 0; } ;; esac
+case "${1:-Half-Life Alyx}" in "Half-Life Alyx") cerrar_alyx && { say "Juego cerrado." "Game closed."; exit 0; } ;; esac
 # (por Steam la ruta es de Windows, con «\»; abierto directo es de la Mac, con «/»)
 export FILTRO="steamapps\\common\\${1:-}" FILTRO2="steamapps/common/${1:-}"   # (awk lo lee de ENVIRON: sin procesar las barras)
 # Sin carpeta, SteamVR (también en steamapps/common) no es un juego: con un juego abierto desde su menú se cierra el

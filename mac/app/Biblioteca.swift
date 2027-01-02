@@ -529,6 +529,7 @@ struct GameDetail: View {
     @State private var argsText = ""
 
     private var isVoile: Bool { game.id == "438100" && game.inLibrary && m.hasVoile }
+    private var isAlyx: Bool { game.id == "546560" && game.inLibrary && m.hasAlyx }
     private var open: Bool { game.inLibrary && m.openGames.contains(game.installdir.lowercased()) }
     private static let runtimes: [(id: String, name: String)] = [
         ("auto", "Automático"), ("openxr", "OpenXR"), ("openvr", "OpenComposite"), ("steamvr", "SteamVR real"), ("plano", "Sin VR"),
@@ -659,6 +660,11 @@ struct GameDetail: View {
             Button { m.importGame(game) } label: { Label(L("TRAER DE %@", game.origenNombre.uppercased()), systemImage: "arrow.down") }
                 .buttonStyle(BigButton()).disabled(m.busyTask != nil || !m.steamInstalled || m.steamRunning)
                 .help(m.steamRunning ? L("Cerrá Steam primero") : L("Copia instantánea desde %@", game.origenNombre))
+        } else if isAlyx, let step = m.alyxStep {
+            HStack(spacing: 12) {
+                Button { m.stopAlyx() } label: { Label(L("CERRAR"), systemImage: "xmark") }.buttonStyle(BigButton())
+                Text(step).font(.callout).foregroundStyle(Theme.text2)
+            }
         } else if open {
             Button { m.forceClose(game) } label: { Label(L("FORZAR CIERRE"), systemImage: "xmark") }
                 .buttonStyle(BigButton()).help(L("Cierra el juego aunque no responda (Steam sigue abierto)"))
@@ -667,11 +673,19 @@ struct GameDetail: View {
                 Button { m.play(game) } label: { Label(L("JUGAR EN EL QUEST"), systemImage: "play.fill") }.buttonStyle(BigButton())
                 Button { m.playOnMac(game) } label: { Label(L("En la Mac"), systemImage: "macbook") }
                     .buttonStyle(Pill()).fixedSize().help(L("Abrirlo sin VR, en una ventana de la Mac (sin el Quest)"))
+                if isAlyx { alyxButton }
             }
         } else {
-            Button { m.run(L("Abriendo Steam"), "abrir_steam.sh") } label: { Label(L("ABRIR STEAM"), systemImage: "arrow.right") }
-                .buttonStyle(BigButton()).disabled(m.busyTask != nil)
+            HStack(spacing: 10) {
+                Button { m.run(L("Abriendo Steam"), "abrir_steam.sh") } label: { Label(L("ABRIR STEAM"), systemImage: "arrow.right") }
+                    .buttonStyle(BigButton()).disabled(m.busyTask != nil)
+                if isAlyx { alyxButton }
+            }
         }
+    }
+    private var alyxButton: some View {
+        Button { m.playAlyx() } label: { Label(L("Versión ARM64"), systemImage: "cpu") }.buttonStyle(Pill()).fixedSize()
+            .help(L("El Alyx que Valve hizo para Steam Frame, sin Windows en el medio. En prueba. La primera vez baja 180 MB y prepara los gráficos."))
     }
 
     @ViewBuilder private func stats(_ v: VRJuego?) -> some View {
