@@ -148,10 +148,13 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
     // Pico (de EugeneVM, #42): juegos en realidad mixta
     static native void nativeSetMr(boolean on, int r, int g, int b, float sim, float soft, float spill, float opa);
     static native boolean nativeIsPico();
+    static native boolean nativeIsPicoRuntime();
     /// Los ajustes de realidad mixta se muestran solo en Pico (el visor mezcla él solo con el cuarto real).
     /// El hilo nativo puede tardar en averiguarlo: mientras sea falso se vuelve a preguntar.
     private static boolean pico = false;
     static boolean isPico() { if (!pico) pico = nativeIsPico(); return pico; }
+    private static boolean picoRuntime = false;
+    static boolean isPicoRuntime() { if (!picoRuntime) picoRuntime = nativeIsPicoRuntime(); return picoRuntime; }
     /// Juegos en realidad mixta: el mismo color de fondo se pone en el juego y acá
     static void applyMr(android.content.SharedPreferences pr) {
         int rgb = pr.getInt("mrColor", 0x00FF00);
@@ -474,7 +477,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         nativeSetCableOnly(prefs().getBoolean("cableOnly", false));
         applyGestures();
         nativeSetHandMove(prefs().getBoolean("handMove", true));
-        nativeSetFrameGen(0);   // (generar cuadros: apagado; no mejoraba lo que se ve)
+        nativeSetFrameGen(prefs().getInt("frameGen", 0));   // saved frame generation mode (off by default)
         setLocomotion();
         // Cable USB-C (Horizon OS 2.5+): si está, la Mac se encuentra y se conecta por ahí
         UsbLink.I.start(this, (h, ifn) -> nativeSetUsbNet(h, ifn));
@@ -925,6 +928,7 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
             @Override public void setHud(boolean on) { VrActivity.this.setHud(on); }
             @Override public void setGameHands(boolean on) { nativeSetGameHands(on); }
             @Override public void setHandGestures(boolean on) { nativeSetHandGestures(on); }
+            @Override public void setFrameGen(int mode) { VrActivity.this.setFrameGen(mode); }
             @Override public void setHandAngles(float pitch, float roll) { applyHandAngles(); }
             @Override public void setVigia(boolean on) { VrActivity.setVigia(on); if (on) closeGameMenuPanel(true); }
             @Override public boolean vigia() { return vigiaOn; }
@@ -1622,7 +1626,16 @@ public class VrActivity extends NativeActivity implements MenuUi.Host {
         for (int p = 0; p < 2; p++) for (int h = 0; h < 2; h++) nativeSetGestureMap(p, h, GestureUi.load(prefs(), p, h));
     }
     @Override public void recenter() { nativeRecenter(); }
-    @Override public void setFrameGen(int mode) { nativeSetFrameGen(mode); }
+    @Override public void setFrameGen(int mode) {
+        mode = Math.max(0, Math.min(2, mode));
+        prefs().edit().putInt("frameGen", mode).apply();
+        nativeSetFrameGen(mode);
+    }
+    static String frameGenHint() {
+        return I18n.english()
+                ? "Fill: the Mac draws what it can and the headset adds frames up to its refresh rate. Half: the game draws half the frames and the headset fills in the rest (less work for the Mac). Fast motion may show some odd edges."
+                : "Completar: la Mac dibuja lo que puede y el visor agrega cuadros hasta los Hz del visor. Mitad: el juego dibuja la mitad y el visor inventa la otra mitad (menos trabajo para la Mac). Puede verse algún borde raro en movimientos rápidos.";
+    }
     @Override public void setLight(float g) { nativeSetLight(g); }
     @Override public void setImage(float b, float c, float s, float sharp, float warm) { nativeSetImage(b, c, s, sharp, warm); }
     @Override public void setSgsr(boolean on) { nativeSetSgsr(on); }

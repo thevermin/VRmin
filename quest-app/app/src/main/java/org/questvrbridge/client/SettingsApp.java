@@ -395,6 +395,19 @@ final class SettingsApp {
                 h.prefs().edit().putBoolean("gameSgsr",on).apply();
                 h.menuHost().setSgsr(on);
             });
+        if (VrActivity.isPicoRuntime()) {
+            b.addView(OsScreens.section(c, I18n.t("Generar cuadros")));
+            int fg = Math.max(0, Math.min(2, h.prefs().getInt("frameGen", 0)));
+            LinearLayout g = OsScreens.group(c);
+            g.addView(OsScreens.item(c, I18n.t("Generar cuadros"),
+                    OsScreens.chips(c, new String[]{I18n.t("Apagado"), I18n.t("Completar"), I18n.t("Mitad")}, fg, k -> {
+                        h.prefs().edit().putInt("frameGen", k).apply();
+                        h.menuHost().setFrameGen(k);
+                        drawRight();
+                    })));
+            b.addView(g, new LinearLayout.LayoutParams(-1, -2));
+            b.addView(OsScreens.note(c, VrActivity.frameGenHint()));
+        }
         b.addView(OsScreens.note(c, I18n.t("La calidad de los juegos se elige para todos o para cada juego. Se guarda en la Mac.")));
         advanced(b, new String[]{"Calidad de los juegos"}, new String[]{"games"});
         VRtice.library(c,b,this::drawRight);
