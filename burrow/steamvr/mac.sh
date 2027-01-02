@@ -33,7 +33,7 @@ sleep 1
 HOME="$W/home" "$H/svr_host" --libdir lib "$svr/bin/linuxarm64/vrserver" --keepalive > server.out 2>&1 & server=$!
 sleep 8
 for app in "" 546560; do echo "=== game, as app $app."; SteamAppId=$app SteamGameId=$app HOME="$W/home" "$H/svr_game" --libdir lib "$here/tests/actions.json" 1 4 > game.out 2>&1 & g=$!
-  sleep 12; ps -o pid,rss,pcpu,args -p $server -p $g; sample $server 1 2>/dev/null | head -60 > sample.txt; kill $g 2>/dev/null; grep -v "\[dl\]\|klepton. DT" game.out | head -c 9000; done
+  sleep 20; ps -o pid,rss,pcpu,args -p $server -p $g; sample $server 1 2>/dev/null | head -60 > sample.txt; kill $g 2>/dev/null; grep -v "\[dl\]\|klepton. DT" game.out | head -c 9000; done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -4
 kill -INT $server $poses 2>/dev/null; sleep 3; kill -9 $server 2>/dev/null
 ls "$VRMIN_SVR_TMP" | wc -l; /usr/bin/tar --version; cat poses.log; echo "=== server"; grep -v "\[dl\]\|klepton. DT" server.out | head -c 14000; for f in home/log/*.txt; do [ -f "$f" ] && { echo "--- $f"; grep -v "Checking input\|Controller Setup\|Remapping\|irmware\|RendermodelManager\|Rtkit\|=====" "$f" | head -90 | cut -c1-230; }; done; cat sample.txt
