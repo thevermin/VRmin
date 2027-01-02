@@ -1,0 +1,25 @@
+name: SteamVR ARM64
+# ¿Qué programas trae el SteamVR de Linux, y para qué procesadores? (se baja sin cuenta; no se guarda nada)
+on:
+  push:
+    branches: [lab]
+    paths: ['.github/workflows/steamvr-arm64.yml']
+permissions: { contents: read }
+jobs:
+  mirar:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Bajar
+        run: |
+          sudo dpkg --add-architecture i386 && sudo apt-get update -qq && sudo apt-get install -y -qq lib32gcc-s1 binutils-aarch64-linux-gnu > /dev/null
+          mkdir -p "$RUNNER_TEMP/cmd" && cd "$RUNNER_TEMP/cmd" && curl -sqL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar zxf -
+          for i in 1 2 3; do timeout 900 ./steamcmd.sh +login anonymous +app_info_update 1 +app_info_print 250820 +quit > "$RUNNER_TEMP/info.txt" || true; grep -q '"depots"' "$RUNNER_TEMP/info.txt" && break; done
+          sed -n '/"depots"/,$p' "$RUNNER_TEMP/info.txt" | head -330
+          for i in 1 2 3; do timeout 900 ./steamcmd.sh +@sSteamCmdForcePlatformType linux +force_install_dir "$RUNNER_TEMP/vr" +login anonymous +app_update 250820 +quit | tail -3 && [ -d "$RUNNER_TEMP/vr/bin" ] && break; done
+          du -sh "$RUNNER_TEMP/vr"
+      - name: Mirar
+        run: |
+          cd "$RUNNER_TEMP/vr"; ls; ls bin; ls drivers
+          find . -type f -size +2k -print0 | xargs -0 file | grep ELF | sed -E 's/^([^:]+):.*(x86-64|aarch64|80386).*/\2 \1/' | sort > "$RUNNER_TEMP/elf.txt"
+          cut -d' ' -f1 "$RUNNER_TEMP/elf.txt" | sort | uniq -c; grep aarch64 "$RUNNER_TEMP/elf.txt" | head -150
+          for p in $(grep aarch64 "$RUNNER_TEMP/elf.txt" | grep -E 'vrserver$|vrcompositor$|vrclient.so|vrmonitor$|vrwebhelper$' | cut -d' ' -f2); do echo "== $p"; aarch64-linux-gnu-objdump -p "$p" | grep -E "NEEDED|RUNPATH"; done
