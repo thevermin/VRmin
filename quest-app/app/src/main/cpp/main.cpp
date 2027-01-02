@@ -1212,9 +1212,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeVigiaCalibrate(JNIEnv *, jclass) { g_vigiaCalReq = true; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetKeyboardAnchor(JNIEnv *, jclass, jint id) { g_kbAnchor = id; }
-static std::atomic<int> g_frameGenMode{0};       // generación de cuadros: 0 apagada, 1 completar hasta los Hz del visor, 2 mitad (Meta)
+static std::atomic<int> g_frameGenMode{0};       // generación de cuadros: 0 apagada, 1 completar hasta los Hz del visor, 2 mitad (SpaceWarp)
 static std::atomic<bool> g_frameGenOn{false};    // (este cuadro se están generando cuadros: para el indicador)
-static std::atomic<bool> g_frameGenSent{false};  // ya se le avisó a la Mac el estado actual   // en los juegos, la mano sin control hace de control con gestos
+static std::atomic<bool> g_frameGenHalf{false};  // SpaceWarp half-rate mode active (displayed frames = submitted * 2)
+static std::atomic<int> g_frameGenHalfSent{-1};  // last half-rate state sent to the Mac: -1 unset, 0 off, 1 on
 static bool g_inGameNow = false;                 // este cuadro se ve un juego
 static char g_appVersion[32] = "?";              // versión de la app (para el registro)
 extern "C" JNIEXPORT void JNICALL
@@ -1325,7 +1326,7 @@ static std::atomic<int64_t> g_recenterAt{0};   // VRmin OS: cuándo cambia de ve
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeRecenter(JNIEnv *, jclass) { g_recenter = true; }
 extern "C" JNIEXPORT void JNICALL
-Java_org_questvrbridge_client_VrActivity_nativeSetFrameGen(JNIEnv *, jclass, jint mode) { g_frameGenMode = std::max(0, std::min(2, (int)mode)); g_frameGenSent = false; }
+Java_org_questvrbridge_client_VrActivity_nativeSetFrameGen(JNIEnv *, jclass, jint mode) { g_frameGenMode = std::max(0, std::min(2, (int)mode)); g_frameGenHalfSent = -1; }
 
 /// VRmin OS: el puntito de una ventana se tocó
 static void javaClose(int id) {
@@ -1654,8 +1655,11 @@ static std::atomic<int> g_mrRgb{0x00FF00};   // 0xRRGGBB, tal como lo elige el u
 // Ajustes finos del recorte: parecido, suavidad del borde, quitar el halo de color y opacidad
 static std::atomic<float> g_mrSim{0.10f}, g_mrSoft{0.07f}, g_mrSpill{0.8f}, g_mrOpa{1.f};
 static std::atomic<bool> g_picoMode{false};   // el visor mezcla con el cuarto real: mostrar los ajustes MR en la app
+static std::atomic<bool> g_picoRuntime{false}; // Pico OpenXR runtime (non-Meta): frame generation UI and AppSW pacing
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeIsPico(JNIEnv *, jclass) { return g_picoMode.load() ? JNI_TRUE : JNI_FALSE; }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_questvrbridge_client_VrActivity_nativeIsPicoRuntime(JNIEnv *, jclass) { return g_picoRuntime.load() ? JNI_TRUE : JNI_FALSE; }
 extern "C" JNIEXPORT void JNICALL
 Java_org_questvrbridge_client_VrActivity_nativeSetMr(JNIEnv *, jclass, jboolean on, jint r, jint g, jint b,
                                                       jfloat sim, jfloat soft, jfloat spill, jfloat opa) {
@@ -1850,7 +1854,7 @@ Java_org_questvrbridge_client_VrActivity_nativeStats(JNIEnv *env, jclass) {
     uint64_t b = g_bytesIn;
     uint32_t r = g_rendered, in = g_framesIn, dec = g_framesDecoded, desk = g_deskIn, drop = g_framesDropped;
     char out[400];
-    float shownFps = (r - lastR) / secs * (g_frameGenOn && g_frameGenMode == 2 ? 2.f : 1.f);   // con el modo de Meta, el visor muestra el doble
+    float shownFps = (r - lastR) / secs * (g_frameGenOn && g_frameGenHalf.load() ? 2.f : 1.f);   // SpaceWarp displays two frames per submitted frame
     snprintf(out, sizeof out, "{\"hz\":%d,\"pantalla\":%.0f,\"generando\":%s,\"visor\":%.0f,\"juego\":%.0f,\"decod\":%.0f,\"escritorio\":%.0f,\"mbps\":%.1f,\"lat\":%.0f,\"perdidos\":%u,\"conectado\":%s,\"enJuego\":%s,\"usb\":%s,\"fondo\":%d,\"lectura\":%s}",
              g_pwrHz.load(), shownFps, g_frameGenOn ? "true" : "false", (r - lastR) / secs, (in - lastIn) / secs, (dec - lastDec) / secs, (desk - lastDesk) / secs,
              (b - lastBytes) * 8.0 / 1e6 / secs, (double)g_latency.load(), drop - lastDrop,
@@ -2532,7 +2536,7 @@ static void networkLoop() {
                         javaPacket(buf.data(), n);   // la parte Java guarda la clave o pide el código
                         if (!authed && t.find("\"ok\":true") != std::string::npos) {
                             authed = true;
-                            g_frameGenSent = false;   // decirle a la Mac si el juego dibuja la mitad de cuadros
+                            g_frameGenHalfSent = -1;   // tell the Mac again whether the game draws at half rate
                             javaConnection(true, g_serverName.empty() ? ip : g_serverName);
                             requestKey();
                             sendLog("App nativa conectada (Quest) · versión %s", g_appVersion);
@@ -2935,6 +2939,7 @@ struct App {
     // Transición tipo Vision Pro: el ambiente "llena" el lugar de a poco desde adelante (y al salir, al revés)
     bool hasPassthrough = false;
     bool hasAlphaBlend = false;      // (Pico) el visor mezcla él solo con el cuarto real: no hace falta la capa de Meta
+    bool picoRuntime = false;        // non-Meta runtime (Pico): AppSW needs explicit half-rate pacing
     bool hasTriMesh = false, hasHandTracking = false, hasHandMesh = false, hasHandAim = false;   // manos reales
     bool hasRenderModel = false, hasTimespec = false, hasSimul = false;
     bool hasSpaceWarp = false;           // generación de cuadros de Meta (Application SpaceWarp)
@@ -3709,6 +3714,8 @@ static bool initXR(App &app) {
         XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
         xrGetInstanceProperties(app.instance, &ip);
         bool meta = strstr(ip.runtimeName, "Oculus") || strstr(ip.runtimeName, "Meta");
+        app.picoRuntime = !meta;
+        g_picoRuntime = app.picoRuntime;
         if (meta) app.hasAlphaBlend = false;
         else if (app.hasAlphaBlend) app.hasPassthrough = true;
         g_picoMode = app.hasAlphaBlend;   // (la parte Java muestra los ajustes de realidad mixta solo así)
@@ -13848,14 +13855,21 @@ static float panelReveal(App &app, const XrPosef &pose, float reveal) {
 // ---------------------------------------------------------------------------
 struct FrameGen {
     bool ready = false, failed = false;
+    bool depthStencil = false;               // depth swapchain uses GL_DEPTH24_STENCIL8
     int mvW = 0, mvH = 0;                    // tamaño recomendado del movimiento (por ojo)
     Swapchain mv[2], depth[2];
     GLuint lumaTex[2][2][2] = {};            // [ojo][actual/anterior][fino/grueso]
-    GLuint flowTex[2][2] = {};               // [ojo][grueso/fino] (movimiento en píxeles de ese nivel)
+    GLuint flowTex[2][2] = {};               // [ojo][grueso/fino] raw flow in that level's pixels
+    GLuint flowClean[2] = {};                // [ojo] median-filtered fine flow
+    GLuint flowBlur[2] = {};                 // [ojo] smoothed fine flow
+    GLuint flowLow[2][2] = {};               // [ojo][ping/pong] temporal smoothed low-res flow for warp and MVs
     GLuint lumaWarp[2][2] = {};              // [ojo][fino/grueso]: el anterior visto desde la cabeza del actual
     GLuint fbo = 0;
-    GLuint progLuma = 0, progSearch = 0, progOut = 0, progWarp = 0;
+    GLuint progLuma = 0, progSearch = 0, progOut = 0, progWarp = 0, progClean = 0, progBlur = 0, progDown = 0;
     GLint wPrev = -1, wCurR = -1, wPrevRT = -1, wCurTan = -1, wPrevTan = -1;
+    GLint cRaw = -1, bSrc = -1, dSrc = -1, dPrev = -1, dBlend = -1;
+    int lowCur = 0;
+    bool lowValid = false;
     XrPosef pose[2][2] = {};                 // [actual/anterior][ojo]: con qué pose dibujó la Mac cada cuadro
     XrFovf fov[2][2] = {};
     double lastArrival = 0, interval = 14;   // cuándo llegó el último cuadro y cada cuánto llegan (ms)
@@ -13863,10 +13877,12 @@ struct FrameGen {
     int cur = 0;                             // cuál de los dos lumas es el actual
     uint32_t lastSeq = 0;
     bool havePrev = false;
+    bool flowValid = false;                  // flowBlur has been computed for a pair of frames
+    bool mvValid = false;                    // motion vector image has been written (or cleared)
     int updates = 0;
 };
 static FrameGen g_fg;
-static const int FG_FINE = 128, FG_COARSE = 64;
+static const int FG_FINE = 128, FG_COARSE = 64, FG_LOW = 16;
 
 static GLuint fgProgram(const char *fs) {
     static const char *vs = R"(#version 300 es
@@ -13896,42 +13912,83 @@ static GLuint fgTex(GLenum ifmt, GLenum fmt, GLenum type, int w, int h, GLenum f
     return t;
 }
 
+static void fgEnumerateImages(Swapchain &s) {
+    uint32_t n = 0;
+    xrEnumerateSwapchainImages(s.handle, 0, &n, nullptr);
+    s.images.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    xrEnumerateSwapchainImages(s.handle, n, &n, (XrSwapchainImageBaseHeader *)s.images.data());
+}
+
 static bool fgInit(App &app) {
     if (g_fg.ready || g_fg.failed) return g_fg.ready;
     g_fg.failed = true;   // si algo sale mal, no se reintenta en cada cuadro
     XrSystemSpaceWarpPropertiesFB sw{XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB};
     XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
-    if (app.hasSpaceWarp) sp.next = &sw;
-    if (app.hasSpaceWarp && XR_SUCCEEDED(xrGetSystemProperties(app.instance, app.system, &sp)) && sw.recommendedMotionVectorImageRectWidth) {
+    const bool useSpaceWarp = !app.picoRuntime && app.hasSpaceWarp;
+    if (useSpaceWarp) sp.next = &sw;
+    if (useSpaceWarp && XR_SUCCEEDED(xrGetSystemProperties(app.instance, app.system, &sp)) &&
+        sw.recommendedMotionVectorImageRectWidth && sw.recommendedMotionVectorImageRectHeight) {
         g_fg.mvW = (int)sw.recommendedMotionVectorImageRectWidth; g_fg.mvH = (int)sw.recommendedMotionVectorImageRectHeight;
     } else { g_fg.mvW = g_fg.mvH = 0; }
-    for (int e = 0; e < 2; e++) {
-        for (int pass = 0; pass < 2 && g_fg.mvW > 0; pass++) {
-            Swapchain &s = pass == 0 ? g_fg.mv[e] : g_fg.depth[e];
+    // Motion vector and depth swapchains are optional: the shader fill mode works without SpaceWarp.
+    if (g_fg.mvW > 0) {
+        const int64_t depthFormats[2] = { GL_DEPTH24_STENCIL8, GL_DEPTH_COMPONENT24 };
+        bool swOk = true;
+        for (int e = 0; e < 2 && swOk; e++) {
+            Swapchain &mv = g_fg.mv[e];
             XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-            ci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | (pass == 0 ? XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT : XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-            ci.format = pass == 0 ? GL_RGBA16F : GL_DEPTH_COMPONENT24;
+            ci.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+            ci.format = GL_RGBA16F;
             ci.sampleCount = 1; ci.width = (uint32_t)g_fg.mvW; ci.height = (uint32_t)g_fg.mvH;
             ci.faceCount = 1; ci.arraySize = 1; ci.mipCount = 1;
-            XrResult r = xrCreateSwapchain(app.session, &ci, &s.handle);
-            if (XR_FAILED(r)) { sendLog("Generación de cuadros: no se pudo crear la imagen de %s (error %d)", pass ? "profundidad" : "movimiento", (int)r); return false; }
-            s.w = g_fg.mvW; s.h = g_fg.mvH;
-            uint32_t n = 0;
-            xrEnumerateSwapchainImages(s.handle, 0, &n, nullptr);
-            s.images.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
-            xrEnumerateSwapchainImages(s.handle, n, &n, (XrSwapchainImageBaseHeader *)s.images.data());
+            XrResult r = xrCreateSwapchain(app.session, &ci, &mv.handle);
+            if (XR_FAILED(r)) {
+                sendLog("Frame generation: could not create motion vector image (error %d)", (int)r);
+                swOk = false; break;
+            }
+            mv.w = g_fg.mvW; mv.h = g_fg.mvH;
+            fgEnumerateImages(mv);
+            bool made = false; XrResult last = XR_SUCCESS;
+            for (int fi = 0; fi < 2 && !made; fi++) {
+                Swapchain &d = g_fg.depth[e];
+                d.handle = XR_NULL_HANDLE;
+                XrSwapchainCreateInfo di{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+                di.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                di.format = depthFormats[fi];
+                di.sampleCount = 1; di.width = (uint32_t)g_fg.mvW; di.height = (uint32_t)g_fg.mvH;
+                di.faceCount = 1; di.arraySize = 1; di.mipCount = 1;
+                last = xrCreateSwapchain(app.session, &di, &d.handle);
+                if (XR_SUCCEEDED(last)) {
+                    d.w = g_fg.mvW; d.h = g_fg.mvH;
+                    fgEnumerateImages(d);
+                    if (e == 0) g_fg.depthStencil = fi == 0;
+                    made = true;
+                } else d.handle = XR_NULL_HANDLE;
+            }
+            if (!made) {
+                sendLog("Frame generation: could not create depth image (error %d)", (int)last);
+                swOk = false; break;
+            }
         }
+        if (!swOk) { g_fg.mvW = g_fg.mvH = 0; }
+    }
+    for (int e = 0; e < 2; e++) {
         for (int k = 0; k < 2; k++) {
             g_fg.lumaTex[e][k][0] = fgTex(GL_R8, GL_RED, GL_UNSIGNED_BYTE, FG_FINE, FG_FINE, GL_LINEAR);
             g_fg.lumaTex[e][k][1] = fgTex(GL_R8, GL_RED, GL_UNSIGNED_BYTE, FG_COARSE, FG_COARSE, GL_LINEAR);
         }
         g_fg.lumaWarp[e][0] = fgTex(GL_R8, GL_RED, GL_UNSIGNED_BYTE, FG_FINE, FG_FINE, GL_LINEAR);
         g_fg.lumaWarp[e][1] = fgTex(GL_R8, GL_RED, GL_UNSIGNED_BYTE, FG_COARSE, FG_COARSE, GL_LINEAR);
-        g_fg.flowTex[e][0] = fgTex(GL_RG16F, GL_RG, GL_HALF_FLOAT, FG_COARSE, FG_COARSE, GL_NEAREST);
-        g_fg.flowTex[e][1] = fgTex(GL_RG16F, GL_RG, GL_HALF_FLOAT, FG_FINE, FG_FINE, GL_LINEAR);
+        g_fg.flowTex[e][0] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_COARSE, FG_COARSE, GL_NEAREST);
+        g_fg.flowTex[e][1] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_FINE, FG_FINE, GL_LINEAR);
+        g_fg.flowClean[e] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_FINE, FG_FINE, GL_LINEAR);
+        g_fg.flowBlur[e] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_FINE, FG_FINE, GL_LINEAR);
+        g_fg.flowLow[e][0] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_LOW, FG_LOW, GL_LINEAR);
+        g_fg.flowLow[e][1] = fgTex(GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, FG_LOW, FG_LOW, GL_LINEAR);
     }
     glGenFramebuffers(1, &g_fg.fbo);
-    // la profundidad: todo «lejos» (el video no trae profundidad); se arma una sola vez
+    // Depth is cleared to far once; the video has no depth buffer.
+    const GLenum depthAttachment = g_fg.depthStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
     for (int e = 0; e < 2 && g_fg.mvW > 0; e++) {
         Swapchain &d = g_fg.depth[e];
         uint32_t idx = 0;
@@ -13941,9 +13998,9 @@ static bool fgInit(App &app) {
         xrWaitSwapchainImage(d.handle, &wi);
         glBindFramebuffer(GL_FRAMEBUFFER, g_fg.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, d.images[idx].image, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, depthAttachment, GL_TEXTURE_2D, d.images[idx].image, 0);
         glDepthMask(GL_TRUE); glClearDepthf(1.f); glClear(GL_DEPTH_BUFFER_BIT);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, depthAttachment, GL_TEXTURE_2D, 0, 0);
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(d.handle, &ri);
     }
@@ -13954,21 +14011,26 @@ static bool fgInit(App &app) {
 #extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
 uniform samplerExternalOES tex;
-uniform vec4 off;   // x: desde dónde (0 u 0,5 = cada ojo), y: ancho de un ojo, zw: medio píxel de salida
+uniform vec4 off;   // x: eye start (0 or 0.5), y: eye width, zw: 1/8 output pixel
 in vec2 uv;
 out vec4 color;
 float l(vec2 p) { return dot(texture(tex, vec2(off.x + clamp(p.x, 0.0, 1.0) * off.y, clamp(p.y, 0.0, 1.0))).rgb, vec3(0.299, 0.587, 0.114)); }
 void main() {
-    float v = 0.25 * (l(uv + vec2(-off.z, -off.w)) + l(uv + vec2(off.z, -off.w)) + l(uv + vec2(-off.z, off.w)) + l(uv + vec2(off.z, off.w)));
-    color = vec4(v, 0.0, 0.0, 1.0);
+    float v = 0.0;
+    for (int j = -2; j < 2; j++)
+        for (int i = -2; i < 2; i++) {
+            float fx = float(2 * i + 1) * off.z, fy = float(2 * j + 1) * off.w;
+            v += l(uv + vec2(fx, fy));
+        }
+    color = vec4(v / 16.0, 0.0, 0.0, 1.0);
 })");
-    // búsqueda por bloques: para cada punto, dónde estaba en el cuadro anterior (dentro de ±r píxeles)
+    // búsqueda por bloques con confianza (textura/contraste + error de coincidencia)
     g_fg.progSearch = fgProgram(R"(#version 300 es
 precision highp float;
 precision highp int;
 uniform highp sampler2D cur;
 uniform highp sampler2D prev;
-uniform highp sampler2D init;   // estimación del nivel anterior (más grueso)
+uniform highp sampler2D init;   // cocherencia del nivel anterior (más grueso)
 uniform int r;
 uniform float scale;            // de la estimación al tamaño de este nivel
 uniform float hasInit;
@@ -13976,25 +14038,126 @@ in vec2 uv;
 out vec4 color;
 void main() {
     ivec2 sz = textureSize(cur, 0);
+    ivec2 maxp = sz - 1;
     ivec2 p = ivec2(uv * vec2(sz));
+    float center = texelFetch(cur, clamp(p, ivec2(0), maxp), 0).r;
+    float contrast = 0.0;
+    for (int ky = -1; ky <= 1; ky++)
+        for (int kx = -1; kx <= 1; kx++)
+            contrast += abs(texelFetch(cur, clamp(p + ivec2(kx, ky), ivec2(0), maxp), 0).r - center);
+    contrast /= 9.0;
     vec2 base = hasInit > 0.5 ? texture(init, uv).xy * scale : vec2(0.0);
     ivec2 b = ivec2(floor(base + 0.5));
-    float best = 1e9; vec2 bestMv = base;
+    float best = 1e9; vec2 bestMv = vec2(0.0);
     for (int dy = -r; dy <= r; dy++) {
         for (int dx = -r; dx <= r; dx++) {
-            ivec2 d = ivec2(dx, dy) - b;   // dónde buscar en el anterior: p + d   (movimiento = -d)
+            ivec2 d = ivec2(dx, dy) - b;   // search offset in the previous image (motion = -d)
             float c = 0.0;
             for (int ky = -1; ky <= 1; ky++)
                 for (int kx = -1; kx <= 1; kx++) {
-                    ivec2 q = clamp(p + ivec2(kx, ky), ivec2(0), sz - 1);
-                    ivec2 qq = clamp(q + d, ivec2(0), sz - 1);
+                    ivec2 q = clamp(p + ivec2(kx, ky), ivec2(0), maxp);
+                    ivec2 qq = clamp(q + d, ivec2(0), maxp);
                     c += abs(texelFetch(cur, q, 0).r - texelFetch(prev, qq, 0).r);
                 }
-            c += 0.004 * length(vec2(dx, dy));   // a igualdad, preferir el movimiento más chico
-            if (c < best) { best = c; bestMv = -vec2(d); }
+            c /= 9.0;
+            vec2 mv = vec2(float(b.x - dx), float(b.y - dy));
+            c += 0.004 * length(mv);   // prefer smaller motions on ties
+            if (c < best) { best = c; bestMv = mv; }
         }
     }
-    color = vec4(bestMv, 0.0, 1.0);
+    float len = length(bestMv);
+    if (len > 8.0) bestMv *= 8.0 / len;
+    float conf = clamp((contrast - 0.02) / 0.10, 0.0, 1.0) * clamp(1.0 - best / 0.14, 0.0, 1.0);
+    color = vec4(bestMv, conf, best);
+})");
+    // median filter: removes isolated wrong matches and rejects low-confidence (flat/occluded) blocks
+    g_fg.progClean = fgProgram(R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D raw;
+in vec2 uv;
+out vec4 color;
+float median9(float v[9]) {
+    for (int i = 1; i < 9; i++) {
+        float x = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; }
+        v[j + 1] = x;
+    }
+    return v[4];
+}
+void main() {
+    ivec2 sz = textureSize(raw, 0);
+    ivec2 maxp = sz - 1;
+    ivec2 p = ivec2(uv.x * float(sz.x), (1.0 - uv.y) * float(sz.y));
+    float xs[9]; float ys[9];
+    float conf = 0.0;
+    int k = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            vec4 s = texelFetch(raw, clamp(p + ivec2(dx, dy), ivec2(0), maxp), 0);
+            float ok = smoothstep(0.06, 0.30, s.z);
+            xs[k] = s.x * ok;
+            ys[k] = s.y * ok;
+            if (dx == 0 && dy == 0) conf = s.z;
+            k++;
+        }
+    }
+    vec2 mv = vec2(median9(xs), median9(ys));
+    mv *= smoothstep(0.04, 0.35, conf);
+    float len = length(mv);
+    if (len > 7.0) mv *= 7.0 / len;
+    if (length(mv) < 0.15) mv = vec2(0.0);
+    color = vec4(mv, conf, 0.0);
+})");
+    // smooth the flow field so local matching noise never shows as blobs or droplets
+    g_fg.progBlur = fgProgram(R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D src;
+in vec2 uv;
+out vec4 color;
+void main() {
+    ivec2 sz = textureSize(src, 0);
+    ivec2 maxp = sz - 1;
+    ivec2 p = ivec2(uv.x * float(sz.x), (1.0 - uv.y) * float(sz.y));
+    const float w[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
+    vec2 sum = vec2(0.0);
+    float wsum = 0.0;
+    for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+            float k = w[dx + 2] * w[dy + 2];
+            sum += texelFetch(src, clamp(p + ivec2(dx, dy), ivec2(0), maxp), 0).xy * k;
+            wsum += k;
+        }
+    }
+    color = vec4(sum / wsum, 0.0, 1.0);
+})");
+    // very smooth low-resolution field (16x16) so the warp is a gentle global motion, never local blobs
+    g_fg.progDown = fgProgram(R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D src;
+uniform highp sampler2D prev;
+uniform float blend;
+in vec2 uv;
+out vec4 color;
+void main() {
+    ivec2 sz = textureSize(src, 0);
+    ivec2 lsz = textureSize(prev, 0);
+    ivec2 lp = ivec2(uv.x * float(lsz.x), (1.0 - uv.y) * float(lsz.y));
+    lp = clamp(lp, ivec2(0), lsz - 1);
+    ivec2 base = lp * (sz / lsz);
+    vec2 sum = vec2(0.0);
+    for (int dy = 0; dy < 8; dy++)
+        for (int dx = 0; dx < 8; dx++)
+            sum += texelFetch(src, clamp(base + ivec2(dx, dy), ivec2(0), sz - 1), 0).xy;
+    vec2 cur = sum / 64.0;
+    if (blend > 0.001) {
+        vec2 old = texelFetch(prev, lp, 0).xy;
+        cur = mix(cur, old, blend);
+    }
+    color = vec4(cur, 0.0, 1.0);
 })");
     // al formato de Meta: diferencia en coordenadas de pantalla (-1 a 1), actual menos anterior
     g_fg.progOut = fgProgram(R"(#version 300 es
@@ -14033,8 +14196,15 @@ void main() {
     g_fg.sInit = glGetUniformLocation(g_fg.progSearch, "init"); g_fg.sR = glGetUniformLocation(g_fg.progSearch, "r");
     g_fg.sScale = glGetUniformLocation(g_fg.progSearch, "scale"); g_fg.sHas = glGetUniformLocation(g_fg.progSearch, "hasInit");
     g_fg.oFlow = glGetUniformLocation(g_fg.progOut, "flow"); g_fg.oSize = glGetUniformLocation(g_fg.progOut, "size");
+    g_fg.cRaw = glGetUniformLocation(g_fg.progClean, "raw");
+    g_fg.bSrc = glGetUniformLocation(g_fg.progBlur, "src");
+    g_fg.dSrc = glGetUniformLocation(g_fg.progDown, "src");
+    g_fg.dPrev = glGetUniformLocation(g_fg.progDown, "prev");
+    g_fg.dBlend = glGetUniformLocation(g_fg.progDown, "blend");
     g_fg.failed = false; g_fg.ready = true;
-    sendLog("Generación de cuadros lista (movimiento %dx%d por ojo)", g_fg.mvW, g_fg.mvH);
+    if (app.picoRuntime) sendLog("Frame generation ready (shader synthesis)");
+    else if (g_fg.mvW > 0) sendLog("Frame generation ready (motion %dx%d per eye)", g_fg.mvW, g_fg.mvH);
+    else sendLog("Frame generation ready (shader fill only; SpaceWarp unavailable)");
     return true;
 }
 
@@ -14045,9 +14215,34 @@ static void fgDrawTo(GLuint tex, int w, int h) {
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-/// Un cuadro nuevo del juego: calcular cuánto se movió cada zona respecto del anterior y dejarlo listo para Meta
-static void fgUpdate(App &app, bool compensateHead) {
-    if (app.frameSeq == g_fg.lastSeq) return;
+static void fgClearMotion() {
+    if (g_fg.mvW <= 0) return;
+    glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    for (int e = 0; e < 2; e++) {
+        Swapchain &s = g_fg.mv[e];
+        if (s.handle == XR_NULL_HANDLE) continue;
+        uint32_t idx = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (XR_FAILED(xrAcquireSwapchainImage(s.handle, &ai, &idx))) continue;
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = XR_INFINITE_DURATION;
+        if (XR_FAILED(xrWaitSwapchainImage(s.handle, &wi))) continue;
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fg.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.images[idx].image, 0);
+        glViewport(0, 0, s.w, s.h);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(s.handle, &ri);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    g_fg.mvValid = true;
+}
+
+/// A new game frame arrived: estimate screen motion and update the fill flow (and SpaceWarp motion vectors when enabled).
+/// Returns true when a new frame was processed, false when the same decoded frame is being resubmitted.
+static bool fgUpdate(App &app, bool spaceWarp) {
+    if (app.frameSeq == g_fg.lastSeq) return false;
     g_fg.lastSeq = app.frameSeq;
     {   // cada cuánto llegan los cuadros del juego (para saber cuánto adelantar la imagen)
         double now = nowMs();
@@ -14067,70 +14262,99 @@ static void fgUpdate(App &app, bool compensateHead) {
     for (int e = 0; e < 2; e++) {
         const int sizes[2] = {FG_FINE, FG_COARSE};
         for (int lv = 0; lv < 2; lv++) {
-            glUniform4f(g_fg.lOff, e == 0 ? 0.f : 0.5f, 0.5f, 0.25f / sizes[lv], 0.25f / sizes[lv]);
+            glUniform4f(g_fg.lOff, e == 0 ? 0.f : 0.5f, 0.5f, 0.125f / sizes[lv], 0.125f / sizes[lv]);
             fgDrawTo(g_fg.lumaTex[e][nc][lv], sizes[lv], sizes[lv]);
         }
     }
     g_fg.cur = nc;
-    if (!g_fg.havePrev) { g_fg.havePrev = true; return; }
+    if (!g_fg.havePrev) { g_fg.havePrev = true; return true; }
     int pc = nc ^ 1;
-    // 1b) completar cuadros: el anterior se lleva a la pose de cabeza del actual (el giro de cabeza ya lo corrige el visor)
-    if (compensateHead) {
-        glUseProgram(g_fg.progWarp);
-        glUniform1i(g_fg.wPrev, 0);
-        for (int e = 0; e < 2; e++) {
-            float C[9], Pm[9], PT[9];
-            quatToMat(g_fg.pose[0][e].orientation, C);
-            quatToMat(g_fg.pose[1][e].orientation, Pm);
-            for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) PT[c * 3 + r] = Pm[r * 3 + c];   // traspuesta
-            glUniformMatrix3fv(g_fg.wCurR, 1, GL_FALSE, C);
-            glUniformMatrix3fv(g_fg.wPrevRT, 1, GL_FALSE, PT);
-            const XrFovf &fc = g_fg.fov[0][e], &fp = g_fg.fov[1][e];
-            glUniform4f(g_fg.wCurTan, tanf(fc.angleLeft), tanf(fc.angleRight), tanf(fc.angleUp), tanf(fc.angleDown));
-            glUniform4f(g_fg.wPrevTan, tanf(fp.angleLeft), tanf(fp.angleRight), tanf(fp.angleUp), tanf(fp.angleDown));
-            const int sizes[2] = {FG_FINE, FG_COARSE};
-            for (int lv = 0; lv < 2; lv++) {
-                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.lumaTex[e][pc][lv]);
-                fgDrawTo(g_fg.lumaWarp[e][lv], sizes[lv], sizes[lv]);
-            }
+    // 1b) warp the previous frame to the current head pose so tracked head rotation is not treated as content motion
+    glUseProgram(g_fg.progWarp);
+    glUniform1i(g_fg.wPrev, 0);
+    for (int e = 0; e < 2; e++) {
+        float C[9], Pm[9], PT[9];
+        quatToMat(g_fg.pose[0][e].orientation, C);
+        quatToMat(g_fg.pose[1][e].orientation, Pm);
+        for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) PT[c * 3 + r] = Pm[r * 3 + c];   // traspuesta
+        glUniformMatrix3fv(g_fg.wCurR, 1, GL_FALSE, C);
+        glUniformMatrix3fv(g_fg.wPrevRT, 1, GL_FALSE, PT);
+        const XrFovf &fc = g_fg.fov[0][e], &fp = g_fg.fov[1][e];
+        glUniform4f(g_fg.wCurTan, tanf(fc.angleLeft), tanf(fc.angleRight), tanf(fc.angleUp), tanf(fc.angleDown));
+        glUniform4f(g_fg.wPrevTan, tanf(fp.angleLeft), tanf(fp.angleRight), tanf(fp.angleUp), tanf(fp.angleDown));
+        const int sizes[2] = {FG_FINE, FG_COARSE};
+        for (int lv = 0; lv < 2; lv++) {
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.lumaTex[e][pc][lv]);
+            fgDrawTo(g_fg.lumaWarp[e][lv], sizes[lv], sizes[lv]);
         }
     }
-    // 2) búsqueda: primero en grueso (±5), después se afina (±2)
+    // 2) coarse search (±3), then fine search (±2 around the coarse estimate)
     glUseProgram(g_fg.progSearch);
     glUniform1i(g_fg.sCur, 0); glUniform1i(g_fg.sPrev, 1); glUniform1i(g_fg.sInit, 2);
     for (int e = 0; e < 2; e++) {
         for (int lv = 1; lv >= 0; lv--) {
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.lumaTex[e][nc][lv]);
-            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, compensateHead ? g_fg.lumaWarp[e][lv] : g_fg.lumaTex[e][pc][lv]);
-            // (en el nivel grueso no se usa la estimación: se enlaza otra textura para no leer y escribir la misma)
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_fg.lumaWarp[e][lv]);
             glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_fg.flowTex[e][lv == 1 ? 1 : 0]);
-            glUniform1i(g_fg.sR, lv == 1 ? 5 : 2);
+            glUniform1i(g_fg.sR, lv == 1 ? 3 : 2);
             glUniform1f(g_fg.sScale, (float)FG_FINE / FG_COARSE);
             glUniform1f(g_fg.sHas, lv == 1 ? 0.f : 1.f);
             int sz = lv == 1 ? FG_COARSE : FG_FINE;
             fgDrawTo(g_fg.flowTex[e][lv == 1 ? 0 : 1], sz, sz);
         }
     }
-    // 3) al formato de Meta, en su imagen de movimiento (solo en el modo de Meta)
-    if (compensateHead || g_fg.mvW <= 0) { glBindFramebuffer(GL_FRAMEBUFFER, 0); glActiveTexture(GL_TEXTURE0); g_fg.updates++; return; }
-    glUseProgram(g_fg.progOut);
-    glUniform1i(g_fg.oFlow, 0);
-    glUniform2f(g_fg.oSize, (float)FG_FINE, (float)FG_FINE);
+    // 3) reject outliers (median + confidence) and blur the flow field
+    glUseProgram(g_fg.progClean);
+    glUniform1i(g_fg.cRaw, 0);
     for (int e = 0; e < 2; e++) {
-        Swapchain &s = g_fg.mv[e];
-        uint32_t idx = 0;
-        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        if (XR_FAILED(xrAcquireSwapchainImage(s.handle, &ai, &idx))) continue;
-        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = XR_INFINITE_DURATION;
-        xrWaitSwapchainImage(s.handle, &wi);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.flowTex[e][1]);
-        fgDrawTo(s.images[idx].image, s.w, s.h);
-        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(s.handle, &ri);
+        fgDrawTo(g_fg.flowClean[e], FG_FINE, FG_FINE);
+    }
+    glUseProgram(g_fg.progBlur);
+    glUniform1i(g_fg.bSrc, 0);
+    for (int e = 0; e < 2; e++) {
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.flowClean[e]);
+        fgDrawTo(g_fg.flowBlur[e], FG_FINE, FG_FINE);
+    }
+    // 3b) downsample to 16x16 and blend with the previous frame's field for temporal stability
+    const int nl = g_fg.lowCur ^ 1;
+    glUseProgram(g_fg.progDown);
+    glUniform1i(g_fg.dSrc, 0); glUniform1i(g_fg.dPrev, 1);
+    glUniform1f(g_fg.dBlend, g_fg.lowValid ? 0.25f : 0.f);
+    for (int e = 0; e < 2; e++) {
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.flowBlur[e]);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_fg.flowLow[e][g_fg.lowCur]);
+        fgDrawTo(g_fg.flowLow[e][nl], FG_LOW, FG_LOW);
+    }
+    g_fg.lowCur = nl;
+    g_fg.lowValid = true;
+    glActiveTexture(GL_TEXTURE0);
+    g_fg.flowValid = true;
+    // 4) SpaceWarp motion vector image (only when SpaceWarp is active)
+    if (spaceWarp && g_fg.mvW > 0) {
+        glUseProgram(g_fg.progOut);
+        glUniform1i(g_fg.oFlow, 0);
+        glUniform2f(g_fg.oSize, (float)FG_FINE, (float)FG_FINE);
+        bool wrote = false;
+        for (int e = 0; e < 2; e++) {
+            Swapchain &s = g_fg.mv[e];
+            uint32_t idx = 0;
+            XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            if (XR_FAILED(xrAcquireSwapchainImage(s.handle, &ai, &idx))) continue;
+            XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = XR_INFINITE_DURATION;
+            if (XR_FAILED(xrWaitSwapchainImage(s.handle, &wi))) continue;
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_fg.flowLow[e][g_fg.lowCur]);
+            fgDrawTo(s.images[idx].image, s.w, s.h);
+            XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(s.handle, &ri);
+            wrote = true;
+        }
+        if (wrote) g_fg.mvValid = true;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
     g_fg.updates++;
+    return true;
 }
 
 static void applyHaptics(App &app) {
@@ -14381,14 +14605,25 @@ static void renderFrame(App &app) {
             since = 0; armed = true;
         }
     }
-    // Generación de cuadros: la Mac hace dibujar al juego la mitad de cuadros; acá se inventan los intermedios
-    // (solo el modo «mitad» le pide a la Mac que el juego dibuje la mitad de cuadros)
-    if (g_sock >= 0 && !g_frameGenSent.exchange(true)) sendPacket(g_frameGenMode == 2 ? "{\"type\":\"framegen\",\"on\":true}" : "{\"type\":\"framegen\",\"on\":false}");
+    // Frame generation: mode 2 (SpaceWarp) asks the Mac for half-rate game frames; mode 1 uses the shader fill path.
     const int fgMode = g_frameGenMode.load();
-    const bool fgOn = showVideo && fgMode == 2 && app.hasSpaceWarp && fgInit(app);       // Meta: el visor inventa 1 de cada 2
-    const bool fgFill = showVideo && fgMode == 1 && fgInit(app);                          // propio: completar hasta los Hz del visor
-    if (fgOn || fgFill) fgUpdate(app, fgFill);
+    // Pico's runtime does not pace xrWaitFrame under AppSW and its synthesized mid-frame does not track head
+    // rotation smoothly for this streamed-video layer. On Pico both modes use the shader synthesis path at full
+    // display rate; "Half" still asks the Mac to render half the frames.
+    const bool swReady = fgMode == 2 && !app.picoRuntime && app.hasSpaceWarp && fgInit(app) && g_fg.mvW > 0;
+    const bool picoHalf = fgMode == 2 && app.picoRuntime && fgInit(app);
+    const bool fgOn = showVideo && swReady;
+    const bool fgFill = showVideo && (fgMode == 1 || (fgMode == 2 && app.picoRuntime)) && fgInit(app);
+    if (g_sock >= 0) {
+        const int half = (swReady || picoHalf) ? 1 : 0;
+        if (g_frameGenHalfSent.exchange(half) != half)
+            sendPacket(half ? "{\"type\":\"framegen\",\"on\":true}" : "{\"type\":\"framegen\",\"on\":false}");
+    }
+    bool fgNew = false;
+    if (fgOn || fgFill) fgNew = fgUpdate(app, fgOn);
+    if (fgOn && !fgNew) fgClearMotion();
     g_frameGenOn = fgOn || fgFill;
+    g_frameGenHalf = fgOn;
     // Pantalla de carga y cambio de sala (con la misma transición que al entrar: la sala que se va se cierra y la nueva se abre)
     g_loadingNow = g_loading && !gameSession && !g_vigia;
     {
@@ -14702,10 +14937,10 @@ static void renderFrame(App &app) {
                 (s.w > app.sgsrEyeWidth || s.h > app.sgsrHeight);
             if (upscale) glUniform2f(app.uSgsrSize, app.sgsrEyeWidth, app.sgsrHeight);
             // Completar cuadros: adelantar la imagen según cómo se viene moviendo, hasta que llegue el próximo cuadro
-            if (fgFill && g_fg.havePrev) {
+            if (fgFill && g_fg.flowValid) {
                 float k = (float)std::min(1.0, std::max(0.0, (nowMs() - g_fg.lastArrival) / std::max(4.0, g_fg.interval)));
                 glActiveTexture(GL_TEXTURE1);
-                glBindTexture(GL_TEXTURE_2D, g_fg.flowTex[e][1]);
+                glBindTexture(GL_TEXTURE_2D, g_fg.flowLow[e][g_fg.lowCur]);
                 glUniform1i(app.uFlow, 1);
                 glUniform2f(app.uFlowK, 1.f, k / FG_FINE);
                 glActiveTexture(GL_TEXTURE0);
@@ -14799,7 +15034,7 @@ static void renderFrame(App &app) {
         xrReleaseSwapchainImage(s.handle, &ri);
 
         pv[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-        if (fgOn && g_fg.havePrev && g_fg.mvW > 0) {
+        if (fgOn && g_fg.mvValid && g_fg.mvW > 0) {
             XrCompositionLayerSpaceWarpInfoFB &w = swInfo[e];
             w = {XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB};
             w.motionVectorSubImage.swapchain = g_fg.mv[e].handle;
@@ -14808,7 +15043,7 @@ static void renderFrame(App &app) {
             w.depthSubImage.imageRect = {{0, 0}, {g_fg.mvW, g_fg.mvH}};
             w.appSpaceDeltaPose.orientation.w = 1;   // la sala no se mueve sola
             w.minDepth = 0.f; w.maxDepth = 1.f;
-            w.nearZ = 0.1f; w.farZ = INFINITY;
+            w.nearZ = 0.1f; w.farZ = 1000.f;
             pv[e].next = &w;
         }
         // La imagen se muestra con la pose para la que la Mac la dibujó: el Quest corrige el resto

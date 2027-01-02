@@ -33,6 +33,7 @@ final class GameMenuUi implements Link.Listener {
         void setHud(boolean on);
         void setGameHands(boolean on);
         void setHandGestures(boolean on);
+        default void setFrameGen(int mode) { }
         default void setHandAngles(float pitch, float roll) { }
         default void setVigia(boolean on) { }
         default boolean vigia() { return false; }
@@ -215,7 +216,7 @@ final class GameMenuUi implements Link.Listener {
     private void render() {
         JSONObject st = Link.I.state();
         String key = (st == null ? "" : String.valueOf(st.optJSONArray("windows")) + st.optJSONArray("displays") + st.optJSONObject("mainDisplay")) + confirmQuit + showGestures + tab + advPage + gesturesPage + MenuUi.recording() + (st == null ? "" : st.optString("gameName") + st.optJSONObject("adv"))
-                + prefs().getBoolean("gameHands", false) + prefs().getBoolean("handGestures", true) + prefs().getBoolean("hud", false) + prefs().getInt(handKey("handPitchOffL"), 0) + prefs().getInt(handKey("handRollOffL"), 0)
+                + prefs().getBoolean("gameHands", false) + prefs().getBoolean("handGestures", true) + prefs().getBoolean("hud", false) + prefs().getInt("frameGen", 0) + prefs().getInt(handKey("handPitchOffL"), 0) + prefs().getInt(handKey("handRollOffL"), 0)
                 + prefs().getInt("posture", 0) + prefs().getFloat("heightM", 1.75f) + prefs().getBoolean("standReal", true) + host.vigia()
                 + selEye + selFps + selMbps + selFov + selFovC + showDetail + applied + qAll + (st == null ? "" : String.valueOf(st.optJSONObject("cfg")))
                 + host.isWindowOpen(WindowUi.MONITOR_ID) + calMsg;
@@ -416,8 +417,17 @@ final class GameMenuUi implements Link.Listener {
         adv.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
         adv.setOnClickListener(v -> { advPage = true; drawnKey = ""; render(); slide(1); });
         left.addView(adv);
-        // (Pico) la realidad mixta del juego, sin la opacidad: cuánto se ve tu cuarto se elige en Ajustes, no jugando
-        if (VrActivity.isPico()) MrUi.add(ctx, left, prefs(), () -> { drawnKey = ""; render(); }, false);
+        if (VrActivity.isPicoRuntime()) {
+            left.addView(Ui.section(ctx, I18n.t("Generar cuadros")));
+            int fg = Math.max(0, Math.min(2, prefs().getInt("frameGen", 0)));
+            leftPills(I18n.t("Generar cuadros"), VrActivity.frameGenHint(),
+                    new String[]{I18n.t("Apagado"), I18n.t("Completar"), I18n.t("Mitad")}, fg, i -> {
+                        prefs().edit().putInt("frameGen", i).apply();
+                        host.setFrameGen(i);
+                    });
+            // (Pico) la realidad mixta del juego, sin la opacidad: cuánto se ve tu cuarto se elige en Ajustes, no jugando
+            MrUi.add(ctx, left, prefs(), () -> { drawnKey = ""; render(); }, false);
+        }
     }
 
     /// Página «Avanzado»: lo de este juego (se guarda en la Mac y se usa la próxima vez que lo abras)
