@@ -2,6 +2,8 @@
 // program. In any other one it is missing and the page stays empty. Everything that matters goes through the page's own
 // connection to the server; this answers the rest: nothing, but for the few things it reads.
 (() => {
+  // (the Steam Frame's SteamVR doesn't bring the drawings of other controllers)
+  addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.style.visibility = 'hidden' }, true)
   const nothing = new Proxy(function () {}, {
     get: (_, name) => name === Symbol.toPrimitive ? () => 0 : name === 'then' ? undefined : Function.prototype[name] && name !== 'name' ? Function.prototype[name] : nothing,
     apply: () => undefined,
