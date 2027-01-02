@@ -29,6 +29,18 @@ for app in "" 546560; do
   echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app timeout 60 ./game "$here/tests/actions.json" 1 40 > game.out 2>&1 & g=$!
   sleep 6; [ -n "$app" ] && (cd web && LD_LIBRARY_PATH= timeout 60 node editor.mjs "http://127.0.0.1:27062/dashboard/controllerbinding.html" "${SHOTS:-}" "edit" "fire" "@1552,437" "delete" "save personal binding" "save"); wait $g; grep "game:" game.out | head -5; grep "game:.*update" game.out | awk "{print \$2,\$6}" | tail -5 | tr "\n" ";"; echo
 done
+python3 - "$page" "$bin" <<'P'
+import glob, re, sys, subprocess
+t = open(sys.argv[1] + "/controllerbindingui.js", errors="replace").read()
+seen = set()
+for w in ("SavePersonal", "save_current_app", "steam_available", "steamAvailable", "SteamAvailable", "bSteamAvail", "autosave", "AutoSave", "request_save", "save_binding", "SaveBinding", "simulated", "export"):
+    for m in list(re.finditer(w, t))[:5]:
+        a = max(0, m.start() - 230)
+        if any(abs(a - b) < 260 for b in seen): continue
+        seen.add(a); print("js:", w, "::", t[a:m.end() + 260].replace("\n", " "))
+o = subprocess.run(["strings", "-n", "6", sys.argv[2] + "/vrserver"], capture_output=True, text=True).stdout.splitlines()
+print("srv:", " ; ".join(sorted({x[:110] for x in o if re.search(r"autosave|personal|workshop|steam_avail|save.*bind|bind.*save|CurrentURL|vr-input|input/exports", x, re.I)}))[:6000])
+P
 echo "=== changed"; find home/config -type f | head -20; (find home/config -name "*touch*.json" -o -name "*binding*.json") | head -3 | xargs -r head -c 900
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -1; (ss -ltnp; ss -lxp) | grep -i "vr\|2706"
 ps -eo pid,rss,pcpu,args | grep vrserver | grep -v grep; find home/config -type f | head -40; du -sh "$svr"/* "$svr"/resources/* | sort -h | tail -30; cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
