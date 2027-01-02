@@ -2542,8 +2542,18 @@ static Track track_for_time(XrTime time) {
     return t;
 }
 
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+static void gptk_reap_ready(void);
+#endif
+#endif
 XRAPI_ATTR XrResult XRAPI_CALL rt_xrLocateViews(XrSession s, const XrViewLocateInfo *info, XrViewState *state, uint32_t cap, uint32_t *count, XrView *views) {
     g_inside = "xrLocateViews";
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+    gptk_reap_ready();
+#endif
+#endif
     (void)s;
     *count = 2;
     if (cap == 0) return XR_SUCCESS;
@@ -2888,6 +2898,11 @@ static void vk_flush_deferred(void);
 XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitFrame(XrSession session, const XrFrameWaitInfo *i, XrFrameState *st) {
     g_inside = "xrWaitFrame";
     vk_flush_deferred();   /* (Vulkan: la copia del cuadro anterior, ahora que el juego ya mandó su dibujo) */
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+    gptk_reap_ready();
+#endif
+#endif
     (void)i;
     Session *s = (Session *)session;
     int64_t period = 1000000000LL / g_fps;
@@ -2896,6 +2911,11 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitFrame(XrSession session, const XrFrameWa
     else g_nextFrame += period;
     while (now_ns() < g_nextFrame - 1500000) { gpu_poll(); Sleep(1); }
     while (now_ns() < g_nextFrame) { gpu_poll(); /* espera activa breve */ }
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+    gptk_reap_ready();
+#endif
+#endif
     { int64_t e = now_ns(); g_sumWait += (e - now) / 1e6; g_nWait++; g_waitEnd = e; }
     st->predictedDisplayTime = g_nextFrame + period;
     { static int q; g_frameTimes[q] = st->predictedDisplayTime; q = (q + 1) % 4; }
@@ -2905,7 +2925,13 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrWaitFrame(XrSession session, const XrFrameWa
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL rt_xrBeginFrame(XrSession s, const XrFrameBeginInfo *i) {
-    g_inside = "xrBeginFrame"; (void)s; (void)i; return XR_SUCCESS; }
+    g_inside = "xrBeginFrame"; (void)s; (void)i;
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+    gptk_reap_ready();
+#endif
+#endif
+    return XR_SUCCESS; }
 
 
 #ifdef _WIN32
@@ -2926,10 +2952,6 @@ static ID3D11Resource *sc_image(Swapchain *sc, UINT *sub, D3D11_BOX *box) {
     }
     return (ID3D11Resource *)sc->img[sc->released];
 }
-
-#ifdef VRMIN_GPTK3
-static int g_force_swapchain_copy = -1;
-#endif
 
 /* Para OpenComposite de VRmin (mac/opencomposite): la imagen recién pedida de esta swapchain no se copia; se lee directo
  * de la textura del juego (texture, su subrecurso y el recorte x, y, w, h) al cerrar el cuadro. Devuelve 1 si se puede
@@ -3034,15 +3056,12 @@ __declspec(dllexport) int __cdecl vrmin_image_source(XrSwapchain h, void *textur
     if (!sc || !sc->img[0] || !sc->count) return 0;   /* (solo D3D11) */
     if (sc->src) { ID3D11Texture2D_Release(sc->src); sc->src = NULL; }
 #ifdef VRMIN_GPTK3
-    if (g_force_swapchain_copy < 0) {
-        const char *b = getenv("VRMIN_BACKEND");
-        g_force_swapchain_copy = b && strcmp(b, "d3dmetal") == 0;
-    }
     if (vrmin_source_mode() == 0) {
         vrmin_send_source(-1, texture, sub, x, y, w, hh, 1);
         vrmin_source_commit();
     }
-    if (g_force_swapchain_copy) return 0;
+    /* Direct image source is validated below and falls back to OpenComposite's swapchain copy
+       whenever the texture/rect is not usable, so the same path works for all OpenComposite games. */
 #endif
     if (!texture) return 1;
     ID3D11Texture2D *t = (ID3D11Texture2D *)texture;
@@ -3094,6 +3113,191 @@ static int copy_eyes(Session *s, const XrCompositionLayerProjection *pl, ID3D11T
     }
     return 1;
 }
+
+#ifdef VRMIN_GPTK3
+/* GPTK 3: freeze the eyes into our own staging ring and apply them to the interposer asynchronously.
+   The D3D11 copy and its event query stay on the game thread, but xrEndFrame no longer waits for the GPU:
+   the query is polled without blocking when the runtime is called again for the next frame (WaitFrame/
+   BeginFrame/LocateViews/EndFrame). The image and its pose are stored together in the slot and handed to
+   the interposer only after the GPU copy finished, so the frame/pose pairing is unchanged. */
+typedef void (__attribute__((ms_abi)) *gptk_direct_fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *,
+        void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, const float *, uint64_t, uint32_t);
+typedef void (__attribute__((ms_abi)) *gptk_wait_fn)(void);
+static gptk_direct_fn g_gptkDirectFn;
+static gptk_wait_fn g_gptkWaitFn;
+static int g_gptkDirectTried;
+static ID3D11Device *g_gptkDev;
+static ID3D11Texture2D *g_gptkStage[3];
+static ID3D11Query *g_gptkQ[3];
+static int g_gptkStageW, g_gptkStageH;
+static DXGI_FORMAT g_gptkStageFmt = DXGI_FORMAT_UNKNOWN;
+typedef struct {
+    int pending;
+    ID3D11DeviceContext *ctx;
+    ID3D11Texture2D *stage;
+    uint32_t x[2], y[2], w[2], h[2], pid[2];
+    uint32_t ew, eh;
+    uint64_t displayTime;
+    uint32_t fovk;
+    int flip;
+    float qrot[4];
+} GptkPending;
+static GptkPending g_gptkPend[3];
+static int g_gptkHead, g_gptkCount;
+static DWORD g_gptkThread;
+
+static void gptk_load_direct(void) {
+    if (g_gptkDirectTried) return;
+    g_gptkDirectTried = 1;
+#ifdef _WIN64
+    HANDLE hf = CreateFileA("C:\\questvrbridge\\vrmin_direct.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        char abuf[128] = { 0 }; DWORD rd = 0;
+        if (ReadFile(hf, abuf, sizeof(abuf) - 1, &rd, NULL) && rd) {
+            g_gptkDirectFn = (gptk_direct_fn)(void *)(uintptr_t)strtoull(abuf, NULL, 16);
+            const char *nl = strchr(abuf, '\n');
+            if (nl) g_gptkWaitFn = (gptk_wait_fn)(void *)(uintptr_t)strtoull(nl + 1, NULL, 16);
+        }
+        CloseHandle(hf);
+    }
+#endif
+}
+
+static void gptk_free_slot(int idx) {
+    GptkPending *p = &g_gptkPend[idx];
+    p->pending = 0;
+    if (g_gptkCount > 0) g_gptkCount--;
+    g_gptkHead = (g_gptkHead + 1) % 3;
+}
+
+static void gptk_apply_slot(int idx) {
+    GptkPending *p = &g_gptkPend[idx];
+    if (g_gptkDirectFn && p->stage) {
+        g_gptkDirectFn(p->stage, 0, p->x[0], p->y[0], p->w[0], p->h[0], p->flip, p->pid[0], p->qrot,
+                       p->stage, 0, p->x[1], p->y[1], p->w[1], p->h[1], p->flip, p->pid[1], p->qrot,
+                       p->displayTime, p->fovk);
+    }
+    gptk_free_slot(idx);
+}
+
+static void gptk_reap_ready(void) {
+    if (g_gptkCount <= 0) return;
+    DWORD th = GetCurrentThreadId();
+    if (g_gptkThread && th != g_gptkThread) return;
+    while (g_gptkCount > 0) {
+        int idx = g_gptkHead;
+        GptkPending *p = &g_gptkPend[idx];
+        if (!p->pending) { gptk_free_slot(idx); continue; }
+        ID3D11Query *q = g_gptkQ[idx];
+        if (q && p->ctx) {
+            BOOL done = FALSE;
+            HRESULT hr = ID3D11DeviceContext_GetData(p->ctx, (ID3D11Asynchronous *)q, &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (hr == S_OK && done) { gptk_apply_slot(idx); continue; }
+            break;
+        }
+        /* No event query: at least one runtime call elapsed after Flush. */
+        gptk_apply_slot(idx);
+    }
+}
+
+/* Wait for the oldest pending copy only. A query that is not consumed yet must never be reused:
+   reusing an unfinished event query leaves it permanently uncompleted in D3DMetal. */
+static void gptk_wait_head(void) {
+    if (g_gptkCount <= 0) return;
+    int idx = g_gptkHead;
+    GptkPending *p = &g_gptkPend[idx];
+    if (!p->pending) { gptk_free_slot(idx); return; }
+    ID3D11Query *q = g_gptkQ[idx];
+    if (!q || !p->ctx) { gptk_apply_slot(idx); return; }
+    for (;;) {
+        BOOL done = FALSE;
+        HRESULT hr = ID3D11DeviceContext_GetData(p->ctx, (ID3D11Asynchronous *)q, &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_OK && done) { gptk_apply_slot(idx); return; }
+        Sleep(1);
+    }
+}
+
+static void gptk_drain_pending(void) {
+    if (g_gptkCount <= 0) return;
+    g_gptkThread = GetCurrentThreadId();
+    while (g_gptkCount > 0) {
+        gptk_reap_ready();
+        if (g_gptkCount > 0) gptk_wait_head();
+    }
+}
+
+static int gptk_ensure_stages(Session *s, int ew, int eh, DXGI_FORMAT fmt) {
+    if (g_gptkDev != s->dev) {
+        gptk_drain_pending();
+        for (int k = 0; k < 3; k++) {
+            if (g_gptkQ[k]) { ID3D11Query_Release(g_gptkQ[k]); g_gptkQ[k] = NULL; }
+            if (g_gptkStage[k]) { ID3D11Texture2D_Release(g_gptkStage[k]); g_gptkStage[k] = NULL; }
+        }
+        g_gptkDev = s->dev;
+        g_gptkStageW = 0; g_gptkStageH = 0; g_gptkStageFmt = DXGI_FORMAT_UNKNOWN;
+        g_gptkHead = 0; g_gptkCount = 0; g_gptkThread = 0;
+    }
+    if (!g_gptkStage[0] || g_gptkStageW != ew || g_gptkStageH != eh || g_gptkStageFmt != fmt) {
+        gptk_drain_pending();
+        for (int k = 0; k < 3; k++) { if (g_gptkStage[k]) { ID3D11Texture2D_Release(g_gptkStage[k]); g_gptkStage[k] = NULL; } }
+        D3D11_TEXTURE2D_DESC d; memset(&d, 0, sizeof d);
+        d.Width = ew * 2; d.Height = eh; d.MipLevels = 1; d.ArraySize = 1;
+        d.Format = fmt; d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        for (int k = 0; k < 3; k++)
+            ID3D11Device_CreateTexture2D(s->dev, &d, NULL, &g_gptkStage[k]);
+        g_gptkStageW = ew; g_gptkStageH = eh; g_gptkStageFmt = fmt;
+    }
+    return g_gptkStage[0] != NULL;
+}
+
+/* Returns 1 if the frame was queued for asynchronous apply, 0 if there is no direct apply function (file path). */
+static int gptk_queue_frame(Session *s, const XrCompositionLayerProjection *pl, XrTime displayTime) {
+    gptk_load_direct();
+    if (!g_gptkDirectFn) return 0;
+    Swapchain *sc0 = (Swapchain *)pl->views[0].subImage.swapchain;
+    int ew = pl->views[0].subImage.imageRect.extent.width;
+    int eh = pl->views[0].subImage.imageRect.extent.height;
+    if (ew < 0) ew = -ew;
+    if (eh < 0) eh = -eh;
+    if (!sc0 || ew <= 0 || eh <= 0 || ew > 4096 || eh > 4096) return 0;
+    gptk_reap_ready();
+    if (g_gptkCount >= 3) gptk_wait_head();
+    if (!gptk_ensure_stages(s, ew, eh, sc0->dxgi)) return 0;
+    if (g_gptkWaitFn) g_gptkWaitFn();
+    gptk_reap_ready();
+    if (g_gptkCount >= 3) gptk_wait_head();
+    gptk_reap_ready();
+    int idx = (g_gptkHead + g_gptkCount) % 3;
+    GptkPending *p = &g_gptkPend[idx];
+    memset(p, 0, sizeof *p);
+    if (!g_gptkQ[idx]) {
+        D3D11_QUERY_DESC qd; qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
+        ID3D11Device_CreateQuery(s->dev, &qd, &g_gptkQ[idx]);
+    }
+    if (!copy_eyes(s, pl, g_gptkStage[idx], (uint32_t)ew, (uint32_t)eh, sc0->dxgi)) return 0;
+    ID3D11DeviceContext_Flush(s->ctx);
+    Track trk; memset(&trk, 0, sizeof trk);
+    uint32_t pidNow = pose_track_for_layer(pl, displayTime, &trk);
+    p->ctx = s->ctx; p->stage = g_gptkStage[idx];
+    p->ew = (uint32_t)ew; p->eh = (uint32_t)eh; p->flip = pl->views[0].subImage.imageRect.extent.height < 0;
+    p->displayTime = (uint64_t)displayTime; p->fovk = vrmin_fovk_milli();
+    for (int e = 0; e < 2; e++) {
+        p->x[e] = (uint32_t)e * (uint32_t)ew; p->y[e] = 0;
+        p->w[e] = (uint32_t)ew; p->h[e] = (uint32_t)eh; p->pid[e] = pidNow;
+    }
+    p->qrot[0] = trk.eye[0].orientation.x; p->qrot[1] = trk.eye[0].orientation.y;
+    p->qrot[2] = trk.eye[0].orientation.z; p->qrot[3] = trk.eye[0].orientation.w;
+    if (g_gptkQ[idx]) {
+        ID3D11DeviceContext_End(s->ctx, (ID3D11Asynchronous *)g_gptkQ[idx]);
+        ID3D11DeviceContext_Flush(s->ctx);
+    }
+    p->pending = 1;
+    g_gptkCount++;
+    if (!g_gptkThread) g_gptkThread = GetCurrentThreadId();
+    return 1;
+}
+#endif
 
 #ifdef VRMIN_GPTK3
 /* VRMIN2: publish floating panels (menu/HUD quads) for the macOS interposer.
@@ -4572,6 +4776,11 @@ static void d3d_black_frame(Session *s, const XrCompositionLayerQuad *const *qls
 XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEndInfo *info) {
     Session *s = (Session *)session;
     g_inside = "xrEndFrame";
+#ifdef _WIN32
+#ifdef VRMIN_GPTK3
+    gptk_reap_ready();
+#endif
+#endif
     int hadProj = 0;
     InterlockedExchangeAdd(&g_layers, (LONG)info->layerCount);
     log_layers(info);
@@ -4604,6 +4813,13 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
                 else if (s->gl) gl_readback(s, pl, info->displayTime);
                 else {
 #ifdef VRMIN_GPTK3
+                    gptk_load_direct();
+                    if (g_gptkDirectFn) {
+                        /* Asynchronous freeze: copy + event query are issued here, but the CPU does not
+                           wait for the GPU. The query is polled on the next runtime calls; the image and
+                           its pose stay paired in the pending slot until the GPU copy is complete. */
+                        gptk_queue_frame(s, pl, info->displayTime);
+                    } else {
                     static void *prevSrc[2]; static UINT prevSub[2]; static uint32_t prevPid[2];
                     static uint32_t prevX[2], prevY[2], prevW[2], prevH[2];
                     static int prevFlip[2];
@@ -4711,6 +4927,7 @@ XRAPI_ATTR XrResult XRAPI_CALL rt_xrEndFrame(XrSession session, const XrFrameEnd
                             }
                         }
                         if (!frozen) { prevSrc[0] = NULL; prevSrc[1] = NULL; }
+                    }
                     }
 #endif
                     d3d_remember_views(pl);
