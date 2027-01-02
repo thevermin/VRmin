@@ -194,6 +194,9 @@ struct Bridge {
   bool ready = false;
   // once a second, for VRmin's performance panel
   unsigned frames = 0, unknown = 0;
+  unsigned copied = 0, overwritten = 0, missingPose = 0;
+  double copyMs = 0;
+  uint64_t copyBytes = 0;
   double second = 0, minute = 0;
 
   bool open_map(const char *path) {
@@ -431,11 +434,15 @@ struct Bridge {
     while (slot < 3 && __atomic_load_n(&shm->state[slot], __ATOMIC_ACQUIRE)) slot++;
     if (slot == 3) return false;   // (VRmin Host still has the three: a newer frame will be there when it gives one back)
     uint32_t id = pose_of(stamp);
-    if (!id) { unknown++; return true; }   // (the Quest only shows frames whose pose it knows)
+    if (!id) { unknown++; missingPose++; return true; }   // (the Quest only shows frames whose pose it knows)
     shm->state[slot] = 2;
+    const double began = now();
     memcpy((uint8_t *)shm + 64 + (size_t)slot * slotSize, pixels, bytes);
+    copyMs += (now() - began) * 1000;
+    copyBytes += bytes;
+    ++copied;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    if (sequence && __atomic_load_n(sequence, __ATOMIC_ACQUIRE) != expected) { shm->state[slot] = 0; return false; }   // (rewritten meanwhile)
+    if (sequence && __atomic_load_n(sequence, __ATOMIC_ACQUIRE) != expected) { ++overwritten; shm->state[slot] = 0; return false; }   // (rewritten meanwhile)
     __atomic_store_n(&shm->state[slot], 1, __ATOMIC_RELEASE);
     uint32_t ew = width / 2, eh = height;
     uint8_t p[10] = {(uint8_t)slot, (uint8_t)(id >> 24), (uint8_t)(id >> 16), (uint8_t)(id >> 8), (uint8_t)id, (uint8_t)(format == 28),
@@ -467,9 +474,16 @@ struct Bridge {
     double t = now();
     if (!second) second = minute = t;
     if (t - second < 1) return;
-    char m[96];
-    int n = snprintf(m, sizeof m, "{\"fps\":%.1f,\"hz\":%d}", frames / (t - second), fps);
-    if (control >= 0 && frames) send_packet(control, 7, m, n);
+    char m[512];
+    int n = snprintf(m, sizeof m,
+      "{\"backend\":\"moltenvk\",\"runtime\":\"alyx-arm64\",\"arch\":\"arm64\",\"fps\":%.1f,\"hz\":%d,"
+      "\"bridgeCopies\":%u,\"bridgeCopyMs\":%.4f,\"bridgeBytes\":%llu,\"bridgeOverwrites\":%u,\"missingPose\":%u}",
+      frames / (t - second), fps, copied, copyMs, (unsigned long long)copyBytes, overwritten, missingPose);
+    if (control >= 0 && (frames || copied || missingPose) && n > 0 && n < (int)sizeof m)
+      send_packet(control, 7, m, n);
+    copied = overwritten = missingPose = 0;
+    copyMs = 0;
+    copyBytes = 0;
     if (t - minute >= 10) { printf("%.0f frames/s · without a known pose: %u\n", frames / (t - second), unknown); minute = t; }
     frames = 0; second = t;
   }

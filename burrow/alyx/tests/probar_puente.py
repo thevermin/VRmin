@@ -49,6 +49,8 @@ class Host:
         except ConnectionResetError:   # (the bridge closed with something still on its way)
             pass
 
+    stats = None
+
     def serve(self, s):
         file, slot, shm = s.makefile("rb"), 0, None
         s.sendall(b'{"type":"config","eye":512,"fps":60}\n')   # (everybody's settings, before knowing the game)
@@ -70,6 +72,8 @@ class Host:
                 assert struct.unpack("<i", shm[32 + i * 4:36 + i * 4])[0] == 1
                 self.frames.append((pose, rgba, ew, eh, bytes(shm[64 + i * slot:64 + i * slot + ew * 2 * eh * 4])))
                 shm[32 + i * 4:36 + i * 4] = bytes(4)
+            elif kind == 7:
+                self.stats = json.loads(body[1:])
             elif kind == 14:
                 self.haptics.append(json.loads(body[1:]))
 
@@ -162,7 +166,7 @@ def check(tmp, session, host):
     speed = struct.unpack("<3f", h[220:232])
     assert abs(speed[0] - 2) < .15, speed   # (2 cm in 10 ms, and a little from turning)
     stamp = struct.unpack("<d", h[244:252])[0]
-    assert abs(stamp - time.monotonic()) < 5
+    assert abs(stamp - time.clock_gettime(time.CLOCK_MONOTONIC)) < 5
     tangents = struct.unpack("<8f", h[252:284])
     assert all(abs(a - b * .9) < 1e-5 for a, b in zip(tangents, (-1.2, .9, -1.1, 1.0) * 2))
     assert tuple(h[284:287]) == (128, 128, 1) and h[311] == 1
@@ -190,6 +194,10 @@ def check(tmp, session, host):
         wait(f"frame {n}", lambda: host.frames[-1][4][:1] == bytes([n]))
     draw(41, (41, 0, 0, 255), stamp, W * 4)   # (a bigger image: another shared file)
     wait("a bigger frame", lambda: host.frames[-1][2] == W * 2 and host.frames[-1][4][:1] == bytes([41]))
+    stats = wait("bridge diagnostics", lambda: host.stats)
+    assert stats["runtime"] == "alyx-arm64" and stats["backend"] == "moltenvk"
+    assert stats["bridgeCopies"] > 0 and stats["bridgeCopyMs"] >= 0
+    assert stats["bridgeBytes"] >= W * H * 4 * stats["bridgeCopies"]
     # The loading room takes the place of the game's image, and gives it back
     assert (session / "carga").exists()
     (tmp / "cargando").write_text("L")
