@@ -18,9 +18,9 @@ int main(int, char **v) {
   printf("game: handles %d %d %d %d %d\n", in->GetActionSetHandle("/actions/main", &set), in->GetActionHandle("/actions/main/in/fire", &fire),
          in->GetActionHandle("/actions/main/in/move", &move), in->GetActionHandle("/actions/main/in/hand", &hand), in->GetActionHandle("/actions/main/out/buzz", &buzz));
   VRActiveActionSet_t active = {set, k_ulInvalidInputValueHandle, 0, 0, 0};
-  int was = -1, n = atoi(v[3]) * 90;
+  int events = 0, was = -1, n = atoi(v[3]) * 90;
   for (int i = 0; i < n; i++, usleep(11111)) {
-    VREvent_t ev; while (VRSystem()->PollNextEvent(&ev, sizeof ev)) printf("game: event %s\n", VRSystem()->GetEventTypeNameFromEnum((EVREventType)ev.eventType));
+    VREvent_t ev; while (VRSystem()->PollNextEvent(&ev, sizeof ev)) events++;
     EVRInputError u = in->UpdateActionState(&active, sizeof active, 1);
     InputDigitalActionData_t d = {}; InputAnalogActionData_t a = {}; InputPoseActionData_t p = {};
     EVRInputError de = in->GetDigitalActionData(fire, &d, sizeof d, 0), ae = in->GetAnalogActionData(move, &a, sizeof a, 0);
@@ -31,6 +31,7 @@ int main(int, char **v) {
              p.pose.mDeviceToAbsoluteTracking.m[0][3], p.pose.mDeviceToAbsoluteTracking.m[1][3], p.pose.mDeviceToAbsoluteTracking.m[2][3]); }
     if (i % 200 == 100) printf("game: buzz %d\n", in->TriggerHapticVibrationAction(buzz, 0, .1f, 80, .5f, 0));
   }
+  printf("game: %d events\n", events);
   VR_Shutdown();
   puts("game: bye");
 }

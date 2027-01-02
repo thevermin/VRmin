@@ -14,6 +14,11 @@
 #include <ctime>
 #include <thread>
 using namespace vr;
+#ifdef VRMIN_HOST   // (in svr_host: a thread of ours that goes into code for Linux)
+extern "C" void kl_thread_init(void);
+#else
+static void kl_thread_init() {}
+#endif
 
 // ---- the bridge's file (see puente.cpp) ----
 #pragma pack(push, 1)
@@ -121,7 +126,7 @@ struct Controller : Device {
     P->SetStringProperty(c, Prop_TrackingSystemName_String, "oculus");
     P->SetStringProperty(c, Prop_RenderModelName_String, left ? "oculus_quest2_controller_left" : "oculus_quest2_controller_right");
     P->SetStringProperty(c, Prop_ControllerType_String, "oculus_touch");
-    P->SetStringProperty(c, Prop_InputProfilePath_String, "{vrmin}/input/touch_profile.json");
+    P->SetStringProperty(c, Prop_InputProfilePath_String, "{oculus}/input/touch_profile.json");
     P->SetInt32Property(c, Prop_ControllerRoleHint_Int32, left ? TrackedControllerRole_LeftHand : TrackedControllerRole_RightHand);
     P->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, 2);
     auto *in = VRDriverInput();
@@ -184,6 +189,7 @@ struct Driver : IServerTrackedDeviceProvider {
     return VRInitError_None;
   }
   void follow() {
+    kl_thread_init();
     int32_t seen = 0;
     for (; !quit; usleep(1000)) {
       int32_t s = __atomic_load_n((int32_t *)(g_map + 20), __ATOMIC_ACQUIRE);

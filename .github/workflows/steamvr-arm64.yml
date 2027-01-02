@@ -10,3 +10,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq libsdl2-2.0-0 libpulse0 libgl1 libegl1 libx11-xcb1 strace >/dev/null
       - run: bash burrow/steamvr/linux.sh "$RUNNER_TEMP/svr"
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "${{ runner.temp }}/svr/alyx", key: "alyx-${{ hashFiles('burrow/alyx/build.sh', 'burrow/alyx/COMMIT') }}" }
+      - run: bash burrow/alyx/build.sh "$RUNNER_TEMP/svr/alyx" "$RUNNER_TEMP/out" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+      - run: bash burrow/steamvr/mac.sh "$RUNNER_TEMP/svr"
