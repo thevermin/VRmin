@@ -1,8 +1,9 @@
 #pragma once
 #include "nieve.h"
-// Cada copo es un punto redondo que siempre mira al ojo. Su lugar sale de una cuenta con la hora del agua, igual para los dos
+// Cada copo es un cristal de seis puntas que gira y se da vuelta mientras cae; de lejos, un punto. Al tocar el agua deja un
+// anillo que se abre y se apaga. Su lugar sale de una cuenta con la hora del agua, igual para los dos
 // ojos y sin nada guardado: caen en una caja de 20 m alrededor tuyo que se repite, quietos respecto del lago al moverte. El
-// bote los tapa (ya escribió su profundidad) y en el agua se apagan. Ninguno a menos de 2 m: con los ojos dibujados por turno
+// bote los tapa (ya escribió su profundidad). Ninguno a menos de 2 m: con los ojos dibujados por turno
 // (calm_room.h), uno muy cerca se vería doble.
 static void renderSnow(App &app,const XrView &view) {
     constexpr int FLAKES=1600;
@@ -21,28 +22,46 @@ uniform float amount;
 out vec2 at;
 out highp vec3 way;
 out float seen;
+flat out vec4 shape;   // dónde salen las dos ramas y cuánto miden; cuánto se ve el dibujo; su borde, en partes del copo
+flat out float ring;   // 0: un copo; más: el anillo en el agua, cuán abierto
 highp float hash(highp float n) { return fract(sin(n*12.9898+4.1)*43758.5453); }
 void main() {
-    const float side=20.,tall=7.,water=-.22;
+    const float side=20.,tall=7.,water=-.22,under=.6;   // (under: lo que «baja» después de tocar el agua, mientras dura el anillo)
     highp float n=float(gl_InstanceID);
     vec4 k=vec4(hash(n),hash(n+1000.),hash(n+2000.),hash(n+3000.));
     // Vueltas enteras en los 96 s del reloj del agua: al volver a cero no hay salto.
     float turns=5.+floor(k.w*4.);
-    highp vec3 p=vec3(k.x*side+side*time,k.y*tall-tall*turns*time,k.z*side);
-    highp vec2 sway=6.2831853*(time*vec2(14.+floor(k.x*9.),9.+floor(k.y*6.))+k.zw);
-    p.xz+=sin(sway)*(.08+.12*k.y);
+    highp float y=mod(k.y*tall-(tall+under)*turns*time,tall+under)-under, age=max(-y,0.)/under;
+    highp float t=time-age*under/((tall+under)*turns);   // (el anillo queda donde cayó el copo)
+    highp vec3 p=vec3(k.x*side+side*t,water+max(y,.004),k.z*side);
+    highp vec2 sway=6.2831853*(t*vec2(14.+floor(k.x*9.),9.+floor(k.y*6.))+k.zw);
+    p.xz+=sin(sway)*(.10+.16*k.y);
     p.xz=eye.xz+mod(p.xz-eye.xz,side)-.5*side;
-    p.y=water+mod(p.y,tall);
     way=p-eye;
     float far=length(way),flat_=length(way.xz);
-    seen=smoothstep(2.,3.,far)*(1.-smoothstep(7.5,10.,flat_))*smoothstep(water,water+.25,p.y)*(1.-smoothstep(5.4,6.7,p.y));
+    seen=smoothstep(2.,3.,far)*(1.-smoothstep(7.5,10.,flat_))*(1.-smoothstep(5.4,6.7,p.y));
     seen*=clamp((amount-n/1600.)*12.,0.,1.);
     gl_Position=vp*vec4(p,1.);
-    // Un copo lejano nunca es más chico que un punto: se vuelve más tenue en vez de titilar.
-    float size=.007+.008*k.w*k.w,least=1.3*pixel.y*gl_Position.w/lens.y,shown=max(size,least);
-    seen*=size/shown;
     at=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;
-    gl_Position.xy+=at*shown*1.5*lens;
+    float dot_=pixel.y*gl_Position.w/lens.y;   // (medio píxel, en metros, a esa distancia)
+    ring=age;
+    if(age>0.) {
+        float wide=.03+.17*sqrt(age);
+        gl_Position=vp*vec4(p+vec3(at.x,0.,at.y)*wide,1.);
+        seen*=.45*(1.-age)*(1.-age);
+        shape=vec4(0.,0.,0.,clamp(3.*dot_*far/(1.8*wide),.06,.6));
+    } else {
+        // Un copo lejano nunca es más chico que un punto: se vuelve más tenue en vez de titilar. Pocos son grandes
+        float big=hash(n+4000.); big*=big;
+        float size=.008+.026*big*big,least=1.3*dot_,shown=max(size,least);
+        // Gira sobre sí mismo y se da vuelta: de canto se afina, y de frente brilla un instante
+        highp float spin=6.2831853*(k.x+time*(floor(k.z*17.)-8.)),turn=6.2831853*(k.z+time*(10.+floor(k.y*14.)));
+        float drawn=smoothstep(3.,7.,shown/dot_),face=mix(1.,.30+.70*abs(cos(turn)),drawn);
+        seen*=min(1.,size/shown*1.3)*(1.+.5*drawn*pow(abs(cos(turn)),12.));
+        vec2 q=at*vec2(1.,face); float s=sin(spin),c=cos(spin);
+        gl_Position.xy+=vec2(c*q.x-s*q.y,s*q.x+c*q.y)*shown*1.5*lens;
+        shape=vec4(.34+.16*k.x,.24+.16*k.y,drawn,1.4*dot_/shown/1.5);
+    }
     if(seen<=.01) gl_Position=vec4(2.,2.,2.,1.);
 })";
         const char *fs=R"(#version 300 es
@@ -50,14 +69,28 @@ precision mediump float;
 in vec2 at;
 in highp vec3 way;
 in float seen;
+flat in vec4 shape;
+flat in float ring;
 uniform vec3 light;
 uniform highp vec4 aperture;
 uniform bool linearOutput;
 out vec4 color;
 void main() {
     if(dot(normalize(way),aperture.xyz)<aperture.w) discard;
-    float a=seen*smoothstep(1.,.15,dot(at,at));
-    color=vec4(linearOutput ? light*light : light,.9*a);
+    float r=dot(at,at),a=smoothstep(1.,.15,r);
+    if(ring>0.) a=smoothstep(shape.w,0.,abs(sqrt(r)-.72));
+    else if(shape.z>0.) {   // una de las seis puntas (las otras son su reflejo): el brazo, dos ramas y el centro
+        vec2 p=abs(at);
+        if(p.y>p.x*.5773503) p=vec2(.5*p.x+.8660254*p.y,abs(.8660254*p.x-.5*p.y));
+        float e=shape.w,b=.045;
+        float arm=max(p.y-b*(1.3-p.x),p.x-.94);
+        vec2 f=vec2(p.x-shape.x,p.x-shape.x-.27);
+        vec2 side=max(abs(f*.8660254-p.y*.5)-b*.8,vec2(p.y*1.1547)-shape.y*vec2(1.,.68));
+        float heart=abs(p.x-.17)-b;
+        float line=min(min(arm,heart),min(side.x,side.y));
+        a=mix(a,min(1.,smoothstep(e,-e*.4,line)+.22*(1.-r)*(1.-r)*step(r,1.)),shape.z);
+    }
+    color=vec4(linearOutput ? light*light : light,min(.95*a*seen,1.));
 })";
         GLuint v=compileShader(GL_VERTEX_SHADER,vs),f=compileShader(GL_FRAGMENT_SHADER,fs);
         prog=glCreateProgram(); glAttachShader(prog,v); glAttachShader(prog,f); glLinkProgram(prog); glDeleteShader(v); glDeleteShader(f);
