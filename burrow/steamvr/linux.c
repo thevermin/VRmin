@@ -140,10 +140,12 @@ static long futex(uint32_t *word, int operation, uint32_t value, const struct ti
     return r >= 0 ? 0 : fail(r == -EFAULT ? EAGAIN : -r);
 }
 // The list of locks a thread holds, that Linux reads if it dies. Here nobody reads it, but each one has to have its own.
+// (glibc keeps, right before it, the last of the list: SteamVR adds its own locks there and checks both ends)
 struct robust { void *next; long offset; void *pending; };
 static long l_syscall(long n, long a, long b, long c, long d, long e, long f) {
-    static _Thread_local struct robust mine, *list;
-    if (!list) { mine.next = &mine; mine.offset = -32; list = &mine; }   // (-32: where the lock is from its entry, in glibc)
+    static _Thread_local struct { void *last; struct robust list; } mine;
+    static _Thread_local struct robust *list;
+    if (!list) { list = &mine.list; list->next = mine.last = list; list->offset = -32; }   // (-32: where the lock is from its entry, in glibc)
     if (n == 98) return futex((uint32_t *)a, (int)b, (uint32_t)c, (const struct timespec *)d);
     if (n == 99) { list = (struct robust *)a; return 0; }
     if (n == 100) { *(struct robust **)b = list; *(size_t *)c = sizeof *list; return 0; }
