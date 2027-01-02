@@ -11,8 +11,7 @@ jobs:
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq libsdl2-2.0-0 libpulse0 libgl1 libegl1 libx11-xcb1 strace >/dev/null
       - run: bash burrow/steamvr/linux.sh "$RUNNER_TEMP/svr"
   mac:
-    runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-14] } }
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

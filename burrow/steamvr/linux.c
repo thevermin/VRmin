@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static void *(*g_below)(const char *), *(*g_extra)(const char *);
@@ -50,7 +51,7 @@ static int l_connect(int fd, const void *a, unsigned n) {
     struct sockaddr_un u;
     if (!local_address(&u, a, n)) { BELOW(int, "connect", int, const void *, unsigned); return real(fd, a, n); }
     int r = connect(fd, (struct sockaddr *)&u, sizeof u);
-    if (r != 0) errno = 111;   // (Linux's «refused»: nobody has that name yet)
+    if (r != 0) errno = ECONNREFUSED;   // (what Linux says when nobody has that name yet)
     return r;
 }
 static int l_bind(int fd, const void *a, unsigned n) {
@@ -59,7 +60,7 @@ static int l_bind(int fd, const void *a, unsigned n) {
     // (Linux forgets the name with its process; a file stays)
     int s = socket(AF_UNIX, SOCK_STREAM, 0), busy = connect(s, (struct sockaddr *)&u, sizeof u) == 0;
     close(s);
-    if (busy) { errno = 98; return -1; }
+    if (busy) { errno = EADDRINUSE; return -1; }
     unlink(u.sun_path);
     return bind(fd, (struct sockaddr *)&u, sizeof u);
 }
@@ -94,7 +95,7 @@ static void *l_fopen(const char *path, const char *mode) {
     char what[16] = "", text[256], name[2 * MAXCOMLEN] = "";
     if (path && sscanf(path, "/proc/%d/%15s", &pid, what) == 2 && pid > 0 && (!strcmp(what, "comm") || !strcmp(what, "stat"))) {
         struct proc_bsdinfo info;
-        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) { errno = 2; return NULL; }
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) { errno = ENOENT; return NULL; }
         snprintf(name, sizeof name, "%.15s", info.pbi_name[0] ? info.pbi_name : info.pbi_comm);
         if (*what == 'c') snprintf(text, sizeof text, "%s\n", name);
         else snprintf(text, sizeof text, "%d (%s) S %u %u 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %llu 0 0\n", pid, name, info.pbi_ppid, info.pbi_pgid,
@@ -107,14 +108,73 @@ static void *l_fopen(const char *path, const char *mode) {
     return real(path, mode);
 }
 
+// ---- locks shared between processes: Linux's futex, with the one macOS has for its own ----
+extern int __ulock_wait(uint32_t operation, void *address, uint64_t value, uint32_t microseconds);
+extern int __ulock_wake(uint32_t operation, void *address, uint64_t value);
+extern void kl_errno_set(int);
+enum { SHARED = 3, NO_ERRNO = 0x01000000, WAKE_ALL = 0x100 };   // (UL_COMPARE_AND_WAIT_SHARED, ULF_NO_ERRNO, ULF_WAKE_ALL)
+static long fail(int e) { kl_errno_set(e); return -1; }
+static long futex(uint32_t *word, int operation, uint32_t value, const struct timespec *time) {
+    const int what = operation & 127;
+    if (what == 1 || what == 10) {   // wake
+        int woken = 0;
+        if (value > 1) return __ulock_wake(SHARED | NO_ERRNO | WAKE_ALL, word, 0) >= 0;
+        for (;;) { int r = __ulock_wake(SHARED | NO_ERRNO, word, 0); if (r == -EINTR) continue; woken = r >= 0; break; }
+        return woken;
+    }
+    if (what != 0 && what != 9) {
+        fprintf(stderr, "  [svr] futex operation %d\n", operation);
+        return fail(ENOSYS);
+    }
+    int64_t us = 0;   // (0: without end)
+    if (time) {
+        us = time->tv_sec * 1000000ll + (time->tv_nsec + 999) / 1000;
+        if (what == 9) {   // (an hour of the clock, not a span)
+            struct timespec now;
+            clock_gettime(operation & 256 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+            us -= now.tv_sec * 1000000ll + now.tv_nsec / 1000;
+        }
+        if (us <= 0) return fail(__atomic_load_n(word, __ATOMIC_ACQUIRE) == value ? ETIMEDOUT : EAGAIN);
+    }
+    if (__atomic_load_n(word, __ATOMIC_ACQUIRE) != value) return fail(EAGAIN);
+    int r = __ulock_wait(SHARED | NO_ERRNO, word, value, us > 0xffffffffll ? 0xffffffffu : (uint32_t)us);
+    return r >= 0 ? 0 : fail(r == -EFAULT ? EAGAIN : -r);
+}
+// The list of locks a thread holds, that Linux reads if it dies. Here nobody reads it, but each one has to have its own.
+struct robust { void *next; long offset; void *pending; };
+static long l_syscall(long n, long a, long b, long c, long d, long e, long f) {
+    static _Thread_local struct robust mine, *list;
+    if (!list) { mine.next = &mine; mine.offset = -32; list = &mine; }   // (-32: where the lock is from its entry, in glibc)
+    if (n == 98) return futex((uint32_t *)a, (int)b, (uint32_t)c, (const struct timespec *)d);
+    if (n == 99) { list = (struct robust *)a; return 0; }
+    if (n == 100) { *(struct robust **)b = list; *(size_t *)c = sizeof *list; return 0; }
+    BELOW(long, "syscall", long, long, long, long, long, long, long);
+    return real(n, a, b, c, d, e, f);
+}
+
+// Its libraries, by their whole path (Klepton gives the name alone, and SteamVR finds its folder with this)
+static char g_libraries[PATH_MAX];
+static int l_dladdr(const void *address, void *info) {
+    BELOW(int, "dladdr", const void *, void *);
+    int r = real(address, info);
+    const char **name = (const char **)info;
+    if (r && *name && !strchr(*name, '/')) {
+        static _Thread_local char path[PATH_MAX];
+        char link[PATH_MAX];
+        snprintf(link, sizeof link, "%s/%s", g_libraries, *name);
+        if (realpath(link, path)) *name = path;
+    }
+    return r;
+}
+
 // ---- programs for Linux that it would open (its compositor, its monitor, scripts): none here ----
 static int l_fork(void) {
     static int said;
     if (!said++) fprintf(stderr, "  [svr] it wanted to open another program\n");
-    errno = 11;
+    errno = EAGAIN;
     return -1;
 }
-static void *l_popen(const char *command, const char *mode) { (void)mode; fprintf(stderr, "  [svr] popen(%s)\n", command); errno = 12; return NULL; }
+static void *l_popen(const char *command, const char *mode) { (void)mode; fprintf(stderr, "  [svr] popen(%s)\n", command); errno = ENOMEM; return NULL; }
 
 // Sound, windows, D-Bus: what this server does with them has no use here
 static long nothing(const char *name) { (void)name; return 0; }
@@ -129,7 +189,7 @@ static void *lookup(const char *name) {
         static const struct { const char *name; void *fn; } table[] = {
             {"socket", (void *)l_socket}, {"connect", (void *)l_connect}, {"bind", (void *)l_bind}, {"getsockopt", (void *)l_getsockopt}, {"shm_open", (void *)l_shm_open},
             {"shm_unlink", (void *)l_shm_unlink}, {"fopen", (void *)l_fopen}, {"fopen64", (void *)l_fopen}, {"fork", (void *)l_fork}, {"popen", (void *)l_popen},
-            {"getdelim", (void *)l_getdelim}, {"mkdtemp", (void *)mkdtemp}, {"floorf", (void *)floorf}, {"ceilf", (void *)ceilf}};
+            {"syscall", (void *)l_syscall}, {"dladdr", (void *)l_dladdr}, {"getdelim", (void *)l_getdelim}, {"mkdtemp", (void *)mkdtemp}, {"floorf", (void *)floorf}, {"ceilf", (void *)ceilf}};
         for (size_t i = 0; i < sizeof table / sizeof *table; i++) if (!strcmp(name, table[i].name)) return table[i].fn;
         static const char *const none[] = {"SDL_", "pa_", "sd_", "dbus_", "XOpen", "XClose", "XFree", "XGet", "XIntern", "glX", "egl", "gl"};
         for (size_t i = 0; i < sizeof none / sizeof *none; i++)
@@ -138,7 +198,7 @@ static void *lookup(const char *name) {
     }
     return g_below ? g_below(name) : NULL;
 }
-void linux_install(void *(*extra)(const char *)) { g_extra = extra; g_below = kl_shim_override; kl_shim_override = lookup; }
+void linux_install(const char *libraries, void *(*extra)(const char *)) { snprintf(g_libraries, sizeof g_libraries, "%s", libraries); g_extra = extra; g_below = kl_shim_override; kl_shim_override = lookup; }
 void linux_remove(void) { kl_shim_override = g_below; }
 
 void linux_report(kl_image *img) {

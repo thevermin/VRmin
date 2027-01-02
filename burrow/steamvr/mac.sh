@@ -18,6 +18,7 @@ sys.path.insert(0, sys.argv[1]); import alyx
 alyx.BASE.mkdir(parents=True, exist_ok=True)
 skip=("libSDL2","libpulse","libsystemd","libX11","libdbus","libGL","libEGL")
 d=alyx.get_libraries(); alyx.link_libraries(Path(sys.argv[3]), [Path(sys.argv[2]), d])
+Path(sys.argv[3], "vrserver").symlink_to(Path(sys.argv[2], "vrserver"))
 for f in Path(sys.argv[3]).iterdir():
     if f.name.startswith(skip): f.unlink()
 P

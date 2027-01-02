@@ -1,12 +1,15 @@
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <string>
 extern "C" {
 #include "klepton.h"
 }
 #include "linux.h"
 #include "client.h"
 vr::IVRClientCore *svr_core(const char *vrclient) {
-  linux_install(nullptr);
+  const char *name = strrchr(vrclient, '/');
+  linux_install(std::string(vrclient, name ? name - vrclient : 0).c_str(), nullptr);
   kl_image *img = kl_load_recursive(vrclient);
   linux_remove();   // (only for what this library asks: the rest of the game has its own answers)
   if (!img) { fprintf(stderr, "  [svr] %s: %s\n", vrclient, kl_error()); return nullptr; }

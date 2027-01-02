@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
     g_argv = argv + 3; g_argc = argc - 3; g_argv[0] = exe;
     setenv("KL_TLS_REWRITE_FORCE", "1", 0);
     kl_glibc_install(exe);
-    linux_install(extra);
+    linux_install(libs, extra);
     kl_glibc_set_exe_path(exe);
     kl_glibc_set_cmdline(g_argc, g_argv);
     kl_set_library_path(libs);
