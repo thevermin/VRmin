@@ -59,6 +59,7 @@ class Alyx(unittest.TestCase):
         (ours / "svr_host").write_text(SERVER % str(self.served))
         (ours / "unzstd").write_text("#!/bin/sh\nexec cat\n")
         (ours / "unzstd").chmod(0o755)
+        (a.RES / "steamvr_editor.js").write_text("x")
         (ours / "prepare_native_ui.py").write_text("def prepare(game, root): (root / 'menu').write_text('x')")
         (ours / "vr_fidelity_levels_override.csv").write_text("x")
         for name in ("install_cache.py", "manage_cache.py", "merge_recordings.py"):
@@ -159,8 +160,8 @@ class Alyx(unittest.TestCase):
                          "resources/webinterface/dashboard/controllerbinding.html", "resources/rendermodels/vr_glove/x.obj",
                          "resources/rendermodels/oculus_quest2_controller_left/x.json"):
                 info = tarfile.TarInfo("opt/steamvr/" + name)
-                info.size = len(ELF)
-                tar.addfile(info, io.BytesIO(ELF))
+                info.size = 64 if name.endswith("vrserver") or name.endswith(".so") else 6
+                tar.addfile(info, io.BytesIO((ELF + bytes(64))[:64] if info.size == 64 else b"<head>"))
         data = file.getvalue()
         answer = io.BytesIO(data[:-2000] if broken else data)
         answer.headers = {"Content-Length": str(len(data))}
@@ -180,10 +181,13 @@ class Alyx(unittest.TestCase):
         self.assertEqual({str(p.relative_to(place)) for p in place.rglob("*") if p.is_file()},
                          {"bin/linuxarm64/vrserver", "bin/linuxarm64/vrclient.so", "drivers/oculus/resources/input/touch_profile.json", "version.txt",
                           "resources/webinterface/dashboard/controllerbinding.html", "resources/rendermodels/oculus_quest2_controller_left/x.json"})
+        page = place / "resources/webinterface/dashboard/controllerbinding.html"
+        page.write_text("<html><head><title>x")
         mine = self.a.set_up_steamvr(place, self.libraries)
         settings = mine / "config/steamvr.vrsettings"
         settings.write_text(json.dumps({"steamvr": {"forcedDriver": "otro", "mine": 1}, "input": {"x": 2}}))
         self.a.set_up_steamvr(place, self.libraries)   # (what the player changed stays)
+        self.assertEqual(page.read_text(), '<html><head><script src="vrmin.js"></script><title>x')
         now = json.loads(settings.read_text())
         self.assertEqual((now["steamvr"]["forcedDriver"], now["steamvr"]["mine"], now["input"]), ("vrmin", 1, {"x": 2}))
         self.assertEqual({p.name for p in (mine / "lib").iterdir()}, {"vrserver", "vrclient.so", "libz.so", "libz.so.1", "libz.so.1.3.1"})

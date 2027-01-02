@@ -253,6 +253,11 @@ def get_steamvr():
 def set_up_steamvr(steamvr, libraries):
     """BASE/steamvr-mio: what is ours and stays when SteamVR changes: its settings, the player's bindings, VRmin's driver."""
     mine = BASE / "steamvr-mio"
+    page = steamvr / "resources/webinterface/dashboard/controllerbinding.html"   # (so that it opens in any browser)
+    shutil.copyfile(RES / "steamvr_editor.js", page.with_name("vrmin.js"))
+    text = page.read_text()
+    if "vrmin.js" not in text:
+        page.write_text(text.replace("<head>", '<head><script src="vrmin.js"></script>', 1))
     for folder in ("config", "log", "home", "vrmin/bin/linuxarm64"):
         (mine / folder).mkdir(parents=True, exist_ok=True)
     (mine / "vrmin/driver.vrdrivermanifest").write_text(json.dumps(

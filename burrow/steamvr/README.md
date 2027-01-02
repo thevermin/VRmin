@@ -12,6 +12,10 @@ it runs in a Mac process, without a virtual machine and without Windows: 32 MB o
   Where the hands are and their fingers still come from the loader, tied to the frame being drawn.
 - The image doesn't go through SteamVR (its compositor is made for the Steam Frame's screen), so its menu isn't in the headset.
 
+The editor of controllers is SteamVR's own page, which the Host opens in the browser. `mac/app/recursos/steamvr_editor.js`
+gives it what it expects from SteamVR's browser, and keeps each change in a file instead of on Steam's Workshop. Without
+Steam, the community's bindings aren't there.
+
 Nothing of Valve's is in this repository: `mac/app/recursos/alyx.py` downloads the package from Valve and keeps what the
 server uses.
 

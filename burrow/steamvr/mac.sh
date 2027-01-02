@@ -3,7 +3,7 @@
 # (built with SVR_TESTS=1, that also makes the made-up game)
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$1"; cd "$1"; W="$PWD"; bin="$2"; game="$W/alyx/VeRantyx/NativeARM/build/host/svr_game"
-mkdir -p app; cp "$here/../../mac/app/recursos/"*.py app/; rm -rf app/alyx; cp -R "$bin" app/alyx
+mkdir -p app; cp "$here/../../mac/app/recursos/"{*.py,steamvr_editor.js} app/; rm -rf app/alyx; cp -R "$bin" app/alyx
 QVB_DATA="$W/datos" python3 - <<'P' || exit 1
 import sys; sys.path.insert(0, "app"); import alyx
 alyx.BASE.mkdir(parents=True, exist_ok=True)
