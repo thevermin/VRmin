@@ -38,7 +38,7 @@ MIRROR = "https://deb.debian.org/debian/"
 PACKAGES = ("libstdc++6 libgcc-s1 libogg0 libatomic1 libpcre2-8-0 libffi8 libmount1 libblkid1 libselinux1 libglib2.0-0t64 "
             "libpng16-16t64 libssl3t64 libudev1 libexpat1 libzstd1 libuuid1 libbz2-1.0 libdrm2 libbrotli1 libfribidi0 "
             "libpango-1.0-0 libfontconfig1 zlib1g libicu76").split()
-# The Steam Frame's SteamVR, as Valve publishes it (647 MB; about 90 MB of it are used)
+# The Steam Frame's SteamVR, as Valve publishes it (647 MB; 173 MB of it are used)
 STEAMVR = ("https://steamdeck-packages.steamos.cloud/archlinux-deckard-hotfixes/deckard-steamvr-rel-r27305959%2B11117191-1-aarch64.pkg.tar.zst",
            "a4244a0f2f6883c44d60ad4a599923032a51cbcebe0b42895a9bebdf53b29661")
 # Quest 3, for the game's first start if the headset isn't on yet (tangents: left, right, down and up of each eye)
