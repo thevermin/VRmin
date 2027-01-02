@@ -111,9 +111,8 @@ static void *l_fopen(const char *path, const char *mode) {
 // ---- locks shared between processes: Linux's futex, with the one macOS has for its own ----
 extern int __ulock_wait(uint32_t operation, void *address, uint64_t value, uint32_t microseconds);
 extern int __ulock_wake(uint32_t operation, void *address, uint64_t value);
-extern void kl_errno_set(int);
 enum { SHARED = 3, NO_ERRNO = 0x01000000, WAKE_ALL = 0x100 };   // (UL_COMPARE_AND_WAIT_SHARED, ULF_NO_ERRNO, ULF_WAKE_ALL)
-static long fail(int e) { kl_errno_set(e); return -1; }
+static long fail(int e) { errno = e; return -1; }
 static long futex(uint32_t *word, int operation, uint32_t value, const struct timespec *time) {
     const int what = operation & 127;
     if (what == 1 || what == 10) {   // wake
