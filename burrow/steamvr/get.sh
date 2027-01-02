@@ -7,4 +7,4 @@ name=$(curl -fsSL "$base/" | grep -oE 'deckard-steamvr-rel-r[0-9]+[^"<>]*-aarch6
 echo "package: $name"
 curl -fsSL "$base/$name" -o pkg.tar.zst; sha256sum pkg.tar.zst 2>/dev/null || shasum -a 256 pkg.tar.zst
 zstd -dc pkg.tar.zst | tar xf - ; rm pkg.tar.zst
-mv "$(dirname "$(find . -type d -path '*steamvr*/bin' | head -1)")" steamvr
+mv "$(find . -type f -name vrserver -path '*/linuxarm64/*' | head -1 | sed 's#/bin/linuxarm64/vrserver##')" steamvr
