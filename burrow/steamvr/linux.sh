@@ -27,6 +27,10 @@ for app in "" 546560; do
   echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app timeout 60 ./game "$here/tests/actions.json" 1 20 > game.out 2>&1 & g=$!
   sleep 6; [ -n "$app" ] && (cd web && LD_LIBRARY_PATH= timeout 60 node editor.mjs "http://127.0.0.1:27062/dashboard/controllerbinding.html"); wait $g; grep "game:" game.out | grep -v "fire 0/1" | head -12
 done
+cd "$svr/resources/webinterface/dashboard"; ls -la *.html *.js | awk '{print $5,$9}' | head -30
+grep -oE ".{160}VRPathProperties.{60}" controllerbindingui.js libraries/*.js *.js 2>/dev/null | head -4
+echo "-- VRHTML"; cat *.js | grep -oE "VRHTML[?.]*\.?[A-Za-z_]+(\.[A-Za-z_]+)?" | sort | uniq -c | sort -rn | head -70
+grep -oE ".{80}window\.VRHTML.{80}|.{60}typeof VRHTML.{60}" *.js | head -6; cd - >/dev/null
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -1; (ss -ltnp; ss -lxp) | grep -i "vr\|2706"
 ps -eo pid,rss,pcpu,args | grep vrserver | grep -v grep; find home/config -type f | head -40; du -sh "$svr"/* "$svr"/resources/* | sort -h | tail -30; cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
 kill -INT $server $poses 2>/dev/null; pkill -INT vrserver
