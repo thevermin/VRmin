@@ -1,0 +1,392 @@
+// Half-Life: Alyx for Linux ARM64 <-> VRmin Host.
+//
+// The game (alyx_host, see build.sh) shares a file with us: it reads the headset and the controllers from there and
+// leaves each finished pair of eyes there. VRmin Host's renderer takes frames from any program over its game port
+// (9002) and a shared file of its own (VRS1), which is what mac/steamvr/driver_vrmin.cpp does for SteamVR. This program
+// is in the middle: poses one way, frames the other. No graphics API, no copies beyond one memcpy per frame.
+//
+//   puente <shared file of the game> <folder for the session>
+//
+// In the session folder it leaves «pantalla» (width height fps: the size VRmin Host wants for an eye) once VRmin Host
+// answered, and «visor» once the headset's first pose arrived. vr_verantyx_tangents.txt, beside the shared file, keeps
+// the headset's field of view for when the game starts before the headset.
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
+
+// ---- the game's file (VeRantyx, NativeARM/vrruntime/vr_runtime.h) ----
+#pragma pack(push, 1)
+struct alignas(8) SharedFrame {
+  uint32_t sequence, width, height, format;   // both eyes side by side; 28 RGBA, 87 BGRA
+  float head[16];
+  double stamp;                               // the one of the pose it was drawn with
+};
+struct alignas(8) SharedHands {
+  float head[16], hand[2][16];
+  uint8_t tracked[2], trigger[2];
+  uint32_t rightButtons, leftButtons;
+  float rightStick[2], leftStick[2], rightVelocity[3], leftVelocity[3];
+  double stamp;
+  float tangents[2][4];
+  uint8_t grip[2], headTracked;
+  float angular[2][3];
+  uint8_t velocityValid;
+};
+#pragma pack(pop)
+struct Header { volatile int32_t ready, texture, request, ack, source, poseSequence; uint32_t padding[10]; };
+static_assert(sizeof(SharedFrame) == 88 && sizeof(SharedHands) == 312 && sizeof(Header) == 64, "layout");
+static const size_t PIXELS = 4096ull * 4096 * 8, BLOCK = sizeof(SharedFrame) + PIXELS, HANDS = sizeof(Header) + BLOCK * 2,
+                    MAP_SIZE = HANDS + sizeof(SharedHands) + 1024, EXTRAS = HANDS + 384, HAPTICS = HANDS + 400;
+struct Extras { uint32_t magic; float ipd; };
+struct Haptic { uint32_t sequence; float seconds, frequency, amplitude; };
+enum { B_PRIMARY = 1, B_SECONDARY = 2, B_CLICK = 4, B_STICK = 8, B_MENU = 16, B_TRIGGER = 32, B_PRIMARY_T = 64, B_SECONDARY_T = 128 };
+
+// ---- VRmin Host ----
+static const uint32_t VRS1 = 0x31535256;
+struct Vrs1 { volatile uint32_t magic, nonce, ack, slots, slotSize, reserved[3]; volatile int32_t state[3]; };
+enum { IN_TRIGGER, IN_SQUEEZE, IN_TX, IN_TY, IN_TCLICK, IN_A, IN_B, IN_TTOUCH, IN_THTOUCH, IN_ATOUCH, IN_BTOUCH, IN_MENU, IN_COUNT };
+
+static volatile sig_atomic_t g_quit;
+static double now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+
+static int connect_host(int port) {
+  int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+  sockaddr_in a = {};
+  a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (s < 0 || connect(s, (sockaddr *)&a, sizeof a) != 0) { if (s >= 0) close(s); return -1; }
+  setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  fcntl(s, F_SETFD, FD_CLOEXEC);
+  return s;
+}
+static bool send_packet(int s, uint8_t type, const void *data, uint32_t n) {
+  std::vector<uint8_t> p(5 + n);
+  uint32_t len = htonl(1 + n);
+  memcpy(p.data(), &len, 4); p[4] = type; memcpy(p.data() + 5, data, n);
+  for (size_t at = 0; at < p.size();) {
+    ssize_t r = send(s, p.data() + at, p.size() - at, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return false;
+    at += r;
+  }
+  return true;
+}
+static void write_file(const std::string &path, const std::string &text) {
+  std::string t = path + ".new";
+  if (FILE *f = fopen(t.c_str(), "w")) { fputs(text.c_str(), f); fclose(f); rename(t.c_str(), path.c_str()); }
+}
+
+struct Pose { double p[3], q[4]; };   // (rotation x y z w)
+static void matrix(const Pose &a, float *m) {   // by columns
+  double x = a.q[0], y = a.q[1], z = a.q[2], w = a.q[3];
+  double r[16] = {1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+                  2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+                  2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0, a.p[0], a.p[1], a.p[2], 1};
+  for (int i = 0; i < 16; i++) m[i] = (float)r[i];
+}
+
+struct Bridge {
+  uint8_t *map = nullptr;
+  Header *hdr = nullptr;
+  std::string dir, tangentsFile;
+  int control = -1, images = -1, port = 9002;
+  double controlAt = 0, imagesAt = 0, askedAt = 0;
+  std::string line;
+  // VRmin Host's settings for this game
+  int eyeW = 0, eyeH = 0, fps = 0;
+  float fovk = 1;
+  // the last poses, to know which one a frame was drawn with
+  struct Sent { double stamp; uint32_t id; } sent[256] = {};
+  int sentNext = 0;
+  Pose last[2] = {};
+  double lastT[2] = {};
+  bool announced = false;
+  uint32_t lastFrame = 0, hapticSeen[2] = {};
+  // VRS1
+  Vrs1 *shm = nullptr;
+  std::string shmPath;
+  uint32_t slotSize = 0;
+  size_t shmSize = 0;
+  bool ready = false;
+  // once a second, for VRmin's performance panel
+  unsigned frames = 0, unknown = 0;
+  double second = 0, minute = 0;
+
+  bool open_map(const char *path) {
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0 || ftruncate(fd, MAP_SIZE) != 0) return false;
+    map = (uint8_t *)mmap(nullptr, MAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) return false;
+    hdr = (Header *)map;
+    memset(map, 0, sizeof(Header));
+    for (int i = 0; i < 2; i++) ((SharedFrame *)(map + sizeof(Header) + BLOCK * i))->sequence = 0;
+    memset(map + HANDS, 0, MAP_SIZE - HANDS);
+    std::string p = path;
+    tangentsFile = p.substr(0, p.find_last_of('/') + 1) + "vr_verantyx_tangents.txt";
+    return true;
+  }
+
+  // ---- from VRmin Host ----
+  void config(const char *l) {
+    const char *p;
+    int eye = (p = strstr(l, "\"eye\":")) ? atoi(p + 6) : 0;
+    if (eye >= 256 && eye <= 4096) eyeW = eyeH = eye;
+    if ((p = strstr(l, "\"eyeH\":")) && atoi(p + 7) >= 256 && atoi(p + 7) <= 4096) eyeH = atoi(p + 7);
+    if ((p = strstr(l, "\"fps\":")) && atoi(p + 6) >= 30 && atoi(p + 6) <= 144) fps = atoi(p + 6);
+    if ((p = strstr(l, "\"fovk\":")) && atof(p + 7) >= 0.6 && atof(p + 7) <= 1) fovk = (float)atof(p + 7);
+    // («pv»: these are this game's settings, the answer to our name; the line before it is everybody's)
+    if (!eyeW || !fps || !strstr(l, "\"pv\":1") || access((dir + "/pantalla").c_str(), F_OK) == 0) return;
+    char t[64];
+    snprintf(t, sizeof t, "%d %d %d\n", eyeW, eyeH, fps);
+    write_file(dir + "/pantalla", t);
+    printf("VRmin Host: %dx%d per eye, %d fps, field of view %.0f %%\n", eyeW, eyeH, fps, fovk * 100);
+  }
+
+  // "id":N … "xr":[77 numbers] (see parse_pose in mac/steamvr/driver_vrmin.cpp)
+  void pose(const char *l) {
+    const char *p = strstr(l, "\"xr\":"), *idp = strstr(l, "\"id\":"), *tp = strstr(l, "\"t\":");
+    if (!p || !idp || !(p = strchr(p, '['))) return;
+    double v[77];
+    int n = 0;
+    for (p++; n < 77 && *p && *p != ']';) {
+      char *end;
+      double d = strtod(p, &end);
+      if (end == p) { p++; continue; }
+      if (!std::isfinite(d) || std::fabs(d) > 1000) return;
+      v[n++] = d;
+      p = end;
+    }
+    if (n < 77 || v[0] <= 0.5) return;
+    const double *e[2] = {v + 1, v + 12};
+    SharedHands h = {};
+    Pose head;
+    for (int i = 0; i < 3; i++) head.p[i] = (e[0][i] + e[1][i]) / 2;
+    for (int i = 0; i < 4; i++) head.q[i] = e[0][3 + i];
+    matrix(head, h.head);
+    h.headTracked = 1;
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 4; i++) h.tangents[k][i] = (float)e[k][7 + i] * fovk;
+    double stamp = now(), t = tp ? strtod(tp + 4, nullptr) / 1000 : stamp;   // (the Quest's own clock, for the speeds)
+    for (int k = 0; k < 2; k++) {
+      const double *a = v + 23 + k * 27, *in = a + 15;
+      bool ok = a[0] > 0.5;
+      Pose g;
+      memcpy(g.p, a + 1, sizeof g.p); memcpy(g.q, a + 4, sizeof g.q);
+      h.tracked[k] = ok;
+      if (ok) {
+        matrix(g, h.hand[k]);
+        speeds(k, g, t, h);
+        last[k] = g;
+      }
+      lastT[k] = ok ? t : 0;
+      auto amount = [](double d) { return (uint8_t)std::lround(std::clamp(d, 0.0, 1.0) * 255); };
+      h.trigger[k] = amount(in[IN_TRIGGER]);
+      h.grip[k] = amount(in[IN_SQUEEZE]);
+      float *stick = k ? h.rightStick : h.leftStick;
+      stick[0] = (float)in[IN_TX]; stick[1] = (float)in[IN_TY];
+      uint32_t b = 0;
+      static const struct { int in; uint32_t bit; } buttons[] = {{IN_A, B_PRIMARY}, {IN_B, B_SECONDARY}, {IN_TCLICK, B_CLICK}, {IN_THTOUCH, B_STICK},
+        {IN_MENU, B_MENU}, {IN_TTOUCH, B_TRIGGER}, {IN_ATOUCH, B_PRIMARY_T}, {IN_BTOUCH, B_SECONDARY_T}};
+      for (auto &x : buttons) if (in[x.in] > 0.5) b |= x.bit;
+      (k ? h.rightButtons : h.leftButtons) = k ? b : b << 8;
+    }
+    h.stamp = stamp;
+    sent[sentNext] = {stamp, (uint32_t)strtoul(idp + 5, nullptr, 10)};
+    sentNext = (sentNext + 1) % 256;
+    double d[3] = {e[1][0] - e[0][0], e[1][1] - e[0][1], e[1][2] - e[0][2]};
+    Extras x = {0x44504956, (float)std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])};   // ("VIPD")
+    memcpy(map + EXTRAS, &x, sizeof x);
+    int32_t s = (hdr->poseSequence + 1) | 1;
+    __atomic_store_n(&hdr->poseSequence, s, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    memcpy(map + HANDS, &h, sizeof h);
+    __atomic_store_n(&hdr->poseSequence, s + 1, __ATOMIC_RELEASE);
+    if (!announced && fps) {
+      announced = true;
+      std::string tangents;
+      for (auto &eye : h.tangents) for (float f : eye) tangents += std::to_string(f) + " ";
+      write_file(tangentsFile, tangents + "\n");
+      write_file(dir + "/visor", "1\n");
+      printf("Headset: tracking, eyes %.1f mm apart, head at %.2f m\n", x.ipd * 1000, head.p[1]);
+    }
+  }
+  // The speeds of a hand, from its last two poses (the game throws things with them)
+  void speeds(int k, const Pose &g, double t, SharedHands &h) {
+    double dt = t - lastT[k];
+    if (!lastT[k] || dt < 0.001 || dt > 0.1) return;
+    float *v = k ? h.rightVelocity : h.leftVelocity;
+    for (int i = 0; i < 3; i++) v[i] = (float)((g.p[i] - last[k].p[i]) / dt);
+    const double *q = g.q, *p = last[k].q;   // q · p⁻¹
+    double r[4] = {q[0] * p[3] - q[3] * p[0] - q[1] * p[2] + q[2] * p[1], q[1] * p[3] - q[3] * p[1] - q[2] * p[0] + q[0] * p[2],
+                   q[2] * p[3] - q[3] * p[2] - q[0] * p[1] + q[1] * p[0], q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2]};
+    if (r[3] < 0) for (double &c : r) c = -c;
+    double len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), f = len > 1e-7 ? 2 * std::atan2(len, r[3]) / (len * dt) : 2 / dt;
+    for (int i = 0; i < 3; i++) h.angular[k][i] = (float)(r[i] * f);
+    h.velocityValid = 1;
+  }
+
+  void read_control() {
+    char buf[65536];
+    ssize_t r = recv(control, buf, sizeof buf, MSG_DONTWAIT);
+    if (r < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (r <= 0) { puts("VRmin Host disconnected"); close(control); control = -1; controlAt = now() + 1; line.clear(); return; }
+    line.append(buf, r);
+    size_t at = 0, nl;
+    while ((nl = line.find('\n', at)) != std::string::npos) {
+      line[nl] = 0;
+      const char *l = line.c_str() + at;
+      if (strstr(l, "\"xr\":")) pose(l);
+      else if (strstr(l, "\"config\"")) config(l);
+      at = nl + 1;
+    }
+    line.erase(0, at);
+    if (line.size() > 1 << 20) line.clear();
+  }
+
+  void haptics() {
+    for (int k = 0; k < 2; k++) {
+      Haptic h;
+      uint32_t s = __atomic_load_n(&((Haptic *)(map + HAPTICS) + k)->sequence, __ATOMIC_ACQUIRE);
+      if (s == hapticSeen[k]) continue;
+      hapticSeen[k] = s;
+      memcpy(&h, map + HAPTICS + k * sizeof h, sizeof h);
+      char m[160];
+      int n = snprintf(m, sizeof m, "{\"type\":\"haptic\",\"hand\":%d,\"dur\":%.1f,\"amp\":%.3f,\"freq\":%.1f}", k,
+                       h.seconds > 0 ? h.seconds * 1000.0 : -1.0, h.amplitude, h.frequency >= 40 ? h.frequency : 0.f);
+      if (control >= 0) send_packet(control, 14, m, n);
+    }
+  }
+
+  // ---- frames to VRmin Host ----
+  void drop_images(const char *why) {
+    if (why) printf("Images: %s\n", why);
+    if (images >= 0) close(images);
+    images = -1; ready = false; imagesAt = now() + 1;
+    if (shm) { munmap(shm, shmSize); shm = nullptr; }
+    if (!shmPath.empty()) { unlink(shmPath.c_str()); shmPath.clear(); }
+  }
+  // Connects and offers the shared file, one step per frame. True when frames can go.
+  bool images_ready(uint32_t bytes) {
+    if (images >= 0 && bytes > slotSize) drop_images("the game's image grew");
+    if (ready) return true;
+    if (images < 0) {
+      if (now() < imagesAt) return false;
+      imagesAt = now() + 1;
+      images = connect_host(port);
+      if (images < 0) return false;
+      if (!send_packet(images, 4, "F", 1)) { drop_images("lost"); return false; }   // "this connection is for images"
+      slotSize = (bytes + bytes / 4 + 65535) & ~65535u;   // (room for a game that changes its size a little)
+      shmSize = 64 + (size_t)slotSize * 3;
+      static int number = 0;
+      shmPath = dir + "/cuadros_" + std::to_string(getpid()) + "_" + std::to_string(number++) + ".bin";
+      int fd = open(shmPath.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (fd < 0 || ftruncate(fd, shmSize) != 0) { if (fd >= 0) close(fd); drop_images("couldn't make the shared file"); return false; }
+      shm = (Vrs1 *)mmap(nullptr, shmSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      close(fd);
+      if (shm == MAP_FAILED) { shm = nullptr; drop_images("couldn't map the shared file"); return false; }
+      uint32_t nonce = (uint32_t)(getpid() << 12 ^ (uint32_t)(now() * 1000)) | 1;
+      shm->magic = VRS1; shm->nonce = nonce; shm->slots = 3; shm->slotSize = slotSize;
+      __atomic_thread_fence(__ATOMIC_SEQ_CST);
+      std::string p(8, 0);
+      uint32_t n = htonl(nonce), z = htonl(slotSize);
+      memcpy(&p[0], &n, 4); memcpy(&p[4], &z, 4);
+      p += shmPath;
+      if (!send_packet(images, 5, p.data(), (uint32_t)p.size())) { drop_images("lost"); return false; }
+      askedAt = now();
+      return false;
+    }
+    if (shm->ack == shm->nonce) { ready = true; puts("Images: VRmin Host is taking the game's frames"); return true; }
+    if (now() - askedAt > 3) drop_images("VRmin Host didn't open the shared file; trying again");
+    return false;
+  }
+
+  uint32_t pose_of(double stamp) {
+    for (auto &s : sent) if (s.id && s.stamp == stamp) return s.id;
+    return 0;
+  }
+  void frame() {
+    if (__atomic_load_n(&hdr->source, __ATOMIC_ACQUIRE) != 2) return;
+    uint32_t i = (uint32_t)__atomic_load_n(&hdr->ready, __ATOMIC_ACQUIRE) & 1;
+    auto *f = (SharedFrame *)(map + sizeof(Header) + BLOCK * i);
+    SharedFrame c;
+    memcpy(&c, f, sizeof c);
+    if (!c.sequence || c.sequence == lastFrame) return;
+    uint64_t bytes = (uint64_t)c.width * c.height * 4;
+    if (!c.width || c.width % 2 || !c.height || bytes > PIXELS || (c.format != 28 && c.format != 87)) return;
+    if (!images_ready((uint32_t)bytes)) return;
+    int slot = 0;
+    while (slot < 3 && __atomic_load_n(&shm->state[slot], __ATOMIC_ACQUIRE)) slot++;
+    if (slot == 3) return;   // (VRmin Host still has the three: a newer frame will be there when it gives one back)
+    uint32_t id = pose_of(c.stamp);
+    if (!id) { unknown++; lastFrame = c.sequence; return; }   // (the Quest only shows frames whose pose it knows)
+    shm->state[slot] = 2;
+    memcpy((uint8_t *)shm + 64 + (size_t)slot * slotSize, (uint8_t *)f + sizeof *f, bytes);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&f->sequence, __ATOMIC_ACQUIRE) != c.sequence) { shm->state[slot] = 0; return; }   // (rewritten meanwhile)
+    lastFrame = c.sequence;
+    __atomic_store_n(&shm->state[slot], 1, __ATOMIC_RELEASE);
+    uint32_t ew = c.width / 2, eh = c.height;
+    uint8_t p[10] = {(uint8_t)slot, (uint8_t)(id >> 24), (uint8_t)(id >> 16), (uint8_t)(id >> 8), (uint8_t)id, (uint8_t)(c.format == 28),
+                     (uint8_t)(ew >> 8), (uint8_t)ew, (uint8_t)(eh >> 8), (uint8_t)eh};
+    if (!send_packet(images, 6, p, sizeof p)) drop_images("lost");
+    else frames++;
+  }
+
+  void tick() {
+    double t = now();
+    if (!second) second = minute = t;
+    if (t - second < 1) return;
+    char m[96];
+    int n = snprintf(m, sizeof m, "{\"fps\":%.1f,\"hz\":%d}", frames / (t - second), fps);
+    if (control >= 0 && frames) send_packet(control, 7, m, n);
+    if (t - minute >= 10) { printf("%.0f frames/s · without a known pose: %u\n", frames / (t - second), unknown); minute = t; }
+    frames = 0; second = t;
+  }
+
+  int run() {
+    while (!g_quit) {
+      if (control < 0 && now() >= controlAt) {
+        control = connect_host(port);
+        if (control < 0) controlAt = now() + 1;
+        else { puts("Connected to VRmin Host"); send_packet(control, 9, "Half-Life Alyx", 14); }   // (the name of its folder: the key of its settings)
+      }
+      pollfd p = {control, POLLIN, 0};
+      poll(&p, control >= 0 ? 1 : 0, 1);   // (1 ms: how late a finished frame can be seen)
+      if (control >= 0 && p.revents) read_control();
+      frame();
+      haptics();
+      tick();
+    }
+    drop_images(nullptr);
+    if (control >= 0) close(control);
+    return 0;
+  }
+};
+
+int main(int argc, char **argv) {
+  if (argc != 3) { fprintf(stderr, "puente <shared file> <session folder>\n"); return 2; }
+  setvbuf(stdout, nullptr, _IOLBF, 0);
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGTERM, [](int) { g_quit = 1; });
+  signal(SIGINT, [](int) { g_quit = 1; });
+  Bridge b;
+  b.dir = argv[2];
+  if (const char *p = getenv("VRMIN_GAME_PORT")) b.port = atoi(p);
+  if (!b.open_map(argv[1])) { perror(argv[1]); return 1; }
+  return b.run();
+}

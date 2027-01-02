@@ -1,0 +1,22 @@
+name: Alyx ARM64
+# El programa que abre el Half-Life: Alyx de Linux ARM64 en la Mac (burrow/alyx), y sus pruebas sin el juego
+on:
+  push:
+    branches: [lab, main]
+    paths: ['burrow/alyx/**', '.github/workflows/alyx.yml']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  alyx:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: El puente, con un juego y un VRmin Host inventados
+        run: python3 burrow/alyx/tests/probar_puente.py
+      - name: Compilar
+        run: bash burrow/alyx/build.sh "$RUNNER_TEMP/alyx" "$RUNNER_TEMP/salida"
+      - uses: actions/upload-artifact@v4
+        with: { name: alyx, path: "${{ runner.temp }}/salida" }
+      - name: Pruebas del cargador (archivos, hilos y memoria de Linux)
+        run: make -C "$RUNNER_TEMP/alyx/VeRantyx/NativeARM/host" check
