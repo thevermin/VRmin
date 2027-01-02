@@ -5,13 +5,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include "linux.h"
+#include <cstdint>
 extern "C" {
+#include "klepton.h"
 #include "kl_fault.h"
 void kl_glibc_install(const char *);
 void kl_glibc_set_exe_path(const char *);
 void kl_glibc_set_cmdline(int, char **);
 }
+#include "linux.h"
 namespace vr {
 class IVRClientCore {
 public:
