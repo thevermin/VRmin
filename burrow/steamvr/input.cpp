@@ -87,7 +87,7 @@ public:
 }
 
 // own: the runtime's, which is also the answer without SteamVR
-IVRInput *svr_input(IVRInput *own) {
+static IVRInput *svr_input(IVRInput *own) {
   static std::mutex mu;
   std::lock_guard<std::mutex> l(mu);
   static IVRInput *input;
@@ -101,3 +101,6 @@ IVRInput *svr_input(IVRInput *own) {
   if (auto *svr = (IVRInput *)core->GetGenericInterface(IVRInput_Version, &e)) { vrrt::log("SteamVR: it has the controllers"); input = new Input(svr, own); }
   return input;
 }
+// (vr_clientcore.cpp asks here when the game wants its controllers: see build.sh)
+extern vr::IVRInput *(*vrrt_input_hook)(vr::IVRInput *);
+static const bool hooked = (vrrt_input_hook = svr_input);

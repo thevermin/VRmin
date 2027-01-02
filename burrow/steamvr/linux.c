@@ -56,7 +56,12 @@ static int l_connect(int fd, const void *a, unsigned n) {
 }
 static int l_bind(int fd, const void *a, unsigned n) {
     struct sockaddr_un u;
-    if (!local_address(&u, a, n)) { BELOW(int, "bind", int, const void *, unsigned); return real(fd, a, n); }
+    if (!local_address(&u, a, n)) {
+        uint8_t here[16];   // (its web page, where the controllers are edited: only for this Mac)
+        if (a && n >= 16 && ((const uint8_t *)a)[0] == AF_INET && !memcmp((const uint8_t *)a + 4, "\0\0\0", 4)) { memcpy(here, a, 16); memcpy(here + 4, "\x7f\0\0\1", 4); a = here; n = 16; }
+        BELOW(int, "bind", int, const void *, unsigned);
+        return real(fd, a, n);
+    }
     // (Linux forgets the name with its process; a file stays)
     int s = socket(AF_UNIX, SOCK_STREAM, 0), busy = connect(s, (struct sockaddr *)&u, sizeof u) == 0;
     close(s);

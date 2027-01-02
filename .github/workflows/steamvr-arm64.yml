@@ -15,7 +15,5 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: "${{ runner.temp }}/svr/alyx", key: "alyx-${{ hashFiles('burrow/alyx/build.sh', 'burrow/alyx/COMMIT') }}" }
-      - run: bash burrow/alyx/build.sh "$RUNNER_TEMP/svr/alyx" "$RUNNER_TEMP/out" > build.log 2>&1 || { tail -40 build.log; exit 1; }
-      - run: bash burrow/steamvr/mac.sh "$RUNNER_TEMP/svr"
+      - run: SVR_TESTS=1 bash burrow/alyx/build.sh "$RUNNER_TEMP/svr/alyx" "$RUNNER_TEMP/out" > build.log 2>&1 || { grep -vE "^(cd .* && )?clang" build.log | tail -60; exit 1; }
+      - run: bash burrow/steamvr/mac.sh "$RUNNER_TEMP/svr" "$RUNNER_TEMP/out"
