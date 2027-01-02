@@ -20,3 +20,19 @@ jobs:
         with: { name: alyx, path: "${{ runner.temp }}/salida" }
       - name: Pruebas del cargador (archivos, hilos y memoria de Linux)
         run: make -C "$RUNNER_TEMP/alyx/VeRantyx/NativeARM/host" check
+      - name: El programa de bin/ con bibliotecas de Linux de verdad (las que baja alyx.py)
+        run: |
+          export QVB_DATA="$RUNNER_TEMP/datos"
+          python3 - <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, "mac/app/recursos")
+          import alyx
+          alyx.BASE.mkdir(parents=True)
+          libraries = alyx.get_libraries()
+          guest = alyx.BASE / "guest"
+          alyx.link_libraries(guest, [libraries])
+          for name in ("libz.so.1", "libstdc++.so.6", "libssl.so.3", "libglib-2.0.so.0", "libpng16.so.16"):
+              r = subprocess.run(["burrow/alyx/bin/alyx_host", "--libdir", guest, "--probe", name], capture_output=True, text=True, errors="replace")
+              print(f"== {name}: {r.returncode}\n" + (r.stdout + r.stderr)[-700:], flush=True)
+              assert r.returncode == 0, name
+          PY

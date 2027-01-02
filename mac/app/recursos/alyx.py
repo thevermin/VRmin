@@ -180,6 +180,21 @@ def link(source, target, skip=()):
             (target / item.name).symlink_to(item)
 
 
+def link_libraries(guest, folders):
+    guest.mkdir()
+    for folder in folders:
+        for f in sorted(folder.glob("*.so*")):
+            if f.name.startswith(("libvulkan_freedreno", "libmimalloc")) or not arm64(f):
+                continue
+            # (as the game asks for them: libz.so.1.3.1 is also libz.so.1 and libz.so)
+            names = {f.name, f.name.split(".so")[0] + ".so"} | {m[0] for m in [re.match(r".*\.so\.\d+", f.name)] if m}
+            for name in names:
+                if not os.path.lexists(guest / name):
+                    (guest / name).symlink_to(f.resolve())
+    if not (guest / "libSDL2-2.0.so.0").exists() and (guest / "libSDL2.so").exists():
+        (guest / "libSDL2-2.0.so.0").symlink_to("libSDL2.so")
+
+
 def saves(game):
     folder = game / "game/hlvr"
     found = next((d for d in folder.iterdir() if d.name.lower() == "save"), folder / "save")
@@ -220,19 +235,7 @@ def build(game, depot, libraries):
     shutil.copytree(ours, new)
     for program in ("alyx_host", "puente"):
         (new / program).chmod(0o755)
-    guest = new / "guest-lib"
-    guest.mkdir()
-    for folder in (depot / BINS[0], depot / BINS[1], libraries):
-        for f in sorted(folder.glob("*.so*")):
-            if f.name.startswith(("libvulkan_freedreno", "libmimalloc")) or not arm64(f):
-                continue
-            # (as the game asks for them: libz.so.1.3.1 is also libz.so.1 and libz.so)
-            names = {f.name, f.name.split(".so")[0] + ".so"} | {m[0] for m in [re.match(r".*\.so\.\d+", f.name)] if m}
-            for name in names:
-                if not os.path.lexists(guest / name):
-                    (guest / name).symlink_to(f.resolve())
-    if not (guest / "libSDL2-2.0.so.0").exists() and (guest / "libSDL2.so").exists():
-        (guest / "libSDL2-2.0.so.0").symlink_to("libSDL2.so")
+    link_libraries(new / "guest-lib", (depot / BINS[0], depot / BINS[1], libraries))
     vr = new / "openvr"
     for folder in ("bin/linuxarm64", "config", "logs"):
         (vr / folder).mkdir(parents=True)

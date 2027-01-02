@@ -1,0 +1,183 @@
+== VeRantyx
+
+MIT License
+
+Copyright (c) 2026 Ag3497120
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+== Klepton
+
+Copyright (c) 2026 Max Thomas
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+== Fossilize
+
+Copyright (c) 2018 Hans-Kristian Arntzen
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+== Glovebox
+
+MIT License
+
+Copyright (c) 2026 the Glovebox contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+This license covers the files outside klepton/. klepton/ is Klepton by Max Thomas
+under its own MIT license (klepton/LICENSE). Third-party components keep their own
+licenses: see THIRD_PARTY_NOTICES.md.
+
+
+== OpenVR SDK
+
+Copyright (c) 2015, Valve Corporation
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+== Others
+
+# Third-party notices
+
+This fork builds on VeRantyx and the following third-party components:
+
+- `NativeARM/vrruntime/openvr/` (and, on the `wine` branch,
+  `VRDriver/include/openvr.h` / `openvr_driver.h`) are the OpenVR SDK headers, Copyright (c)
+  Valve Corporation, used under the BSD-3-Clause license
+  (https://github.com/ValveSoftware/openvr). They are needed to compile the
+  SteamVR driver, the OpenVR capture proxy and the native OpenVR runtime.
+- `NativeARM/vrruntime/hand_skeleton_alvr.inc` contains hand-skeleton bone
+  poses taken unchanged from ALVR (https://github.com/alvr-org/ALVR,
+  `alvr/server_openvr/cpp/alvr_server/Controller.cpp`), Copyright (c)
+  2018-2019 polygraphene, 2020-2024 alvr-org, MIT license (full text in the
+  file).
+- `NativeARM/klepton-patches/` is a patch set against Klepton
+  (https://github.com/shinyquagsire23/Klepton, MIT, by ShinyQuagsire); the
+  files under `klepton-patches/runtime/` are new files added to it.
+
+The following are **not** part of this repository. `scripts/setup.sh`
+downloads them from their publishers, and you install the rest through your
+own Steam account:
+
+- Wine Staging, macOS build by Gcenx (LGPL-2.1) — https://github.com/Gcenx/macOS_Wine_builds
+- DXVK for macOS, build by Gcenx (zlib) — https://github.com/Gcenx/DXVK-macOS
+- Klepton (MIT) with its MoltenVK build (Apache-2.0) — fetched by
+  `NativeARM/scripts/fetch_klepton.sh`
+- Debian trixie arm64 packages (glib, libstdc++, OpenSSL, libpng, …; each under
+  its own license) — fetched by `NativeARM/scripts/fetch_debian_libs.sh`
+- Fossilize (MIT, Valve) — fetched by `NativeARM/scripts/build_fossilize.sh`
+  (optional experiment)
+- Steam, SteamVR and the game — Valve Corporation, under their own terms. The
+  native version uses the Linux ARM64 depot of Half-Life: Alyx, downloaded
+  with your own account; the native launcher patches a few instructions of
+  the game in memory at load (byte-checked by hash, see
+  `NativeARM/host/kl_guestfix.c`) and never writes to the game's files.
+
+Apple's Game Porting Toolkit (D3DMetal) is not used, distributed or required.
+
+## MoltenVR fork additions
+
+MoltenVRBridge uses Khronos OpenXR/Vulkan headers (Apache-2.0 OR MIT / Apache-2.0). The release includes MoltenVK (Apache-2.0), patched Klepton linked into the host (MIT), and ALVR hand-skeleton data (MIT). Full notices accompany the archive. MoltenVR itself, Valve game files and Debian libraries are not bundled. The installer fetches Debian dependencies from their official mirror.
+
+## Pipeline preparation in 0.3.0
+
+`MoltenVRBridge/preparation/pipelines.py`, `gb/`, `alyx.recipe` and the replay implementation in `NativeARM/host/kl_fossilize.cpp` are adapted from Glovebox (MIT). Its full license is included in `MoltenVRBridge/preparation/Glovebox-LICENSE`. The recipe contains reconstruction references and Vulkan state, not game shader bytecode. Fossilize is linked into the host from pinned revision `556da9ff7d7616704dda515756219ab1dab693ec` (MIT), with RapidJSON (MIT), miniz (MIT) and Khronos Vulkan declarations (Apache-2.0 OR MIT). Full notices accompany the runtime ZIP.
+
+Qualyx and Alyx Jailbreak were used as comparative implementation references. No closed application binary patches, Android game libraries or game-derived shader catalog are redistributed from those APKs.
