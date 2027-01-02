@@ -139,6 +139,7 @@ static void *lookup(const char *name) {
     return g_below ? g_below(name) : NULL;
 }
 void linux_install(void *(*extra)(const char *)) { g_extra = extra; g_below = kl_shim_override; kl_shim_override = lookup; }
+void linux_remove(void) { kl_shim_override = g_below; }
 
 void linux_report(kl_image *img) {
     unsigned n = 0;

@@ -11,7 +11,7 @@ if b not in s:
     assert s.count(a) == 1; open(p, "w").write(s.replace(a, a + b))
 P
 [ -d openvr ] || git clone -q --depth 1 https://github.com/ValveSoftware/openvr openvr
-make -C "$native/host" -j4 MVK_DIR=./moltenvk-game -f Makefile -f "$here/svr.mk" SVR="$here" OPENVR="$W/openvr" ../build/host/svr_host ../build/host/svr_game 2>&1 | grep -E "error|warning: unres|Error" ; H="$native/build/host"; [ -x "$H/svr_host" ] && [ -x "$H/svr_game" ] || exit 1
+make -C "$native/host" -j4 MVK_DIR=./moltenvk-game -f Makefile -f "$here/svr.mk" SVR="$here" OPENVR="$W/openvr" ../build/host/svr_host ../build/host/svr_game ../build/host/alyx_svr 2>&1 | grep -E "error|warning: unres|Error" ; H="$native/build/host"; [ -x "$H/svr_host" ] && [ -x "$H/svr_game" ] || exit 1
 QVB_DATA="$W/datos" python3 - "$here/../../mac/app/recursos" "$svr/bin/linuxarm64" "$W/lib" <<'P'
 import sys; from pathlib import Path
 sys.path.insert(0, sys.argv[1]); import alyx

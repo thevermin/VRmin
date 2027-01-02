@@ -6,8 +6,14 @@ $(OUT)/svr/%.o: $(SVR)/%.c $(SVR)/linux.h
 	$(CC) $(CFLAGS) -I. -I$(SVR) -Werror -c -o $@ $<
 $(OUT)/svr/%.o: $(SVR)/%.cpp
 	@mkdir -p $(dir $@)
-	clang++ -std=c++17 -O2 -Wall -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -DVRMIN_HOST -I$(SVR) -I$(KL)/runtime -I$(OPENVR)/headers -c -o $@ $<
+	clang++ -std=c++17 -O2 -Wall -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -DVRMIN_HOST -I$(SVR) -I$(KL)/runtime -I$(VRRT_DIR) -I$(VRRT_DIR)/openvr -I$(OPENVR)/headers -c -o $@ $<
 $(OUT)/svr_host: $(OUT)/svr/svr_host.o $(SVR_OBJS) $(SHARED)
 	clang++ -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -g -o $@ $^ $(LDLIBS)
-$(OUT)/svr_game: $(OUT)/svr/game_mac.o $(OUT)/svr/linux.o $(SHARED)
+$(OUT)/svr_game: $(OUT)/svr/game_mac.o $(OUT)/svr/client.o $(OUT)/svr/linux.o $(SHARED)
 	clang++ -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -g -o $@ $^ $(LDLIBS)
+# alyx_host with its controllers through SteamVR
+$(OUT)/alyx_svr: $(OUT)/alyx_host.c.o $(OUT)/svr/input.o $(OUT)/svr/client.o $(OUT)/svr/linux.o $(SHARED)
+	clang++ -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -g -o $@ $^ $(LDLIBS)
+$(OUT)/svr/input.o: $(SVR)/input.cpp $(SVR)/client.h $(VRRT_HDRS)
+	@mkdir -p $(dir $@)
+	clang++ $(CXXFLAGS) -I$(SVR) -c -o $@ $<
