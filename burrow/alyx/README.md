@@ -14,7 +14,11 @@ goes to Metal through MoltenVK, and the loader itself answers OpenVR, but for th
 The saves are the same ones as the Windows version's, so Steam Cloud keeps them as always. Before a session, a copy of them
 is left in `alyx/partidas` in VRmin's data folder if they changed (the newest three stay).
 
-Its controllers go through Valve's own ARM64 SteamVR (`../steamvr`).
+Its controllers go through Valve's own ARM64 SteamVR (`../steamvr`). Without controllers, while the Quest follows your
+hands, the game gets their real fingers.
 
-Status: it opens and can be played with a headset on an M2 with 8 GB, where the frame rate still has to improve. The
-controllers through SteamVR are tested with a made-up game on GitHub's Macs, and not yet with Alyx and a headset.
+While it loads, you see the game's own loading room and map, drawn from your copy by VeRantyx's `MoltenVRBridge/loading`.
+
+`build.sh` also changes how the game asks for its renderer's lock, which could leave it still forever (explained there).
+
+Status: it can be played with a headset on an M2 with 8 GB, at about 40 to 50 frames per second in the first chapter.

@@ -2,11 +2,12 @@
 #include "nieve.h"
 // Cada copo es un cristal de seis puntas que gira y se da vuelta mientras cae; de lejos, un punto. Al tocar el agua deja un
 // anillo que se abre y se apaga. Su lugar sale de una cuenta con la hora del agua, igual para los dos
-// ojos y sin nada guardado: caen en una caja de 20 m alrededor tuyo que se repite, quietos respecto del lago al moverte. El
-// bote los tapa (ya escribió su profundidad). Ninguno a menos de 2 m: con los ojos dibujados por turno
+// ojos y sin nada guardado: caen en tres cajas alrededor tuyo que se repiten (20, 60 y 160 m, cada una donde termina la
+// anterior), quietos respecto del lago al moverte: nieva en todo el paisaje. Los de las cajas grandes también son más
+// grandes: a esa distancia, cada uno hace de varios. El bote los tapa (ya escribió su profundidad). Ninguno a menos de 2 m: con los ojos dibujados por turno
 // (calm_room.h), uno muy cerca se vería doble.
 static void renderSnow(App &app,const XrView &view) {
-    constexpr int FLAKES=1600;
+    constexpr int FLAKES=3600;   // (1200 en cada caja)
     const float amount=snowAt(app.clock.value);
     if(amount<=0.f || g_quietMotion.load()) return;   // (con «Reducir movimiento» quedarían colgados en el aire)
     static GLuint prog=0; static bool failed=false;
@@ -26,21 +27,24 @@ flat out vec4 shape;   // dónde salen las dos ramas y cuánto miden; cuánto se
 flat out float ring;   // 0: un copo; más: el anillo en el agua, cuán abierto
 highp float hash(highp float n) { return fract(sin(n*12.9898+4.1)*43758.5453); }
 void main() {
-    const float side=20.,tall=7.,water=-.22,under=.6;   // (under: lo que «baja» después de tocar el agua, mientras dura el anillo)
     highp float n=float(gl_InstanceID);
+    int box=gl_InstanceID/1200;
+    float grow=box==0 ? 1. : box==1 ? 3. : 8.;
+    float side=20.*grow,tall=box==0 ? 7. : box==1 ? 15. : 38.,water=-.22,under=.6;   // (under: lo que «baja» después de tocar el agua, mientras dura el anillo)
     vec4 k=vec4(hash(n),hash(n+1000.),hash(n+2000.),hash(n+3000.));
     // Vueltas enteras en los 96 s del reloj del agua: al volver a cero no hay salto.
-    float turns=5.+floor(k.w*4.);
+    float turns=box==0 ? 5.+floor(k.w*4.) : box==1 ? 3.+floor(k.w*2.) : 1.+floor(k.w*2.);
     highp float y=mod(k.y*tall-(tall+under)*turns*time,tall+under)-under, age=max(-y,0.)/under;
     highp float t=time-age*under/((tall+under)*turns);   // (el anillo queda donde cayó el copo)
-    highp vec3 p=vec3(k.x*side+side*t,water+max(y,.004),k.z*side);
+    highp vec3 p=vec3(k.x*side+(box==0 ? side*t : 0.),water+max(y,.004),k.z*side);
     highp vec2 sway=6.2831853*(t*vec2(14.+floor(k.x*9.),9.+floor(k.y*6.))+k.zw);
     p.xz+=sin(sway)*(.10+.16*k.y);
     p.xz=eye.xz+mod(p.xz-eye.xz,side)-.5*side;
     way=p-eye;
     float far=length(way),flat_=length(way.xz);
-    seen=smoothstep(2.,3.,far)*(1.-smoothstep(7.5,10.,flat_))*(1.-smoothstep(5.4,6.7,p.y));
-    seen*=clamp((amount-n/1600.)*12.,0.,1.);
+    vec4 reach=box==0 ? vec4(2.,3.,7.5,10.) : box==1 ? vec4(6.5,9.5,23.,30.) : vec4(20.,28.,60.,80.);   // (donde aparece y donde se va)
+    seen=smoothstep(reach.x,reach.y,far)*(1.-smoothstep(reach.z,reach.w,flat_))*(1.-smoothstep(tall*.77,tall*.96,p.y));
+    seen*=clamp((amount*(box==0 ? .65 : 1.)-mod(n,1200.)/1200.)*12.,0.,1.);   // (cerca, menos)
     gl_Position=vp*vec4(p,1.);
     at=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;
     float dot_=pixel.y*gl_Position.w/lens.y;   // (medio píxel, en metros, a esa distancia)
@@ -53,7 +57,7 @@ void main() {
     } else {
         // Un copo lejano nunca es más chico que un punto: se vuelve más tenue en vez de titilar. Pocos son grandes
         float big=hash(n+4000.); big*=big;
-        float size=.008+.026*big*big,least=1.3*dot_,shown=max(size,least);
+        float size=(.008+.026*big*big)*(box==0 ? 1. : .8*grow),least=1.3*dot_,shown=max(size,least);
         // Gira sobre sí mismo y se da vuelta: de canto se afina, y de frente brilla un instante
         highp float spin=6.2831853*(k.x+time*(floor(k.z*17.)-8.)),turn=6.2831853*(k.z+time*(10.+floor(k.y*14.)));
         float drawn=smoothstep(3.,7.,shown/dot_),face=mix(1.,.30+.70*abs(cos(turn)),drawn);

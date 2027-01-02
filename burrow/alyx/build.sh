@@ -7,6 +7,7 @@
 # - svr_host: Valve's own ARM64 SteamVR server, loaded the same way, for the controllers (see ../steamvr).
 # - puente: between the game and VRmin Host.
 # - libMoltenVK.dylib (Khronos, Apache 2.0): Vulkan on Metal.
+# - libalyxloading.dylib: VeRantyx's own drawing of the loading room, with the files of your copy of the game.
 # - preparation/: rebuilds from your own copy of the game the list of shaders to prepare before playing.
 # Nothing of the game comes here. Needs the Xcode command line tools.
 set -euo pipefail
@@ -32,7 +33,11 @@ fi
 # (the worker that turns each frame into what VRmin takes, optimized: it took 13 ms per frame on an M2)
 sed -i '' 's/^CXXFLAGS  := -std=c++17 -g -O1/CXXFLAGS  := -std=c++17 -g -O3/' "$native/host/Makefile"; grep -q '^CXXFLAGS.* -O3' "$native/host/Makefile"
 # For SteamVR (../steamvr): the game's controllers can come from it, and a program, not only a library, can be loaded
-python3 - "$native/vrruntime/vr_clientcore.cpp" "$kl/runtime/kl_image.c" <<'P'
+# The game's renderer has one lock: shared while a thread draws, exclusive for a moment to change a texture. As the game
+# asks for it, whoever waits for the exclusive one keeps everybody else out, also the work that those already drawing wait
+# for: it stayed still forever, for example while saving. The lock itself can be asked for without that (its constructor's
+# argument): with the game's own libtier0 and two threads like those, one way stops within a second and the other never.
+python3 - "$native/vrruntime/vr_clientcore.cpp" "$kl/runtime/kl_image.c" "$native/host/kl_guestfix.c" <<'P'
 import sys
 def once(path, *changes):
     text = open(path).read()
@@ -45,6 +50,11 @@ once(sys.argv[1], ("vr::IVRInput *vrrt_input();\n", "vr::IVRInput *vrrt_input();
      ("IVRInput_Version)) p = vrrt_input();", "IVRInput_Version)) p = vrrt_input_hook ? vrrt_input_hook(vrrt_input()) : vrrt_input();"))
 fixed = "        int fixed = 0;\n"   # (a program has its thread variables at fixed distances: see svr_host.c)
 once(sys.argv[2], (fixed, fixed + "        for (int j = 0; j < phnum; j++) if (ph[j].p_type == 3) fixed = 1;\n"))
+fix = """    { "librendersystemvulkan.so", 0x22b990, 1, 0xac229b6c7f6fbc1aull, { 0xd2800001u },
+      "the renderer's lock lets in those that the threads already drawing wait for" },
+"""
+last = "};\n\nstatic uint64_t fnv1a"
+once(sys.argv[3], (last, fix + last))
 P
 [ -d "$work/openvr/.git" ] || git clone -q --filter=blob:none https://github.com/ValveSoftware/openvr.git "$work/openvr"
 git -C "$work/openvr" checkout -q 89a78f2224fae83a99334ee87609be92daed17f1
@@ -59,10 +69,13 @@ strip -S -o "$out/svr_host" "$native/build/host/svr_host"
 xcrun clang -arch arm64 -O2 -w -mmacosx-version-min=14.2 -I"$work/zstd/build/single_file_libs" "$svr/unzstd.c" -o "$out/unzstd"
 xcrun clang++ -arch arm64 -std=c++17 -O2 -mmacosx-version-min=14.2 "$here/puente.cpp" -o "$out/puente"
 lipo -thin arm64 "$kl/vendor-moltenvk/out/macos/libMoltenVK.dylib" -output "$out/moltenvk-game/libMoltenVK.dylib"
+# The loading room of the game, which puente opens
+xcrun swiftc -emit-library -O -target arm64-apple-macos14.2 "$m/loading/LoadingScene.swift" -o "$out/libalyxloading.dylib"
+install_name_tool -id '@loader_path/libalyxloading.dylib' "$out/libalyxloading.dylib"
 cp "$here/vr_fidelity_levels_override.csv" "$m/prepare_native_ui.py" "$m/normalize_save_names.py" "$out/"
 cp "$m/preparation/"{alyx.recipe,pipelines.py,install_cache.py,manage_cache.py,cache_control.py,merge_recordings.py,SOURCE.json} "$out/preparation/"
 cp "$m/preparation/gb/"*.py "$out/preparation/gb/"
 { for f in "VeRantyx:$src/LICENSE" "Klepton:$kl/LICENSE" "Fossilize:$fz/LICENSE" "Glovebox:$m/preparation/Glovebox-LICENSE" "OpenVR SDK:$native/vrruntime/openvr/LICENSE" "Zstandard:$work/zstd/LICENSE"; do
     echo "== ${f%%:*}"; echo; cat "${f#*:}"; echo; echo; done; echo "== Others"; echo; cat "$src/THIRD_PARTY_NOTICES.md"; } > "$out/LICENSES.txt"
-for f in "$out/moltenvk-game/libMoltenVK.dylib" "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente"; do codesign --force --sign - "$f"; done
+for f in "$out/moltenvk-game/libMoltenVK.dylib" "$out/libalyxloading.dylib" "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente"; do codesign --force --sign - "$f"; done
 otool -L "$out/alyx_host" "$out/svr_host" "$out/unzstd" "$out/puente"; ls -laR "$out"

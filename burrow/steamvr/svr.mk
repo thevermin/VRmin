@@ -14,6 +14,6 @@ $(OUT)/svr_game: $(OUT)/svr/game_mac.o $(OUT)/svr/client.o $(OUT)/svr/linux.o $(
 # alyx_host with its controllers through SteamVR
 $(OUT)/alyx_svr: $(OUT)/alyx_host.c.o $(OUT)/svr/input.o $(OUT)/svr/client.o $(OUT)/svr/linux.o $(SHARED)
 	clang++ -arch arm64 -mmacosx-version-min=$(MACOS_MIN) -g -o $@ $^ $(LDLIBS)
-$(OUT)/svr/input.o: $(SVR)/input.cpp $(SVR)/client.h $(VRRT_HDRS)
+$(OUT)/svr/input.o: $(SVR)/input.cpp $(SVR)/client.h $(SVR)/../../mac/steamvr/hand_skeleton.h $(VRRT_HDRS)
 	@mkdir -p $(dir $@)
-	clang++ $(CXXFLAGS) -I$(SVR) -c -o $@ $<
+	clang++ $(CXXFLAGS) -I$(SVR) -I$(SVR)/../../mac/steamvr -c -o $@ $<

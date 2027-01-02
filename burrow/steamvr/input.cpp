@@ -4,19 +4,67 @@
 // SteamVR has the last word in what each button does (the player's own bindings, or the community's) and in vibration.
 // Where the hands are and their fingers come from the runtime, as before: they are tied to the frame that is being drawn,
 // and going around through another process would add a delay. So each action has two handles, SteamVR's (the one the game
-// knows) and the runtime's.
+// knows) and the runtime's. Without controllers, while the Quest follows your hands, their fingers are the real ones, that
+// the bridge leaves in VRMIN_FINGERS.
 #include "gen_stubs.h"
 #include "vr_runtime.h"
+#include "vr_skeleton.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 #include "client.h"
 using namespace vr;
+#include "hand_skeleton.h"
 typedef EVRInputError R;
 typedef uint64_t H;
 
 namespace {
+// (see puente.cpp)
+struct Fingers { uint32_t sequence, followed[2]; float device[2][7], joint[2][26][7]; };
+bool fingers(int hand, Fingers &f) {
+  static const Fingers *const shared = [] {
+    const char *path = getenv("VRMIN_FINGERS");
+    int fd = path ? open(path, O_RDONLY) : -1;
+    void *m = fd < 0 ? MAP_FAILED : mmap(nullptr, sizeof(Fingers), PROT_READ, MAP_SHARED, fd, 0);
+    if (fd >= 0) close(fd);
+    return m == MAP_FAILED ? nullptr : (const Fingers *)m;
+  }();
+  if (!shared || hand < 0) return false;
+  for (int i = 0; i < 20; i++) {
+    uint32_t s = __atomic_load_n(&shared->sequence, __ATOMIC_ACQUIRE);
+    if (s & 1) continue;
+    memcpy(&f, shared, sizeof f);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&shared->sequence, __ATOMIC_RELAXED) == s) return f.followed[hand];
+  }
+  return false;
+}
+void bones(int hand, const Fingers &f, VRBoneTransform_t *out) {
+  double device[7];
+  std::copy(f.device[hand], f.device[hand] + 7, device);
+  hand_skeleton(hand == 0, device, f.joint[hand], out);
+}
+// How closed a finger is (0 thumb … 4 little), 0 to 1: how much its bones turn from one to the next
+float curl(const float j[26][7], int finger) {
+  const int first = finger ? 6 + (finger - 1) * 5 : 2, count = finger ? 4 : 3;
+  double before[3], sum = 0;
+  for (int b = 0; b < count; b++) {
+    const float *p = j[first + b], *q = j[first + b + 1];
+    double v[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]}, n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (double &x : v) x /= n > 1e-6 ? n : 1;
+    if (b) sum += std::acos(std::clamp(v[0] * before[0] + v[1] * before[1] + v[2] * before[2], -1., 1.));
+    std::copy(v, v + 3, before);
+  }
+  return (float)std::clamp(sum / (finger ? 4.2 : 1.6), 0., 1.);   // (radians of a closed hand)
+}
+
 class Input : public Stub_IVRInput {
   IVRInput *const svr, *const own;
   std::mutex mu;
@@ -30,11 +78,18 @@ class Input : public Stub_IVRInput {
     if (out) *out = a;
     return r;
   }
+  H sides[2] = {};   // (the runtime's handle of each hand)
+  int hand(H a) {   // whose skeleton an action is
+    InputSkeletalActionData_t d = {};
+    if (own->GetSkeletalActionData(mine(a), &d, sizeof d) != VRInputError_None || !d.activeOrigin) return -1;
+    return d.activeOrigin == sides[0] ? 0 : d.activeOrigin == sides[1] ? 1 : -1;
+  }
   R pose(R r, InputPoseActionData_t *d) { if (r == VRInputError_None && d->activeOrigin) d->activeOrigin = turn(toSvr, d->activeOrigin); return r; }
 public:
   Input(IVRInput *s, IVRInput *o) : svr(s), own(o) {
     H h;   // (the origins that poses give)
     for (const char *p : {"/user/hand/left", "/user/hand/right", "/user/head"}) GetInputSourceHandle(p, &h);
+    own->GetInputSourceHandle("/user/hand/left", &sides[0]); own->GetInputSourceHandle("/user/hand/right", &sides[1]);
   }
   R SetActionManifestPath(const char *p) override {
     own->SetActionManifestPath(p);
@@ -67,9 +122,27 @@ public:
   R GetBoneHierarchy(H a, BoneIndex_t *p, uint32_t n) override { return own->GetBoneHierarchy(mine(a), p, n); }
   R GetBoneName(H a, BoneIndex_t i, char *b, uint32_t n) override { return own->GetBoneName(mine(a), i, b, n); }
   R GetSkeletalReferenceTransforms(H a, EVRSkeletalTransformSpace s, EVRSkeletalReferencePose p, VRBoneTransform_t *t, uint32_t n) override { return own->GetSkeletalReferenceTransforms(mine(a), s, p, t, n); }
-  R GetSkeletalTrackingLevel(H a, EVRSkeletalTrackingLevel *l) override { return own->GetSkeletalTrackingLevel(mine(a), l); }
-  R GetSkeletalBoneData(H a, EVRSkeletalTransformSpace s, EVRSkeletalMotionRange m, VRBoneTransform_t *t, uint32_t n) override { return own->GetSkeletalBoneData(mine(a), s, m, t, n); }
-  R GetSkeletalSummaryData(H a, EVRSummaryType t, VRSkeletalSummaryData_t *d) override { return own->GetSkeletalSummaryData(mine(a), t, d); }
+  R GetSkeletalTrackingLevel(H a, EVRSkeletalTrackingLevel *l) override {
+    Fingers f;
+    if (l && fingers(hand(a), f)) { *l = VRSkeletalTracking_Full; return VRInputError_None; }
+    return own->GetSkeletalTrackingLevel(mine(a), l);
+  }
+  R GetSkeletalBoneData(H a, EVRSkeletalTransformSpace s, EVRSkeletalMotionRange m, VRBoneTransform_t *t, uint32_t n) override {
+    Fingers f;
+    const int h = t && n >= 31 ? hand(a) : -1;
+    if (!fingers(h, f)) return own->GetSkeletalBoneData(mine(a), s, m, t, n);
+    bones(h, f, t);
+    if (s == VRSkeletalTransformSpace_Model) vrrt::skeleton_to_model(t);
+    static bool said; if (!said) { said = true; vrrt::log("SteamVR: fingers of a hand without a controller"); }
+    return VRInputError_None;
+  }
+  R GetSkeletalSummaryData(H a, EVRSummaryType t, VRSkeletalSummaryData_t *d) override {
+    R r = own->GetSkeletalSummaryData(mine(a), t, d);
+    Fingers f;
+    const int h = r == VRInputError_None ? hand(a) : -1;
+    if (fingers(h, f)) for (int i = 0; i < 5; i++) d->flFingerCurl[i] = curl(f.joint[h], i);
+    return r;
+  }
   R GetSkeletalBoneDataCompressed(H a, EVRSkeletalMotionRange m, void *p, uint32_t n, uint32_t *q) override { return own->GetSkeletalBoneDataCompressed(mine(a), m, p, n, q); }
   R DecompressSkeletalBoneData(const void *p, uint32_t n, EVRSkeletalTransformSpace s, VRBoneTransform_t *t, uint32_t m) override { return own->DecompressSkeletalBoneData(p, n, s, t, m); }
   R TriggerHapticVibrationAction(H a, float s, float d, float f, float m, H r) override { return svr->TriggerHapticVibrationAction(a, s, d, f, m, r); }

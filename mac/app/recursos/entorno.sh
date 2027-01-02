@@ -111,7 +111,8 @@ cerrar_vrchat() {
 }
 # Alyx ARM64 (alyx.py) se cierra solo y guarda: se le da su tiempo. Falso si no estaba
 cerrar_alyx() {
-  [ -z "${VRMIN_VOILE_SIGUE:-}" ] && pgrep -f "$RES/alyx.py" >/dev/null 2>&1 || return 1
+  [ -z "${VRMIN_VOILE_SIGUE:-}" ] || return 1
+  pgrep -f "$RES/alyx.py" >/dev/null 2>&1 || { pkill -9 -f "$P/alyx/runtime/"; return; }   # (o solo el juego, que quedó suelto)
   pkill -f "$RES/alyx.py"
   local i; for i in $(seq 1 100); do pgrep -f "$RES/alyx.py" >/dev/null 2>&1 || return 0; sleep 0.5; done
   pkill -9 -f "$RES/alyx.py"; pkill -9 -f "$P/alyx/runtime/"

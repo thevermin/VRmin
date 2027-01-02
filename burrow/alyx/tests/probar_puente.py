@@ -74,14 +74,33 @@ class Host:
                 self.haptics.append(json.loads(body[1:]))
 
 
-def pose_line(number, t, x=0.0, trigger=0.0, yaw=0.0):
+# A loading room made up here: while the file of the game has something, a flat image of what it says
+ROOM = """#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static char path[999]; static uint32_t n; static int w, h, rooms;
+void *alyx_loading_create(const char *s, const char *g, const char *t) { strcpy(path, s); rooms++; return *g && *t ? path : 0; }
+void alyx_loading_destroy(void *r) { (void)r; n = 0; rooms--; }
+int32_t alyx_loading_resize(void *r, int32_t a, int32_t b) { (void)r; w = a; h = b; return 1; }
+uint32_t alyx_loading_frame(void *r, const float *head, const float *t, float ipd, double stamp, double now, uint8_t *out, size_t size, float *at, double *when) {
+  (void)r; (void)now; int c = EOF; FILE *f = fopen(path, "r"); if (f) { c = fgetc(f); fclose(f); }
+  if (c == EOF) return n = 0;
+  if (rooms != 1 || size != (size_t)w * h * 4 || ipd < .05 || t[0] > -1 || !head[15]) return 0;
+  memset(out, c, size); memcpy(at, head, 64); *when = stamp; return ++n;
+}"""
+
+
+def pose_line(number, t, x=0.0, trigger=0.0, yaw=0.0, fingers=False):
     q = [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)]
     eye = lambda side: [side * .032, 1.6, 0, 0, 0, 0, 1, -1.2, .9, -1.1, 1.0]
     hand = lambda side: [1, side * .2 + x, 1.1, -.3, *q, side * .2, 1.1, -.35, 0, 0, 0, 1,
                          trigger, .5, .25, -.75, 1, 1, 0, 1, 1, 0, 1, 0]
     xr = [1] + eye(-1) + eye(1) + hand(-1) + hand(1)
     assert len(xr) == 77
-    return json.dumps({"type": "pose", "id": number, "t": t, "xr": xr}).encode() + b"\n"
+    line = {"type": "pose", "id": number, "t": t, "xr": xr}
+    if fingers:   # (the right hand, followed without a controller)
+        line["hj1"] = [j + i / 10 for j in range(26) for i in range(7)]
+    return json.dumps(line, separators=(",", ":")).encode() + b"\n"
 
 
 def main():
@@ -91,8 +110,12 @@ def main():
                 HERE / "puente.cpp", "-o", tmp / "puente"], check=True)
         session = tmp / "sesion"
         session.mkdir()
+        (tmp / "sala.c").write_text(ROOM)
+        sp.run(["cc", "-shared", "-fPIC", tmp / "sala.c", "-o", tmp / "sala.so"], check=True)
         host = Host()
-        bridge = sp.Popen([tmp / "puente", tmp / "juego.dat", session], env={"VRMIN_GAME_PORT": str(host.port)}, stdout=sp.PIPE, text=True)
+        bridge = sp.Popen([tmp / "puente", tmp / "juego.dat", session], env={
+            "VRMIN_GAME_PORT": str(host.port), "VRMIN_FINGERS": str(tmp / "dedos"), "VRMIN_LOADING": str(tmp / "sala.so"), "VRMIN_LOADING_GAME": "juego",
+            "VERANTYX_NATIVE_LOADING_FILE": str(tmp / "cargando"), "VERANTYX_NATIVE_STAGE_FILE": str(tmp / "sala")}, stdout=sp.PIPE, text=True)
         try:
             check(tmp, session, host)
         finally:
@@ -167,6 +190,24 @@ def check(tmp, session, host):
         wait(f"frame {n}", lambda: host.frames[-1][4][:1] == bytes([n]))
     draw(41, (41, 0, 0, 255), stamp, W * 4)   # (a bigger image: another shared file)
     wait("a bigger frame", lambda: host.frames[-1][2] == W * 2 and host.frames[-1][4][:1] == bytes([41]))
+    # The loading room takes the place of the game's image, and gives it back
+    assert (session / "carga").exists()
+    (tmp / "cargando").write_text("L")
+    pose, rgba, ew, eh, pixels = wait("the loading room", lambda: host.frames[-1][4][:1] == b"L" and host.frames[-1])
+    assert (pose, rgba, ew, eh) == (8, 0, 1440, 1440) and pixels[-4:] == b"LLLL"
+    draw(43, (43, 0, 0, 255), stamp, W * 4)
+    time.sleep(.1)
+    assert host.frames[-1][4][:1] == b"L"
+    (tmp / "cargando").write_text("")
+    wait("the game again", lambda: host.frames[-1][4][:1] == bytes([43]))
+    # Fingers
+    fingers = lambda: struct.unpack("<III14f364f", (tmp / "dedos").read_bytes())
+    assert fingers()[1:3] == (0, 0)
+    host.control.sendall(pose_line(9, 1020.0, fingers=True))
+    f = wait("fingers", lambda: fingers()[2] == 1 and fingers()[0] % 2 == 0 and fingers())
+    assert f[1] == 0 and abs(f[-1] - 25.6) < 1e-4 and abs(f[3 + 14 + 182 + 8] - 1.1) < 1e-4, f
+    right = struct.unpack("<16f", game[HANDS + 128:HANDS + 192])
+    assert all(abs(a - b) < 1e-6 for a, b in zip(f[3 + 7:3 + 10], right[12:15]))
     at = HANDS + 400 + 16
     game[at + 4:at + 16] = struct.pack("<fff", .05, 1.0, .5)
     game[at:at + 4] = struct.pack("<I", 1)

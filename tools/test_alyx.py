@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -31,6 +32,7 @@ BRIDGE = """#!/usr/bin/env python3
 import sys, time
 open(sys.argv[2] + "/pantalla", "w").write("1440 1400 72\\n")
 open(sys.argv[2] + "/visor", "w").write("1")
+open(sys.argv[2] + "/carga", "w").write("1")
 time.sleep(60)
 """
 
@@ -57,6 +59,7 @@ class Alyx(unittest.TestCase):
         (ours / "puente").write_text(BRIDGE)
         self.served = t / "servidor.json"
         (ours / "svr_host").write_text(SERVER % str(self.served))
+        (ours / "libalyxloading.dylib").touch()
         (ours / "unzstd").write_text("#!/bin/sh\nexec cat\n")
         (ours / "unzstd").chmod(0o755)
         (a.RES / "steamvr_editor.js").write_text("x")
@@ -220,6 +223,38 @@ class Alyx(unittest.TestCase):
         self.assertTrue(env["VRMIN_STEAMVR"].endswith("steamvr/bin/linuxarm64/vrclient.so"))
         self.assertEqual((env["VRMIN_SVR_TMP"], env["VR_PATHREG_OVERRIDE"]), (server["VRMIN_SVR_TMP"], server["VR_PATHREG_OVERRIDE"]))
         self.assertTrue(server["VRMIN_POSES"].endswith("cuadros.dat"))
+        self.assertTrue(env["VRMIN_FINGERS"] and env["VERANTYX_NATIVE_LOADING_FILE"] and env["VERANTYX_NATIVE_STAGE_FILE"])
+
+    def test_close(self):
+        """A game that is stuck, and «Cerrar» pressed twice: nothing stays open."""
+        a = self.a; file = a.DATA / "imagen"; a.BASE.mkdir(parents=True, exist_ok=True)
+        with file.open("wb") as f:
+            f.truncate(64 + 88 + 4096 * 4096 * 8 + 4)
+        frames = a.Frames(file)
+        frames.still(); time.sleep(.1)
+        self.assertGreater(frames.still(), .09)
+        with file.open("r+b") as f:
+            f.seek(64 + 88 + 4096 * 4096 * 8); f.write(b"1")
+        self.assertLess(frames.still(), .05)
+        code = f"""if 1:
+            import signal, subprocess as sp, sys, time, pathlib
+            sys.path.insert(0, {str(ROOT / "mac/app/recursos")!r})
+            import alyx
+            def play(log, arguments):
+                game = sp.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(60)"], stdout=sp.PIPE)
+                game.stdout.read(1)
+                print(game.pid, flush=True)
+                try: time.sleep(60)
+                finally: alyx.stop(game, pathlib.Path({str(a.DATA)!r}) / "salir", .5)
+            alyx.play = play
+            real = sp.Popen.wait; sp.Popen.wait = lambda p, t=None: real(p, t and min(t, .5))
+            alyx.main("play")"""
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        pid = next(int(l) for l in p.stdout if l.strip().isdigit())
+        p.terminate(); time.sleep(.2); p.terminate()
+        p.stdout.read(); p.wait(10)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_main(self):
         a = self.a

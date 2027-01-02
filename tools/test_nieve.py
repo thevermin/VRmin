@@ -45,7 +45,7 @@ def frame(hour, time=.3, amount=1., x=0., only=False):
     snow['lens'].value = (1/T, 1/T); snow['pixel'].value = (1/W, 1/H); snow['time'].value = time; snow['amount'].value = amount
     snow['light'].value = (.50+.47*d, .60+.38*d, .76+.23*d); snow['aperture'].value = (0., 0., 0., -1.)
     ctx.enable(gl.BLEND); ctx.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE
-    quad.render(gl.TRIANGLE_STRIP, vertices=4, instances=1600)
+    quad.render(gl.TRIANGLE_STRIP, vertices=4, instances=3600)
     return np.frombuffer(fb.read(), np.uint8).reshape(H, W, 3)[::-1].astype(int)
 
 full, half = frame(6, only=True), frame(6, amount=.4, only=True)

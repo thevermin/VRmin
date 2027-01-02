@@ -331,7 +331,7 @@ def back_up(game):
 def build(game, depot, libraries):
     """BASE/runtime: our programs, and a folder with the shape of the game made of links to the real one."""
     ours = RES / "alyx"
-    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "vr_fidelity_levels_override.csv")]])
+    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "libalyxloading.dylib", "vr_fidelity_levels_override.csv")]])
     runtime = BASE / "runtime"
     try:
         if (runtime / "version.json").read_text() == stamp:
@@ -413,7 +413,7 @@ def environment(runtime, session, eye, fps):
         clean, KL_MVK_DIR=str(runtime / "moltenvk-game"),
         VERANTYX_SHADER_DIR=str(runtime), VERANTYX_SETTINGS_FILE=str(runtime / "native-vr-settings.txt"),
         VERANTYX_SHARED_FRAME=str(BASE / "cuadros.dat"), VERANTYX_NATIVE_QUIT_FILE=str(session / "salir"),
-        VERANTYX_NATIVE_GAME_DIR=str(runtime / "native-game/game/hlvr"), VERANTYX_NATIVE_EXPOSURE_EV="-1",
+        VERANTYX_NATIVE_GAME_DIR=str(runtime / "native-game/game/hlvr"), VERANTYX_NATIVE_EXPOSURE_EV="0",   # (the image as the game makes it: VeRantyx halves its light, and here it was too dark)
         VERANTYX_OUTPUT_EYE_WIDTH=str(eye[0]), VERANTYX_OUTPUT_EYE_HEIGHT=str(eye[1]), VERANTYX_DISPLAY_HZ=str(fps),
         VERANTYX_SYNC_TRACKING="1", VERANTYX_SHARED_FRUSTUM="1", VERANTYX_BENCH="0", VERANTYX_ASYNC_PIPELINES="1",
         KL_VK_ASYNC_PIPELINES="1", KL_VK_ASYNC_CACHE_DIR=str(here / "cache/workers"), KL_VK_PIPELINE_ARCHIVE=str(here / "cache/native.bin"),
@@ -449,8 +449,12 @@ def play(log, arguments):
     with tempfile.TemporaryDirectory(dir="/private/tmp" if Path("/private/tmp").is_dir() else None, prefix="vrmin-alyx-") as tmp:
         session = Path(tmp)
         (BASE / "cuadros.dat").unlink(missing_ok=True)
-        bridge = sp.Popen([runtime / "puente", BASE / "cuadros.dat", session], stdout=log, stderr=log, stdin=sp.DEVNULL)
+        fingers = dict(VRMIN_FINGERS=str(session / "dedos"))
+        loading = dict(VERANTYX_NATIVE_LOADING_FILE=str(session / "cargando.json"), VERANTYX_NATIVE_STAGE_FILE=str(session / "sala.json"))
+        bridge = sp.Popen([runtime / "puente", BASE / "cuadros.dat", session], stdout=log, stderr=log, stdin=sp.DEVNULL,
+                          env=dict(os.environ, **fingers, **loading, VRMIN_LOADING=str(runtime / "libalyxloading.dylib"), VRMIN_LOADING_GAME=str(game / "game/hlvr")))
         host = server = None
+        frames = Frames(BASE / "cuadros.dat")
         try:
             if not wait_for(session / "pantalla", bridge, 40):
                 raise RuntimeError(tr("El servidor de VRmin no respondió: encendelo desde VRmin Host.", "VRmin's server didn't answer: turn it on in VRmin Host."))
@@ -468,17 +472,20 @@ def play(log, arguments):
             host = sp.Popen([runtime / "alyx_host", "--libdir", runtime / "guest-lib", "--game", runtime / "native-game", "--", "-vr", "-steam", "-novid",
                              "-net_no_parallel_build", "-noasserts", "-nopassiveasserts", "-vulkan", "-nowindow", "+vr_fidelity_level_auto", "1",
                              *textures(memory()), "+map", "startup", *arguments],
-                            cwd=runtime / "native-game", env=dict(environment(runtime, session, (width, height), fps), **shared, VRMIN_STEAMVR=str(steamvr / "bin/linuxarm64/vrclient.so")), stdout=log, stderr=log, stdin=sp.DEVNULL)
+                            cwd=runtime / "native-game", env=dict(environment(runtime, session, (width, height), fps), **shared, VRMIN_STEAMVR=str(steamvr / "bin/linuxarm64/vrclient.so"), **fingers,
+                                     # (without who draws the loading room, the game would wait for it)
+                                     **(loading if (session / "carga").is_file() else {})), stdout=log, stderr=log, stdin=sp.DEVNULL)
             last = None
             while host.poll() is None:
                 if bridge.poll() is not None:
                     raise RuntimeError(tr("Se cortó la conexión con VRmin.", "The connection to VRmin was lost."))
                 last = show_progress(session / "progreso.json", last)
+                frames.still()
                 time.sleep(.5)
             if host.returncode:
                 raise RuntimeError(f"Alyx · {host.returncode}")
         finally:
-            stop(host, session / "salir")
+            stop(host, session / "salir", 10 if frames.still() > 5 else 40)   # (stuck, it wouldn't hear it)
             if server:   # (each change of the controllers is saved as it is made)
                 server.kill()
                 server.wait()
@@ -501,13 +508,31 @@ def show_progress(file, last):
     return now
 
 
-def stop(host, quit_file):
+class Frames:
+    """For how long the game hasn't drawn anything, in seconds."""
+    def __init__(self, file):
+        self.file, self.last, self.since = file, None, time.monotonic()
+
+    def still(self):
+        try:
+            with self.file.open("rb") as f:
+                now = f.read(68)[64:]   # (the numbers of its two images: see puente.cpp)
+                f.seek(64 + 88 + 4096 * 4096 * 8)
+                now += f.read(4)
+        except OSError:
+            now = None
+        if now != self.last:
+            self.last, self.since = now, time.monotonic()
+        return time.monotonic() - self.since
+
+
+def stop(host, quit_file, patience):
     """As from its own menu, so it saves; if it doesn't answer, by force."""
     if not host or host.poll() is not None:
         return
     quit_file.with_suffix(".new").write_text("quit\n")
     quit_file.with_suffix(".new").rename(quit_file)
-    for seconds, end in ((40, host.terminate), (5, host.kill)):
+    for seconds, end in ((patience, host.terminate), (5, host.kill)):
         try:
             return host.wait(seconds)
         except sp.TimeoutExpired:
@@ -520,12 +545,16 @@ def main(action, *arguments):
         raise ValueError(action)
     BASE.mkdir(parents=True, exist_ok=True)
     (DATA / "logs").mkdir(exist_ok=True)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # («Cerrar»: through the finally blocks)
+    def close(*_):   # («Cerrar»: through the finally blocks, where a second one can't cut them short)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, close)
     with (BASE / "session.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(tr("Alyx ARM64 ya está abierto o preparándose.", "Alyx ARM64 is already open or getting ready."))
+        sp.run(["/usr/bin/pkill", "-9", "-f", str(BASE / "runtime") + "/"])   # (a game left behind)
         if action == "prepare":
             prepare()
             return event(tr("Alyx ARM64 está listo", "Alyx ARM64 is ready"))
