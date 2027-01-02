@@ -5,8 +5,11 @@ import AppKit
 import IOSurface
 
 let PIXELS = 4096 * 4096 * 8, BLOCK = 88 + PIXELS   // (see puente.cpp)
-guard CommandLine.arguments.count > 1, case let fd = open(CommandLine.arguments[1], O_RDONLY), fd >= 0,
-      let map = mmap(nil, 64 + BLOCK * 2, PROT_READ, MAP_SHARED, fd, 0), map != MAP_FAILED else { exit(1) }
+let map: UnsafeMutableRawPointer = {
+    let fd = CommandLine.arguments.count > 1 ? open(CommandLine.arguments[1], O_RDONLY) : -1
+    guard fd >= 0, let m = mmap(nil, 64 + BLOCK * 2, PROT_READ, MAP_SHARED, fd, 0), m != MAP_FAILED else { exit(1) }
+    return m
+}()
 
 final class Window: NSObject, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable],
