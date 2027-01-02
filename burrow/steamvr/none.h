@@ -3,6 +3,11 @@
 #include <string.h>
 // Sound: a PulseAudio that answers and has no devices (the sound of the game and of the Mac is not SteamVR's here)
 static void *thing(void) { static char something[256]; return something; }
+static void *l_pa_api(void) {   // (pa_mainloop_api: its data and then functions, that here do nothing)
+    static void *api[24];
+    for (int i = 1; i < 24; i++) api[i] = (void *)thing;
+    return api;
+}
 static int ready(void) { return 4; }   // (PA_CONTEXT_READY)
 static const char *l_pa_strerror(int e) { (void)e; return ""; }
 static void (*g_pa_state)(void *, void *);
@@ -19,7 +24,7 @@ static void *l_pa_one(void *c, const void *which, void (*call)(void *, const voi
 // D-Bus: there is none
 static int l_no_bus(void) { return -2; }
 #define NONE \
-    {"pa_threaded_mainloop_new", (void *)thing}, {"pa_threaded_mainloop_get_api", (void *)thing}, \
+    {"pa_threaded_mainloop_new", (void *)thing}, {"pa_threaded_mainloop_get_api", (void *)l_pa_api}, \
     {"pa_context_new", (void *)thing}, {"pa_context_get_state", (void *)ready}, \
     {"pa_context_set_state_callback", (void *)l_pa_set_state_callback}, {"pa_context_connect", (void *)l_pa_connect}, \
     {"pa_context_get_server_info", (void *)l_pa_server}, {"pa_strerror", (void *)l_pa_strerror}, \
