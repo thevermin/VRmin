@@ -36,6 +36,16 @@ static int local_address(struct sockaddr_un *to, const uint8_t *from, unsigned l
     else inside(to->sun_path, sizeof to->sun_path, "s", name + 1, length - 3);
     return 1;
 }
+// (it asks for protocol 1, that Linux takes as 0)
+static int l_socket(int family, int type, int protocol) {
+    if (family != 1) { BELOW(int, "socket", int, int, int); return real(family, type, protocol); }
+    int s = socket(AF_UNIX, type & 15, 0), one = 1;
+    if (s < 0) return s;
+    if (type & 0x80000) fcntl(s, F_SETFD, FD_CLOEXEC);
+    if (type & 0x800) fcntl(s, F_SETFL, O_NONBLOCK);
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    return s;
+}
 static int l_connect(int fd, const void *a, unsigned n) {
     struct sockaddr_un u;
     if (!local_address(&u, a, n)) { BELOW(int, "connect", int, const void *, unsigned); return real(fd, a, n); }
@@ -117,7 +127,7 @@ static void *lookup(const char *name) {
         void *p = g_extra ? g_extra(name) : NULL;
         if (p) return p;
         static const struct { const char *name; void *fn; } table[] = {
-            {"connect", (void *)l_connect}, {"bind", (void *)l_bind}, {"getsockopt", (void *)l_getsockopt}, {"shm_open", (void *)l_shm_open},
+            {"socket", (void *)l_socket}, {"connect", (void *)l_connect}, {"bind", (void *)l_bind}, {"getsockopt", (void *)l_getsockopt}, {"shm_open", (void *)l_shm_open},
             {"shm_unlink", (void *)l_shm_unlink}, {"fopen", (void *)l_fopen}, {"fopen64", (void *)l_fopen}, {"fork", (void *)l_fork}, {"popen", (void *)l_popen},
             {"getdelim", (void *)l_getdelim}, {"mkdtemp", (void *)mkdtemp}, {"floorf", (void *)floorf}, {"ceilf", (void *)ceilf}};
         for (size_t i = 0; i < sizeof table / sizeof *table; i++) if (!strcmp(name, table[i].name)) return table[i].fn;
