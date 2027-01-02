@@ -50,6 +50,7 @@ final class Link {
     static volatile java.util.function.Consumer<JSONObject> notif;
     /** VRmin OS: lo que copiaste en la Mac (para pegarlo en el visor) */
     static volatile java.util.function.Consumer<JSONObject> clip;
+    static volatile java.util.function.Consumer<JSONObject> steamVr;   // (en el hilo de la conexión: SteamVrPage)
     /** VRmin OS: las notas de la Mac (la lista, o una nota que se guardó) */
     static volatile java.util.function.Consumer<JSONObject> notes;
     static volatile java.util.function.Consumer<JSONObject> music;   // VRmin OS: la app Música (lo que suena en la Mac)
@@ -570,6 +571,7 @@ final class Link {
             }
             if ("files".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = files; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("tear".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = tear; if (k != null) ui.post(() -> k.accept(o)); return; }
+            if ("svr".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = steamVr; if (k != null) k.accept(o); return; }
             if ("clip".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = clip; if (k != null) ui.post(() -> k.accept(o)); return; }
             if ("vkey".equals(o.optString("type"))) { java.util.function.Consumer<JSONObject> k = vkey; if (k != null) ui.post(() -> k.accept(o)); return; }
             if (!"lobby2d".equals(o.optString("type"))) return;

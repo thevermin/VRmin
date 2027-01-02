@@ -136,7 +136,7 @@ final class GameMenuUi implements Link.Listener {
     View view() { return root; }
     void screens() { tab=1; drawnKey=""; render(); }
     void start() { Link.I.addListener(this); Link.I.send("{\"type\":\"overlayList\"}"); Tutorials.auto(root, "juego_menu"); root.post(tick); }
-    void stop() { Link.I.removeListener(this); root.removeCallbacks(tick); }
+    void stop() { closeSteamVr(); Link.I.removeListener(this); root.removeCallbacks(tick); }
 
     private SharedPreferences prefs() { return ctx.getSharedPreferences("qvb", Context.MODE_PRIVATE); }
 
@@ -486,6 +486,14 @@ final class GameMenuUi implements Link.Listener {
     /// Página «Manos y láser»: a la izquierda jugar con las manos y sus gestos; a la derecha el ángulo de las manos del juego
     private void renderHands() {
         list = left;
+        JSONObject st = Link.I.state(), adv = st == null ? null : st.optJSONObject("adv"), g = adv == null ? null : adv.optJSONObject("game");
+        if (g != null && g.optBoolean("steamvrPage")) {
+            left.addView(Ui.section(ctx, "SteamVR"));
+            LinearLayout sv = Ui.row(ctx, "gamepad", I18n.t("Configurar los controles"), I18n.t("La pantalla de SteamVR: qué hace cada botón en este juego"));
+            sv.addView(Ui.label(ctx, "›", 26, Ui.TEXT2, false));
+            sv.setOnClickListener(v -> openSteamVr());
+            left.addView(sv);
+        }
         left.addView(Ui.section(ctx, I18n.t("Jugar con las manos")));
         toggle(I18n.t("Jugar con las manos (experimental)"), I18n.t("Sin controles, tus manos hacen de control con gestos. No se recomienda en juegos rápidos."),
                 prefs().getBoolean("handGestures", true), on -> { prefs().edit().putBoolean("handGestures", on).apply(); host.setHandGestures(on); });
@@ -534,6 +542,34 @@ final class GameMenuUi implements Link.Listener {
         LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp2.topMargin = dp(ctx, 12);
         right.addView(reset, rlp2);
+    }
+
+    /// La pantalla de controles de SteamVR, sobre todo el menú
+    private SteamVrPage steamVr;
+    private LinearLayout steamVrView;
+    private void openSteamVr() {
+        if (steamVr != null) return;
+        steamVr = new SteamVrPage(ctx);
+        steamVrView = new LinearLayout(ctx);
+        steamVrView.setOrientation(LinearLayout.VERTICAL);
+        steamVrView.setBackground(Ui.glass(ctx, 36, 255));
+        steamVrView.setPadding(dp(ctx, 20), dp(ctx, 16), dp(ctx, 20), dp(ctx, 20));
+        steamVrView.setClickable(true);   // (los toques no pasan al menú de atrás)
+        TextView back = Ui.pill(ctx, I18n.t("Volver"));
+        Ui.leadingIcon(back, "back", 18, WidgetKit.text());
+        back.setOnClickListener(v -> closeSteamVr());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = dp(ctx, 12);
+        steamVrView.addView(back, blp);
+        steamVrView.addView(steamVr.web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(steamVrView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+    private void closeSteamVr() {
+        if (steamVr == null) return;
+        root.removeView(steamVrView);
+        steamVrView.removeAllViews();
+        steamVr.close();
+        steamVr = null; steamVrView = null;
     }
 
     /// Página «Gestos de las manos»: arriba el perfil (sala VR o juegos); mano izquierda a la izquierda, derecha a la derecha

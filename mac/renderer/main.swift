@@ -2973,7 +2973,7 @@ final class GameProfiles {
         if !current.isEmpty {
             let g = effective(current)
             o["game"] = ["name": current, "scale": g.scale, "auto": g.auto, "fovk": g.fovk, "index": g.index, "vive": g.vive, "own": hasOwn(current),
-                         "steamvr": game.steamVROn]   // (con SteamVR real los controles los maneja SteamVR)
+                         "steamvr": game.steamVROn, "steamvrPage": game.steamVROn && game.steamVRPage]   // (con SteamVR real los controles los maneja SteamVR)
         }
         return o
     }
@@ -3090,6 +3090,7 @@ final class GameLink {
     var sendNative: (Data) -> Void = { _ in }
     /// La conexión del driver de SteamVR (-1: no hay): con SteamVR real el Quest muestra tus manos reales en el juego
     private var steamVRFd: Int32 = -1
+    private(set) var steamVRPage = false   // (la pantalla de controles de SteamVR se puede abrir en el visor: ver SteamVRPage)
     var steamVROn: Bool { lock.lock(); defer { lock.unlock() }; return steamVRFd >= 0 }
     /// Le dice al Quest si el juego corre con SteamVR real (también cuando el Quest se vuelve a conectar)
     func sendSteamVR() {
@@ -3324,11 +3325,13 @@ final class GameLink {
                 GameProfiles.shared.autoTick(Data(buf[1..<n]))
             case 9:
                 // El runtime dice qué juego es: se le mandan sus ajustes (resolución, campo de visión, controles de Index)
-                let app = String(decoding: buf[1..<n], as: UTF8.self)
+                // (Alyx ARM64 agrega, en otro renglón, que sus controles son de un SteamVR: también es SteamVR real)
+                let said = String(decoding: buf[1..<n], as: UTF8.self).split(separator: "\n").map(String.init), app = said.first ?? ""
+                let page = said.count > 1 && said[1] == "SteamVR"
                 Perf.shared.beginRuntime()
                 GameProfiles.shared.begin(app: app)
                 sendTo(fd, Data(GameProfiles.shared.configLine(fps: halfRate ? FPS / 2 : FPS, hello: true).utf8))
-                if app == "SteamVR" { lock.lock(); steamVRFd = fd; lock.unlock(); sendSteamVR() }
+                if app == "SteamVR" || page { lock.lock(); steamVRFd = fd; steamVRPage = page; lock.unlock(); sendSteamVR() }
             case 4:
                 // Esta conexión es solo de imágenes: no le mandamos poses
                 lock.lock(); clients[fd] = nil; pending[fd] = nil; let left = clients.count; lock.unlock()
@@ -4125,7 +4128,7 @@ final class AudioTap {
     var gameEnabled = true   // VR_AUDIO=0: el sonido de los juegos queda en la Mac
     init(link: Link, muteMac: Bool) { self.link = link; self.gameMute = muteMac; self.muteMac = muteMac }
 
-    /// Procesos de Wine que usan audio (cualquier Wine: el del prototipo o el de GameHub)
+    /// Procesos de Wine que usan audio (cualquier Wine: el del prototipo o el de GameHub), y Alyx ARM64, que va sin Wine
     private func wineProcesses() -> [AudioObjectID] {
         let sys = AudioObjectID(kAudioObjectSystemObject)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -4140,7 +4143,7 @@ final class AudioTap {
             var buf = [CChar](repeating: 0, count: 4096)
             if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 {
                 let path = String(cString: buf).lowercased()
-                if path.contains("wine") { out.append(id) }
+                if path.contains("wine") || path.hasSuffix("/alyx_host") { out.append(id) }
             }
         }
         return out.sorted()
@@ -8344,6 +8347,39 @@ final class Typing {
     }
 }
 
+/// La pantalla de SteamVR para cambiar los controles, en el visor. Su servidor la da solo dentro de la Mac (127.0.0.1:27062):
+/// cada conexión que abre la página en el visor pasa por la nuestra, cifrada, en mensajes «svr» (id: cuál; text: lo que va,
+/// en base64; sin text, se cerró). Del otro lado está SteamVrPage.java.
+final class SteamVRPage {
+    static let shared = SteamVRPage()
+    private let queue = DispatchQueue(label: "steamvr.pagina")
+    private var open: [UInt32: NWConnection] = [:]
+    func from(_ id: UInt32, _ text: String?) {
+        queue.async { [self] in
+            guard let text, let data = Data(base64Encoded: text) else { open.removeValue(forKey: id)?.cancel(); return }
+            let c = open[id] ?? start(id)
+            c.send(content: data, completion: .contentProcessed { _ in })
+        }
+    }
+    private func start(_ id: UInt32) -> NWConnection {
+        let c = NWConnection(host: "127.0.0.1", port: 27062, using: .tcp)
+        open[id] = c
+        c.stateUpdateHandler = { [weak self] s in if case .failed = s { self?.end(id) } else if case .waiting = s { self?.end(id) } }
+        c.start(queue: queue)
+        receive(id, c)
+        return c
+    }
+    private func receive(_ id: UInt32, _ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 48 << 10) { [weak self] data, _, done, error in
+            guard let self, self.open[id] === c else { return }
+            if let data, !data.isEmpty { self.tell(id, ",\"text\":\"\(data.base64EncodedString())\"") }
+            if done || error != nil { self.end(id) } else { self.receive(id, c) }
+        }
+    }
+    private func end(_ id: UInt32) { if let c = open.removeValue(forKey: id) { c.cancel(); tell(id, "") } }
+    private func tell(_ id: UInt32, _ rest: String) { var d = Data([3]); d.append(Data("{\"type\":\"svr\",\"id\":\(id)\(rest)}".utf8)); native.send(d) }
+}
+
 /// Un pedido para VRmin Host (la app de la Mac escucha en el puerto 9102)
 func toHost(_ o: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
@@ -8459,6 +8495,8 @@ func handleQuestMessage(_ line: Data, fromWeb: Bool = false) {
     } else if m.type == "liveVR", let key = m.msg, let on = m.on,
               ["gameSgsr","displayLock","mixedHands","gameCompanion"].contains(key) {
         toHost(["qvb":"liveVR", "key":key, "on":on])
+    } else if m.type == "svr", !fromWeb, let c = m.id {   // la pantalla de controles de SteamVR, en el menú del juego
+        SteamVRPage.shared.from(c, m.text)
     } else if m.type == "gamecfg" {   // Ajustes › Avanzado (desde el Quest)
         GameProfiles.shared.apply(scope: m.scope ?? "all", scale: m.scale, auto: m.auto, fovk: m.fovk, index: m.index, vive: m.vive, reset: m.reset ?? false,
                                   eye: m.eye, fps: m.fps, mbps: m.mbps, fov: m.fov)

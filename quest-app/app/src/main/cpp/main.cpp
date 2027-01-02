@@ -2684,6 +2684,7 @@ static void networkLoop() {
                         g_gameActive = t.find("\"game\":true") != std::string::npos;
                         javaPacket(buf.data(), n);
                     }
+                    else if (t.find("\"type\":\"svr\"") != std::string::npos) javaPacket(buf.data(), n);   // la pantalla de controles de SteamVR
                     else if (t.find("\"vkey\"") != std::string::npos) javaPacket(buf.data(), n);   // VRmin OS: el teclado de la Mac escribe en el visor
                     else if (t.find("\"type\":\"typing\"") != std::string::npos) g_typingUntil = nowMs() + 2500;   // VRmin OS: escribís en la Mac: se ve tu teclado real
                     else if (t.find("\"type\":\"photos\"") != std::string::npos) javaPacket(buf.data(), n);

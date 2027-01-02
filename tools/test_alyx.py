@@ -60,6 +60,7 @@ class Alyx(unittest.TestCase):
         self.served = t / "servidor.json"
         (ours / "svr_host").write_text(SERVER % str(self.served))
         (ours / "libalyxloading.dylib").touch()
+        (ours / "Half-Life Alyx").write_text("#!/bin/sh\nexec sleep 60\n")
         (ours / "unzstd").write_text("#!/bin/sh\nexec cat\n")
         (ours / "unzstd").chmod(0o755)
         (a.RES / "steamvr_editor.js").write_text("x")
@@ -243,8 +244,7 @@ class Alyx(unittest.TestCase):
             def play(log, arguments):
                 game = sp.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(60)"], stdout=sp.PIPE)
                 game.stdout.read(1)
-                print(game.pid, flush=True)
-                try: time.sleep(60)
+                try: print(game.pid, flush=True); time.sleep(60)
                 finally: alyx.stop(game, pathlib.Path({str(a.DATA)!r}) / "salir", .5)
             alyx.play = play
             real = sp.Popen.wait; sp.Popen.wait = lambda p, t=None: real(p, t and min(t, .5))

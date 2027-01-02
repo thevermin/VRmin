@@ -58,7 +58,8 @@ class Host:
             body = file.read(struct.unpack(">I", head)[0])
             kind = body[0]
             if kind == 9:
-                self.name, self.control = body[1:].decode(), s
+                self.name, self.control = body[1:].decode().split("\n")[0], s
+                assert body.endswith(b"\nSteamVR")
                 s.sendall(b'{"type":"config","eye":1440,"fps":72,"fovk":0.900,"index":0,"pv":1}\n')
             elif kind == 5:
                 nonce, slot = struct.unpack(">II", body[1:9])

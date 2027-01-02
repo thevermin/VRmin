@@ -16,6 +16,21 @@ jobs:
         run: python3 burrow/alyx/tests/probar_puente.py
       - name: Compilar
         run: bash burrow/alyx/build.sh "$RUNNER_TEMP/alyx" "$RUNNER_TEMP/salida"
+      - name: La ventana de la Mac, con una imagen inventada
+        run: |
+          python3 - <<'PY'
+          import struct
+          w, h = 2304, 1152
+          with open("/tmp/cuadros.dat", "wb") as f:
+              f.truncate(64 + (88 + 4096 * 4096 * 8) * 2)
+              f.write(struct.pack("<6i", 0, 0, 0, 0, 2, 0)); f.seek(64)
+              f.write(struct.pack("<4I", 1, w, h, 87).ljust(88, b"\0"))
+              f.write(b"".join(bytes((40, y * 255 // h, 255 if x // 64 % 2 else 90, 255)) for y in range(h) for x in range(w)))
+          PY
+          "$RUNNER_TEMP/salida/Half-Life Alyx" /tmp/cuadros.dat & sleep 6
+          screencapture -x "$RUNNER_TEMP/ventana.png"; ps -o rss=,pcpu= -p $!; kill $!
+      - uses: actions/upload-artifact@v4
+        with: { name: ventana, path: "${{ runner.temp }}/ventana.png" }
       - uses: actions/upload-artifact@v4
         with: { name: alyx, path: "${{ runner.temp }}/salida" }
       - name: Pruebas del cargador (archivos, hilos y memoria de Linux)

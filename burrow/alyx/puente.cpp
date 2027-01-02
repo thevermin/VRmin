@@ -493,7 +493,7 @@ struct Bridge {
       if (control < 0 && now() >= controlAt) {
         control = connect_host(port);
         if (control < 0) controlAt = now() + 1;
-        else { puts("Connected to VRmin Host"); send_packet(control, 9, "Half-Life Alyx", 14); }   // (the name of its folder: the key of its settings)
+        else { puts("Connected to VRmin Host"); send_packet(control, 9, "Half-Life Alyx\nSteamVR", 22); }   // (the name of its folder, the key of its settings; and who has the controllers)
       }
       pollfd p = {control, POLLIN, 0};
       poll(&p, control >= 0 ? 1 : 0, 1);   // (1 ms: how late a finished frame can be seen)

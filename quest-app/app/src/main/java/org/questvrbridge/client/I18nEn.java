@@ -848,6 +848,8 @@ final class I18nEn {
         m.put("Abrir igualmente", "Open anyway");
         m.put("VRChat se abre con un motor propio y con Steam para Mac: tarda más que los otros juegos. Solo hay que esperar.", "VRChat opens with its own engine and Steam for Mac, so it takes longer than other games. Just wait.");
         m.put("Se está abriendo SteamVR: el juego va a tardar un poco más. Solo hay que esperar.", "SteamVR is opening: the game will take a little longer. Just wait.");
+        m.put("Configurar los controles", "Set up the controllers");
+        m.put("La pantalla de SteamVR: qué hace cada botón en este juego", "SteamVR's own page: what each button does in this game");
         m.put("Con SteamVR real los controles los maneja SteamVR (sus perfiles de controles, en su menú).", "With real SteamVR, the controllers are handled by SteamVR (its controller profiles, in its menu).");
         m.put("Para juegos hechos para los controles de Vive: el stick hace de trackpad (moverlo es deslizar el dedo, hundirlo es hacer clic)", "For games made for Vive controllers: the thumbstick acts as the trackpad (move it to slide, press it to click)");
         m.put("Para juegos que funcionan mejor con Index: los dedos se mueven según cómo tocás los botones", "For games that work better with Index: fingers move based on how you touch the buttons");

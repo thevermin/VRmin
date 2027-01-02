@@ -331,7 +331,7 @@ def back_up(game):
 def build(game, depot, libraries):
     """BASE/runtime: our programs, and a folder with the shape of the game made of links to the real one."""
     ours = RES / "alyx"
-    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "libalyxloading.dylib", "vr_fidelity_levels_override.csv")]])
+    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "svr_host", "puente", "Half-Life Alyx", "libalyxloading.dylib", "vr_fidelity_levels_override.csv")]])
     runtime = BASE / "runtime"
     try:
         if (runtime / "version.json").read_text() == stamp:
@@ -342,7 +342,7 @@ def build(game, depot, libraries):
     new = BASE / "runtime.new"
     shutil.rmtree(new, ignore_errors=True)
     shutil.copytree(ours, new)
-    for program in ("alyx_host", "svr_host", "puente"):
+    for program in ("alyx_host", "svr_host", "puente", "Half-Life Alyx"):
         (new / program).chmod(0o755)
     link_libraries(new / "guest-lib", (depot / BINS[0], depot / BINS[1], libraries))
     root = new / "native-game"
@@ -453,7 +453,7 @@ def play(log, arguments):
         loading = dict(VERANTYX_NATIVE_LOADING_FILE=str(session / "cargando.json"), VERANTYX_NATIVE_STAGE_FILE=str(session / "sala.json"))
         bridge = sp.Popen([runtime / "puente", BASE / "cuadros.dat", session], stdout=log, stderr=log, stdin=sp.DEVNULL,
                           env=dict(os.environ, **fingers, **loading, VRMIN_LOADING=str(runtime / "libalyxloading.dylib"), VRMIN_LOADING_GAME=str(game / "game/hlvr")))
-        host = server = None
+        host = server = window = None
         frames = Frames(BASE / "cuadros.dat")
         try:
             if not wait_for(session / "pantalla", bridge, 40):
@@ -475,6 +475,7 @@ def play(log, arguments):
                             cwd=runtime / "native-game", env=dict(environment(runtime, session, (width, height), fps), **shared, VRMIN_STEAMVR=str(steamvr / "bin/linuxarm64/vrclient.so"), **fingers,
                                      # (without who draws the loading room, the game would wait for it)
                                      **(loading if (session / "carga").is_file() else {})), stdout=log, stderr=log, stdin=sp.DEVNULL)
+            window = sp.Popen([runtime / "Half-Life Alyx", BASE / "cuadros.dat"], stdout=log, stderr=log, stdin=sp.DEVNULL)
             last = None
             while host.poll() is None:
                 if bridge.poll() is not None:
@@ -486,6 +487,9 @@ def play(log, arguments):
                 raise RuntimeError(f"Alyx · {host.returncode}")
         finally:
             stop(host, session / "salir", 10 if frames.still() > 5 else 40)   # (stuck, it wouldn't hear it)
+            if window:
+                window.kill()
+                window.wait()
             if server:   # (each change of the controllers is saved as it is made)
                 server.kill()
                 server.wait()
