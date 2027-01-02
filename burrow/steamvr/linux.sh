@@ -24,10 +24,10 @@ if ! kill -0 $server; then
 fi
 (mkdir -p web && cd web && cp "$here/tests/editor.mjs" . && npm i --silent playwright >/dev/null 2>&1 && npx playwright install --with-deps --only-shell chromium >/dev/null 2>&1)
 page="$svr/resources/webinterface/dashboard"; cp "$here/../../mac/app/recursos/steamvr_editor.js" "$page/vrmin.js"   # (as alyx.py does)
-sed 's#<head>#<head><script src="vrmin.js"></script>#' "$page/controllerbinding.html" > "$page/vrmin.html"
+grep -q vrmin.js "$page/controllerbinding.html" || sed -i 's#<head>#<head><script src="vrmin.js"></script>#' "$page/controllerbinding.html"
 for app in "" 546560; do
   echo "=== game, as app «$app»"; SteamAppId=$app SteamGameId=$app timeout 60 ./game "$here/tests/actions.json" 1 20 > game.out 2>&1 & g=$!
-  sleep 6; [ -n "$app" ] && (cd web && LD_LIBRARY_PATH= timeout 60 node editor.mjs "http://127.0.0.1:27062/dashboard/vrmin.html"); wait $g; grep "game:" game.out | grep -v "fire 0/1" | head -12
+  sleep 6; [ -n "$app" ] && (cd web && LD_LIBRARY_PATH= timeout 60 node editor.mjs "http://127.0.0.1:27062/dashboard/controllerbinding.html"); wait $g; grep "game:" game.out | grep -v "fire 0/1" | head -12
 done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -1; (ss -ltnp; ss -lxp) | grep -i "vr\|2706"
 ps -eo pid,rss,pcpu,args | grep vrserver | grep -v grep; find home/config -type f | head -40; du -sh "$svr"/* "$svr"/resources/* | sort -h | tail -30; cat poses.log; echo "=== server"; cat server.out | head -40; for f in home/log/*.txt home/.steam/steam/logs/vr*.txt; do [ -f "$f" ] && { echo "--- $f"; head -150 "$f" | cut -c1-260; }; done
