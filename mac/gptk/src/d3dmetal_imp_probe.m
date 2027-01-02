@@ -196,8 +196,8 @@ static CVPixelBufferRef g_sbs_pb3 = NULL;    // third surface: reuse comes ~3 fr
 static IOSurfaceRef g_sbs_io3 = NULL;
 static int g_surf_cur = 0;                   // index of the surface the capture loop writes this iteration
 static int g_surf_busy[3] = { 0, 0, 0 };     // surface still owned by an in-flight send (until its ack arrives)
-static dispatch_queue_t g_enc_queue = NULL;  // concurrent send queue (up to two frames in flight to the renderer)
-static int g_enc_inflight = 0;               // jobs queued/in the encoder (backpressure: at most the two surfaces)
+static dispatch_queue_t g_enc_queue = NULL;  // concurrent send queue (up to three frames in flight to the renderer)
+static int g_enc_inflight = 0;               // jobs queued/in the encoder (backpressure: one per surface)
 static int g_rt_cls_logged = 0;
 static int g_tex_logged = 0;
 static int g_eye_w = 1824, g_eye_h = 1920;
@@ -392,15 +392,15 @@ __attribute__((ms_abi)) void vrmin_set_sources2(void *tex0, uint32_t sub0, uint3
 }
 
 /* Natural backpressure like the shared-memory slot wait: the runtime DLL calls this on
-   the game thread before freezing the next frame. At most two frames stay in flight to
-   the renderer; when both slots are busy the game waits for the next ack instead of
+   the game thread before freezing the next frame. At most three frames stay in flight to
+   the renderer; when all three slots are busy the game waits for the next ack instead of
    running ahead of the encoder / network. */
 __attribute__((ms_abi)) void vrmin_wait_frame_slot(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 1;
     pthread_mutex_lock(&g_src_lock);
-    while (__atomic_load_n(&g_enc_inflight, __ATOMIC_ACQUIRE) >= 2) {
+    while (__atomic_load_n(&g_enc_inflight, __ATOMIC_ACQUIRE) >= 3) {
         if (pthread_cond_timedwait(&g_pair_cond, &g_src_lock, &ts) != 0) break;
     }
     pthread_mutex_unlock(&g_src_lock);
@@ -2008,7 +2008,7 @@ static void capture_loop(void) {
         }
         if (g_captured && (!nal_mode_active() || source_both_bound())
                    && (!nal_real() || __atomic_load_n(&g_frame_pending, __ATOMIC_ACQUIRE))
-                   && __atomic_load_n(&g_enc_inflight, __ATOMIC_RELAXED) < 2
+                   && __atomic_load_n(&g_enc_inflight, __ATOMIC_RELAXED) < 3
                    && pick >= 0) {
             /* Latch the pose pair with the textures: do_send runs ~14 ms later,
                after the encoder, so reading the live g_src_pose there could stamp
@@ -2069,7 +2069,7 @@ static void capture_loop(void) {
                     __atomic_sub_fetch(&g_enc_inflight, 1, __ATOMIC_RELAXED);
                     vk_sync_set_inflight();
                     /* Wake the capture loop at once so it can submit the next game frame and
-                       keep two frames in the renderer's encoder instead of sleeping until the
+                       keep three frames in the renderer's encoder instead of sleeping until the
                        next game tick. */
                     pthread_mutex_lock(&g_src_lock);
                     pthread_cond_broadcast(&g_pair_cond);

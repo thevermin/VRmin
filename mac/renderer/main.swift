@@ -2114,14 +2114,18 @@ final class Shared {
     private var _pose: Pose?
     private var _forceKey = true
     private var _inFlight = 0
+    private var _sendBacklog = 0
 
     var pose: Pose? { lock.lock(); defer { lock.unlock() }; return _pose }
+    var sendBacklog: Int { lock.lock(); defer { lock.unlock() }; return _sendBacklog }
+    func setSendBacklog(_ n: Int) { lock.lock(); _sendBacklog = n; lock.unlock() }
     func setPose(_ p: Pose) { lock.lock(); _pose = p; lock.unlock() }
     func requestKey() { lock.lock(); _forceKey = true; lock.unlock() }
     func takeKey() -> Bool { lock.lock(); defer { lock.unlock() }; let k = _forceKey; _forceKey = false; return k }
     func beginFrame() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if _inFlight >= 2 { return false }
+        // Three frames in flight: normal hardware VT needs three to reach its full rate.
+        if _inFlight >= 3 { return false }
         _inFlight += 1
         return true
     }
@@ -2250,11 +2254,12 @@ final class Encoder {
     private var session: VTCompressionSession!
     private let link: Link
     private let shared: Shared
+    private var ptsSeq: Int64 = 0
 
     init?(link: Link, shared: Shared) {
         self.link = link
         self.shared = shared
-        if !makeSession(lowLatency: true) { print("ERROR: no se pudo crear el codificador de video"); return nil }
+        if !makeSession(preferLowLatency: false) { print("ERROR: no se pudo crear el codificador de video"); return nil }
     }
 
     /// Si el codificador descarta todos los cuadros (le pasa a algunos tamaños en el modo de baja latencia), se arma de
@@ -2274,26 +2279,28 @@ final class Encoder {
         statLock.unlock()
         if report { print("[mac] Codificador \(W)x\(H): \(o) cuadros codificados, \(d) descartados, \(e) con error (últimos 5 s)") }
         if bad {
-            print("[mac] ERROR: el codificador descartó 20 cuadros seguidos a \(W)x\(H). Lo armo de nuevo\(r == 1 ? " sin el modo de baja latencia" : "")…")
+            print("[mac] ERROR: el codificador descartó 20 cuadros seguidos a \(W)x\(H). Lo armo de nuevo\(r == 1 ? " con el modo de baja latencia" : "")…")
             DispatchQueue.global().async { [self] in
                 sessionLock.lock()
                 defer { sessionLock.unlock() }
                 if let s = session { VTCompressionSessionInvalidate(s) }
                 session = nil
-                _ = makeSession(lowLatency: false)
+                _ = makeSession(preferLowLatency: r == 1)
                 shared.requestKey()
             }
         }
     }
 
     @discardableResult
-    private func makeSession(lowLatency ll: Bool) -> Bool {
+    private func makeSession(preferLowLatency: Bool) -> Bool {
         let lowLatency = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl as String: true] as CFDictionary
         // HEVC primero (si se eligió); si la Mac no puede, H.264. Si VideoToolbox elige la CPU (pasa con imágenes
         // muy grandes: en H.264, más de 4096 de ancho), primero se prueba el otro códec por hardware; la CPU, al final
         var cpu: (VTCompressionSession, Bool, Bool)? = nil
         search: for hevc in (CODEC_HEVC ? [true, false] : [false, true]) {
-            for spec in (ll ? [lowLatency, nil] : [nil]) as [CFDictionary?] {
+            // Normal hardware first (faster on Apple silicon); low-latency rate control only as fallback.
+            let specs: [CFDictionary?] = preferLowLatency ? [lowLatency, nil] : [nil, lowLatency]
+            for spec in specs {
                 var s: VTCompressionSession?
                 let st = VTCompressionSessionCreate(
                     allocator: nil, width: Int32(W), height: Int32(H),
@@ -2311,7 +2318,7 @@ final class Encoder {
                 if !CODEC_HEVC && hevc { print("Codificador: H.264 no puede por hardware a \(W)x\(H); uso HEVC") }
                 session = s
                 CODEC_HEVC = hevc
-                print("Codificador: \(hevc ? "HEVC" : "H.264") por hardware" + (spec != nil ? ", modo baja latencia" : " (sin modo baja latencia)"))
+                print("Codificador: \(hevc ? "HEVC" : "H.264") por hardware" + (spec != nil ? ", modo baja latencia" : " (normal)"))
                 break search
             }
         }
@@ -2336,7 +2343,8 @@ final class Encoder {
         set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse, quiet: true)
         set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: BITRATE))
         set(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: FPS))
-        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: FPS * 2))
+        // TCP already retransmits; request keyframes on demand instead of forcing them every 2 seconds.
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: FPS * 10))
         VTCompressionSessionPrepareToEncodeFrames(session)
         return true
     }
@@ -2349,9 +2357,17 @@ final class Encoder {
     }
 
     func encode(_ pb: CVPixelBuffer, frameNo: Int64, poseId: UInt32, forceKey: Bool, start: UInt64, onDone: (() -> Void)? = nil) {
+        // Drop before encoding when the network send queue is backed up. The encoder only sees
+        // frames that will be sent, so the stream stays valid without dropped references.
+        // Keep keyframes: the decoder may be waiting for one.
+        if !forceKey && shared.sendBacklog > 1_000_000 {
+            shared.endFrame()
+            Perf.shared.addDrop()
+            onDone?()
+            return
+        }
         let props: CFDictionary? = forceKey
             ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
-        let pts = CMTime(value: frameNo, timescale: CMTimeScale(FPS))
         let link = self.link, shared = self.shared
         let encT = DispatchTime.now().uptimeNanoseconds
         // No acumular imágenes mientras se vuelve a crear la sesión.
@@ -2364,6 +2380,10 @@ final class Encoder {
         }
         defer { sessionLock.unlock() }
         guard let session else { shared.endFrame(); onDone?(); return }
+        // PTS advances only for encoded frames: skipped inputs must not inflate the bit budget
+        // (otherwise one late frame becomes multi-megabyte and stalls the send queue).
+        let pts = CMTime(value: ptsSeq, timescale: CMTimeScale(FPS))
+        ptsSeq += 1
         let st = VTCompressionSessionEncodeFrame(
             session, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: props, infoFlagsOut: nil
@@ -3339,7 +3359,7 @@ final class GameLink {
         hold(pb, poseId); encodeQueue.async { enc.encode(pb, frameNo: fn, poseId: poseId, forceKey: key, start: start) }
     }
     /// Frame already composited into an SBS surface by the GPTK 3 interposer: encode it like a
-    /// shared-memory frame (async queue, in-flight depth two, held for keepalive/Modo Centinela).
+    /// shared-memory frame (async queue, in-flight depth three, held for keepalive/Modo Centinela).
     func handleSurfaceFrame(_ pb: CVPixelBuffer, poseId: UInt32, onDone: @escaping () -> Void) {
         shared.markGameFrame()
         hold(pb, poseId)
@@ -7305,11 +7325,13 @@ final class NativeLink {
         } else if t == 2 && audioFrames.count >= 6 {
             // Bloques de 20 ms. Preferir audio reciente al atraso acumulado del video.
             pending -= audioFrames.removeFirst().size
+            shared.setSendBacklog(pending)
         } else if (t == 7 || t == 8) && pending > 3_000_000 {
             lock.unlock(); onDeskDrop?(p); return
         }
         let size = p.count + 4
         pending += size
+        shared.setSendBacklog(pending)
         let f = fd
         // (los mensajes cortos —el mouse, el teclado, los clics, el estado— pasan adelante del video que está esperando:
         //  en fila detrás de hasta 4 MB de video, el mouse en el visor llegaba tarde y de a saltos)
@@ -7331,7 +7353,10 @@ final class NativeLink {
             let buf = next.data, size = next.size, f = next.fd
             let ok = buf.withUnsafeBytes { red_mandar(f, $0.baseAddress!, $0.count, -1) == $0.count }
             lock.lock()
-            if fd == f { pending = max(0, pending - size) }
+            if fd == f {
+                pending = max(0, pending - size)
+                shared.setSendBacklog(pending)
+            }
             let ask = needKey && !keyAsked && pending < 1_000_000 && fd == f
             if ask { keyAsked = true; keyRequestedAt = DispatchTime.now().uptimeNanoseconds }
             lock.unlock()
@@ -7433,7 +7458,8 @@ final class NativeLink {
                 }
                 if c < 0 { continue }
                 setsockopt(c, Int32(IPPROTO_TCP), TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
-                var big: Int32 = 4 << 20
+                // Keep the kernel queue short; the video queue above bounds latency.
+                var big: Int32 = 512 << 10
                 setsockopt(c, SOL_SOCKET, SO_SNDBUF, &big, socklen_t(MemoryLayout<Int32>.size))
                 // VRmin OS: marcado como video interactivo: el Wi-Fi (WMM) lo atiende antes que lo demás de la red
                 var svc = Int32(NET_SERVICE_TYPE_VI)
@@ -7486,6 +7512,7 @@ final class NativeLink {
                 normal.removeAll()
                 statSent = 0; statDropped = 0; statWaitKey = 0
                 fd = c; needKey = true; keyAsked = false; pending = 0
+                shared.setSendBacklog(0)
                 lock.unlock()
                 print("[quest] App del Quest conectada desde \(ip)\(secure == 1 ? " (cifrada)" : " (SIN cifrar: actualizá la app del Quest)")")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { WindowTear.rescueOffscreen() }
@@ -7521,6 +7548,7 @@ final class NativeLink {
                         urgent.removeAll(); audioFrames.removeAll()
                         normal.removeAll()
                         pending = 0
+                        shared.setSendBacklog(0)
                     }
                     lock.unlock()
                     Darwin.shutdown(c, SHUT_RDWR)
