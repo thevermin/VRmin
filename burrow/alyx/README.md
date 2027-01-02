@@ -14,5 +14,5 @@ goes to Metal through MoltenVK, and OpenVR is answered by the loader itself, wit
 The saves are the same ones as the Windows version's, so Steam Cloud keeps them as always. Before a session, a copy of them
 is left in `alyx/partidas` in VRmin's data folder if they changed (the newest three stay).
 
-Status: it builds, and the loader's own checks and the bridge's pass on GitHub's Macs. Playing with a headset hasn't been
-tested yet.
+Status: it opens and can be played with a headset on an M2 with 8 GB, where the frame rate still has to improve. Without
+SteamVR there is no way to change the controls or to open its menu; running Valve's own ARM64 SteamVR is being looked into.

@@ -5864,7 +5864,7 @@ final class Lobby {
             }
         }
         lock.lock(); var st = status; var b = busy; lock.unlock()
-        if !b, let chat = chatProgress(gameActive) { st = chat; b = true }
+        if !b, let (text, _) = ownProgress(gameActive) { st = text; b = true }
         var err = ""
         if #available(macOS 13.0, *), desktopOn, let c = capture as? DesktopCapture, let f = c.failed { err = f }
         if gameActive && now - gameScanAt > (gameName.isEmpty ? 3_000_000_000 : 30_000_000_000) {   // (ps, aparte: no frena este hilo)
@@ -6791,14 +6791,21 @@ final class Lobby {
         return p.terminationStatus == 0
     }
 
-    /// En qué paso va VRChat (lo escribe vrchat.py, que lo abre con su propio motor): es el estado que ve el visor
-    private func chatProgress(_ gameActive: Bool) -> String? {
-        let path = dataDir + "/voile/VRChat/progress"
-        guard !dataDir.isEmpty, !gameActive,
-              let at = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, at > lastGameActive,
-              let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty else { return nil }
-        let failed = text.hasPrefix("No se pudo") || text.hasPrefix("Couldn't")
-        return Date().timeIntervalSince(at) < (failed ? 15 : 300) ? text : nil
+    /// Los juegos que no abre jugar.sh: VRChat (vrchat.py) y Alyx ARM64 (alyx.py). Mientras abren, dejan escrito en qué paso
+    /// van («progress»), que es el estado que ve el visor, y desde cuándo («marker»)
+    private typealias OwnGame = (id: String, name: String, progress: String, marker: String, runtime: String)
+    private static let ownGames: [OwnGame] = [("438100", "VRChat", "/voile/VRChat/progress", "/voile/VRChat/launching", "steamvr"),
+                                              ("546560", "Half-Life: Alyx", "/alyx/progress", "/alyx/opening", "nativo")]
+    private func ownProgress(_ gameActive: Bool) -> (String, OwnGame)? {
+        guard !dataDir.isEmpty, !gameActive else { return nil }
+        for game in Self.ownGames {
+            let path = dataDir + game.progress
+            guard let at = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, at > lastGameActive,
+                  let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty else { continue }
+            let failed = text.hasPrefix("No se pudo") || text.hasPrefix("Couldn't")
+            if Date().timeIntervalSince(at) < (failed ? 15 : 300) { return (text, game) }
+        }
+        return nil
     }
 
     /// Qué juego se está abriendo (pantalla de carga del visor): el abierto desde el visor, o el que abrió jugar.sh
@@ -6810,10 +6817,9 @@ final class Lobby {
         lock.unlock()
         if gameActive { return nil }
         // (lanzando.txt lo escribe jugar.sh: el juego, cuándo y con qué runtime)
-        let chatPath = dataDir + "/voile/VRChat/launching"
-        if q == nil, chatProgress(gameActive) != nil,
-           let created = (try? FileManager.default.attributesOfItem(atPath: chatPath))?[.modificationDate] as? Date {
-            return ["id": "438100", "name": "VRChat", "t": Int(created.timeIntervalSince1970), "runtime": "steamvr"]
+        if q == nil, let (_, game) = ownProgress(gameActive),
+           let created = (try? FileManager.default.attributesOfItem(atPath: dataDir + game.marker))?[.modificationDate] as? Date {
+            return ["id": game.id, "name": game.name, "t": Int(created.timeIntervalSince1970), "runtime": game.runtime]
         }
         let path = dataDir + "/lanzando.txt"
         var f: [String] = []

@@ -125,13 +125,19 @@ def check(tmp, session, host):
     h = game[HANDS:HANDS + 312]
     head = struct.unpack("<16f", h[:64])
     assert head[:3] == (1, 0, 0) and abs(head[13] - 1.6) < 1e-5 and abs(head[12]) < 1e-6
+    # A hand turned .01 about y whose palm is at (-.18, 1.1, -.3): the controller's origin, from which the game goes back
+    # to the palm with the place the palm has in SteamVR's model of the controller
     left = struct.unpack("<16f", h[64:128])
-    assert abs(left[12] + .18) < 1e-5 and abs(left[8] - math.sin(.01)) < 1e-5
+    place = lambda p: [sum(left[c * 4 + i] * p[c] for c in range(3)) + left[12 + i] for i in range(3)]
+    assert all(abs(a - b) < 1e-5 for a, b in zip(place((.007, -.00182941, .1019482)), (-.18, 1.1, -.3))), left
+    tilt = math.radians(20.6)   # (and the palm's own forward, back where it was)
+    ahead = [left[4 + i] * math.sin(tilt) - left[8 + i] * math.cos(tilt) for i in range(3)]
+    assert all(abs(a - b) < 1e-5 for a, b in zip(ahead, (-math.sin(.01), 0, -math.cos(.01)))), ahead
     assert tuple(h[192:196]) == (1, 1, 128, 128)
     right_b, left_b, rx, ry, lx, ly = struct.unpack("<IIffff", h[196:220])
     assert right_b == 1 | 4 | 8 | 32 | 128 and left_b == right_b << 8 and (rx, ry) == (.25, -.75) == (lx, ly)
     speed = struct.unpack("<3f", h[220:232])
-    assert abs(speed[0] - 2) < 1e-3, speed   # (2 cm in 10 ms)
+    assert abs(speed[0] - 2) < .15, speed   # (2 cm in 10 ms, and a little from turning)
     stamp = struct.unpack("<d", h[244:252])[0]
     assert abs(stamp - time.monotonic()) < 5
     tangents = struct.unpack("<8f", h[252:284])

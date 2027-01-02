@@ -100,6 +100,19 @@ static void matrix(const Pose &a, float *m) {   // by columns
   for (int i = 0; i < 16; i++) m[i] = (float)r[i];
 }
 
+// The Quest gives the hand's grip, in the palm. Games made for SteamVR expect the controller's own origin, as Oculus's
+// driver gives it, 10 cm and 20.6° away, and find the hand from there: with the grip in its place, turning the wrist
+// swung the hand around a far point. (The same numbers as raw_from_grip in mac/steamvr/driver_vrmin.cpp.)
+static Pose origin_from_grip(const Pose &g, bool left) {
+  const double a = -20.6 * M_PI / 180 / 2, cx = std::sin(a), cw = std::cos(a), o[3] = {left ? 0.007 : -0.007, -0.00182941, 0.1019482};
+  const double *q = g.q;
+  Pose r = {{}, {q[3] * cx + q[0] * cw, q[1] * cw + q[2] * cx, q[2] * cw - q[1] * cx, q[3] * cw - q[0] * cx}};
+  float m[16];
+  matrix(r, m);
+  for (int i = 0; i < 3; i++) r.p[i] = g.p[i] - (m[i] * o[0] + m[4 + i] * o[1] + m[8 + i] * o[2]);
+  return r;
+}
+
 struct Bridge {
   uint8_t *map = nullptr;
   Header *hdr = nullptr;
@@ -189,6 +202,7 @@ struct Bridge {
       memcpy(g.p, a + 1, sizeof g.p); memcpy(g.q, a + 4, sizeof g.q);
       h.tracked[k] = ok;
       if (ok) {
+        g = origin_from_grip(g, k == 0);
         matrix(g, h.hand[k]);
         speeds(k, g, t, h);
         last[k] = g;

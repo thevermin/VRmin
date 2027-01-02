@@ -164,7 +164,28 @@ class Alyx(unittest.TestCase):
         self.assertEqual(arguments[-2:], ["-language", "spanish"])
         self.assertEqual((env["VERANTYX_OUTPUT_EYE_WIDTH"], env["VERANTYX_OUTPUT_EYE_HEIGHT"], env["VERANTYX_DISPLAY_HZ"]), ("1440", "1400", "72"))
         self.assertTrue(any("50 %" in s for s in said), said)
-        self.assertFalse((self.a.DATA / "lanzando.txt").exists())
+
+    def test_main(self):
+        a = self.a
+        def play(log, arguments):
+            self.assertTrue((a.BASE / "opening").exists())
+            self.assertTrue((a.BASE / "progress").read_text())
+            if arguments:
+                raise arguments[0]
+        with patch.object(a, "play", side_effect=play):
+            a.main("play")
+            self.assertFalse((a.BASE / "progress").exists())
+            with self.assertRaises(SystemExit):
+                a.main("play", SystemExit(0))
+            self.assertFalse((a.BASE / "progress").exists())
+            with self.assertRaises(RuntimeError):
+                a.main("play", RuntimeError("algo"))
+        self.assertEqual((a.BASE / "progress").read_text(), "Couldn't open Alyx: algo")
+        self.assertFalse((a.BASE / "opening").exists())
+
+    def test_textures(self):
+        self.assertEqual(self.a.textures(8192)[1::2], ["1024", "1024"])
+        self.assertEqual(self.a.textures(65536), [])
 
     def test_depot(self):
         a = self.a

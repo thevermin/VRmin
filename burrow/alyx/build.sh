@@ -28,12 +28,14 @@ if [ ! -d "$fz/.git" ]; then
   git -C "$fz" checkout -q 556da9ff7d7616704dda515756219ab1dab693ec
   git -C "$fz" submodule update -q --init --recursive
 fi
+# (the worker that turns each frame into what VRmin takes, optimized: it took 13 ms per frame on an M2)
+sed -i '' 's/^CXXFLAGS  := -std=c++17 -g -O1/CXXFLAGS  := -std=c++17 -g -O3/' "$native/host/Makefile"; grep -q '^CXXFLAGS.* -O3' "$native/host/Makefile"
 make -C "$native/host" -j"$(sysctl -n hw.ncpu)" MVK_DIR=./moltenvk-game
 rm -rf "${out:?}"/*; mkdir -p "$out/moltenvk-game" "$out/preparation/gb"
 strip -S -o "$out/alyx_host" "$native/build/host/alyx_host"
 xcrun clang++ -arch arm64 -std=c++17 -O2 -mmacosx-version-min=14.2 "$here/puente.cpp" -o "$out/puente"
 lipo -thin arm64 "$kl/vendor-moltenvk/out/macos/libMoltenVK.dylib" -output "$out/moltenvk-game/libMoltenVK.dylib"
-cp "$m/vr_fidelity_levels_override.csv" "$m/prepare_native_ui.py" "$m/normalize_save_names.py" "$out/"
+cp "$here/vr_fidelity_levels_override.csv" "$m/prepare_native_ui.py" "$m/normalize_save_names.py" "$out/"
 cp "$m/preparation/"{alyx.recipe,pipelines.py,install_cache.py,manage_cache.py,cache_control.py,merge_recordings.py,SOURCE.json} "$out/preparation/"
 cp "$m/preparation/gb/"*.py "$out/preparation/gb/"
 { for f in "VeRantyx:$src/LICENSE" "Klepton:$kl/LICENSE" "Fossilize:$fz/LICENSE" "Glovebox:$m/preparation/Glovebox-LICENSE" "OpenVR SDK:$native/vrruntime/openvr/LICENSE"; do

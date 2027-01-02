@@ -684,8 +684,11 @@ struct GameDetail: View {
         }
     }
     private var alyxButton: some View {
-        Button { m.playAlyx() } label: { Label(L("Versión ARM64"), systemImage: "cpu") }.buttonStyle(Pill()).fixedSize()
-            .help(L("El Alyx que Valve hizo para Steam Frame, sin Windows en el medio. En prueba. La primera vez baja 180 MB y prepara los gráficos."))
+        HStack(spacing: 10) {
+            Button { m.playAlyx() } label: { Label(L("Versión ARM64"), systemImage: "cpu") }.buttonStyle(Pill()).fixedSize()
+                .help(L("El Alyx que Valve hizo para Steam Frame, sin Windows en el medio. Todavía sin SteamVR: no se pueden cambiar los controles ni abrir su menú. La primera vez baja 180 MB y prepara los gráficos."))
+            if let error = m.alyxError { Text(error).font(.callout).foregroundStyle(Theme.text2) }
+        }
     }
 
     @ViewBuilder private func stats(_ v: VRJuego?) -> some View {

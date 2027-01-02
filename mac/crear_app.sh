@@ -68,10 +68,10 @@ if [ -x alvr/VRminALVR ] && [ "${VRMIN_LAB_ALVR:-0}" = 1 ]; then
   codesign --force --sign - "$R/VRminALVR" || exit 1
 fi
 mkdir -p "$R/steamvr" && cp -R steamvr/driver_vrmin steamvr/cliente_gl "$R/steamvr/"
+cp -R ../burrow/alyx/bin "$R/alyx"   # (Half-Life: Alyx de Linux ARM64)
 if [ "${VRMIN_LAB_ALVR:-0}" = 1 ]; then   # (VRChat por Voile, sin terminar: solo en el Lab)
   cp steamvr/driver_voile.dll "$R/steamvr/"
   mkdir -p "$R/wine/voile" && cp wine/voile/{d3d11,dxgi,d3d12}.dll wine/voile/virgl_test_server "$R/wine/voile/"
-  cp -R ../burrow/alyx/bin "$R/alyx"   # (Alyx ARM64, también sin terminar)
 fi
 # GPTK 3 engine (mac/gptk/build_engine.sh), optional: without it the app is built with DXMT only.
 # Its OpenXR runtime keeps the name the JSON points to.

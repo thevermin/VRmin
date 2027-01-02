@@ -1,0 +1,8 @@
+hlvr,default,vr_msaa,vr_render_target_scale,min_gpu_memory,min_width,min_height,
+0,,4,0.66,,,,
+1,,4,0.72,,,,
+2,,4,0.78,,,,
+3,,4,0.84,,,,
+4,,4,0.92,,,,
+5,1,4,1,,,,
+end,,,,,,,

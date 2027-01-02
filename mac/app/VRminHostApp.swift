@@ -502,17 +502,20 @@ final class AppModel: ObservableObject {
         do { try process.run(); chatProcess = process }
         catch { voileBusy = false; voileEvent = error.localizedDescription }
     }
-    /// Half-Life: Alyx de Linux ARM64 (burrow/alyx), sin terminar: viene con VRmin Host si se compiló con probar_lab.sh
+    /// Half-Life: Alyx de Linux ARM64 (burrow/alyx): el que Valve hizo para Steam Frame, sin Windows en el medio
     var hasAlyx: Bool { FileManager.default.fileExists(atPath: res.appendingPathComponent("alyx/alyx_host").path) }
     @Published var alyxStep: String?   // qué está haciendo, mientras está abierto
+    @Published var alyxError: String?
     private var alyxProcess: Process?
     func stopAlyx() { alyxProcess?.terminate() }   // (alyx.py le pide al juego que se cierre, así guarda)
     func playAlyx() {
         guard !changingStorage, alyxStep == nil else { return }
         if !serverRunning { startServer() }
         let process = makeProcess(["/bin/bash", res.appendingPathComponent("alyx.sh").path, "play"], tag: "alyx")
-        process.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.alyxStep = nil; self?.refresh() } }
-        do { try process.run(); alyxProcess = process; alyxStep = L("Preparando Alyx ARM64…") }
+        process.terminationHandler = { [weak self] p in
+            DispatchQueue.main.async { self?.alyxError = p.terminationStatus == 0 ? nil : self?.alyxStep; self?.alyxStep = nil; self?.refresh() }
+        }
+        do { try process.run(); alyxProcess = process; alyxError = nil; alyxStep = L("Abriendo %@", "Half-Life: Alyx") }
         catch { append("[Alyx] " + error.localizedDescription) }
     }
     private func waitForVRChatServer(_ remaining: Int) {

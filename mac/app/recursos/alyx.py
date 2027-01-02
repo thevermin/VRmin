@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vrchat as v   # (Steam for Mac: opening it, whether it is signed in)
 from vrchat import DATA, MAC_STEAM, RES, tr
 
-APP, NAME = "546560", "Half-Life: Alyx"
+APP = "546560"
 CONTENT = ("546561", "8549600223822564366")   # (depot and version of the content this runtime is known to open)
 DEPOT = ("546564", "6315778923541000898")     # (the ARM64 programs of that same version)
 BASE = DATA / "alyx"
@@ -43,6 +43,8 @@ TANGENTS = "-1.376382 0.839100 -1.428148 0.965689 -0.839100 1.376382 -1.428148 0
 
 def event(text):
     print("[Alyx] " + text, flush=True)
+    if (BASE / "opening").exists():
+        (BASE / "progress").write_text(text)   # (the headset shows it in its loading screen)
 
 
 def arm64(path):
@@ -222,7 +224,7 @@ def back_up(game):
 def build(game, depot, libraries):
     """BASE/runtime: our programs, and a folder with the shape of the game made of links to the real one."""
     ours = RES / "alyx"
-    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "puente")]])
+    stamp = json.dumps([str(game), DEPOT[1], [hashlib.sha256((ours / f).read_bytes()).hexdigest() for f in ("alyx_host", "puente", "vr_fidelity_levels_override.csv")]])
     runtime = BASE / "runtime"
     try:
         if (runtime / "version.json").read_text() == stamp:
@@ -288,9 +290,20 @@ def prepare():
 
 
 # ---- playing ----
+def memory():
+    """This Mac's, in MB."""
+    return int(sp.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], stdout=sp.PIPE, stderr=sp.DEVNULL, text=True).stdout or 8 << 30) >> 20
+
+
+def textures(megabytes):
+    """The game takes as its own for textures two thirds of the Mac's memory, which the Mac shares with everything else. With
+    8 GB it reached 6.5, and macOS moved it to the disk and back while playing. Up to 24 GB, an eighth."""
+    size = str(megabytes // 8)
+    return ["+r_texture_pool_size", size, "+r_max_texture_pool_size", size] if megabytes <= 24576 else []
+
+
 def environment(runtime, session, eye, fps):
     here = runtime / "preparation"
-    memory = int(sp.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], stdout=sp.PIPE, text=True).stdout or 8 << 30)
     replay = [here / "alyx.foz"] + ([here / "recorded.foz"] if (here / "recorded.foz").is_file() else [])
     clean = {k: x for k, x in os.environ.items() if not k.startswith(("VERANTYX_", "KL_", "MVK_", "ALYX_", "DYLD_"))}
     for folder in ("workers", "tmp", "xdg"):
@@ -306,7 +319,7 @@ def environment(runtime, session, eye, fps):
         KL_VK_PRIVATE_CACHE="1", KL_VK_ALYX_STATIC_COLOR_WRITE="1", MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS="0", MVK_CONFIG_LOG_LEVEL="1",
         KL_VK_FOZ_REPLAY=":".join(map(str, replay)), KL_VK_FOZ_RECORD=str(here / "recorded.next.foz"), KL_VK_FOZ_DIR=str(here),
         KL_VK_FOZ_RECORD_SYNC="0", KL_VK_FOZ_REPLAY_BLOCK="1", KL_VK_FOZ_THREADS="3", KL_VK_ASYNC_THREADS="3", KL_VK_ASYNC_GAME_THREADS="3",
-        KL_VK_FOZ_REBUILD_CACHE="1", KL_VK_FOZ_SLOW_MS="0", KL_MEM_TOTAL_MB=str(memory >> 20), ALYX_PREWARM_PROGRESS=str(session / "progreso.json"),
+        KL_VK_FOZ_REBUILD_CACHE="1", KL_VK_FOZ_SLOW_MS="0", KL_MEM_TOTAL_MB=str(memory()), ALYX_PREWARM_PROGRESS=str(session / "progreso.json"),
         XDG_CACHE_HOME=str(here / "cache/xdg"), TMPDIR=str(here / "cache/tmp") + "/")
 
 
@@ -337,7 +350,6 @@ def play(log, arguments):
         bridge = sp.Popen([runtime / "puente", BASE / "cuadros.dat", session], stdout=log, stderr=log, stdin=sp.DEVNULL)
         host = None
         try:
-            (DATA / "lanzando.txt").write_text(f"{APP}\t{NAME}\t{int(time.time())}\tnativo\t{game.name}\n")
             if not wait_for(session / "pantalla", bridge, 40):
                 raise RuntimeError(tr("El servidor de VRmin no respondió: encendelo desde VRmin Host.", "VRmin's server didn't answer: turn it on in VRmin Host."))
             width, height, fps = map(int, (session / "pantalla").read_text().split())
@@ -347,18 +359,16 @@ def play(log, arguments):
             if not wait_for(session / "visor", bridge, 5 if tangents.is_file() else 90) and not tangents.is_file():
                 tangents.write_text(TANGENTS + "\n")
             sp.run([sys.executable, here / "manage_cache.py", "verify"], stdout=log, stderr=log, check=True)
-            event(tr("Abriendo Alyx ARM64", "Opening Alyx ARM64"))
+            event(tr("Preparando los gráficos", "Preparing the graphics"))
             host = sp.Popen([runtime / "alyx_host", "--libdir", runtime / "guest-lib", "--game", runtime / "native-game", "--", "-vr", "-steam", "-novid",
                              "-net_no_parallel_build", "-noasserts", "-nopassiveasserts", "-vulkan", "-nowindow", "+vr_fidelity_level_auto", "1",
-                             "+map", "startup", *arguments],
+                             *textures(memory()), "+map", "startup", *arguments],
                             cwd=runtime / "native-game", env=environment(runtime, session, (width, height), fps), stdout=log, stderr=log, stdin=sp.DEVNULL)
             last = None
             while host.poll() is None:
                 if bridge.poll() is not None:
                     raise RuntimeError(tr("Se cortó la conexión con VRmin.", "The connection to VRmin was lost."))
                 last = show_progress(session / "progreso.json", last)
-                if not last or last[0] in (0, 1):   # (the headset's loading screen: it goes away if this gets old)
-                    os.utime(DATA / "lanzando.txt")
                 time.sleep(.5)
             if host.returncode:
                 raise RuntimeError(f"Alyx · {host.returncode}")
@@ -367,7 +377,6 @@ def play(log, arguments):
             bridge.terminate()
             bridge.wait()
             merge_recordings(runtime)
-            (DATA / "lanzando.txt").unlink(missing_ok=True)
             (BASE / "cuadros.dat").unlink(missing_ok=True)
 
 
@@ -413,9 +422,19 @@ def main(action, *arguments):
             prepare()
             return event(tr("Alyx ARM64 está listo", "Alyx ARM64 is ready"))
         try:
+            (BASE / "opening").touch()
+            event(tr("Abriendo Alyx", "Opening Alyx"))
             with (DATA / "logs/alyx.log").open("wb", buffering=0) as log:
                 play(log, arguments)
+            (BASE / "progress").unlink(missing_ok=True)
+        except SystemExit:
+            (BASE / "progress").unlink(missing_ok=True)
+            raise
+        except Exception as error:   # (the headset shows it for a while)
+            (BASE / "progress").write_text(tr("No se pudo abrir Alyx: ", "Couldn't open Alyx: ") + str(error)[:160])
+            raise
         finally:
+            (BASE / "opening").unlink(missing_ok=True)
             if (v.HOME / "steam_mac").exists():   # (opened by VRmin)
                 v.close_steam()
         event(tr("Alyx se cerró", "Alyx closed"))
@@ -430,5 +449,5 @@ if __name__ == "__main__":
                 log.write(f"\n[Alyx] {error}\n")
         except OSError:
             pass
-        event(tr("No se pudo: ", "Couldn't do it: ") + str(error)[:200] + " · logs/alyx.log")
+        event(tr("No se pudo abrir Alyx: ", "Couldn't open Alyx: ") + str(error)[:200] + " · logs/alyx.log")
         sys.exit(1)
