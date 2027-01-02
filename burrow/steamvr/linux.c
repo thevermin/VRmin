@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <libproc.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,13 +109,17 @@ static void *l_popen(const char *command, const char *mode) { (void)mode; fprint
 // Sound, windows, D-Bus: what this server does with them has no use here
 static long nothing(const char *name) { (void)name; return 0; }
 
+static long l_getdelim(char **line, size_t *n, int end, void *f) { return getdelim(line, n, end, kl_host_file(f)); }
+
 static void *lookup(const char *name) {
-    if (!g_lower) {
+    // (the glibc layer also asks for what is below it, and then it answers nothing: nor do we)
+    if (!g_lower && g_below("gettid")) {
         void *p = g_extra ? g_extra(name) : NULL;
         if (p) return p;
         static const struct { const char *name; void *fn; } table[] = {
             {"connect", (void *)l_connect}, {"bind", (void *)l_bind}, {"getsockopt", (void *)l_getsockopt}, {"shm_open", (void *)l_shm_open},
-            {"shm_unlink", (void *)l_shm_unlink}, {"fopen", (void *)l_fopen}, {"fopen64", (void *)l_fopen}, {"fork", (void *)l_fork}, {"popen", (void *)l_popen}};
+            {"shm_unlink", (void *)l_shm_unlink}, {"fopen", (void *)l_fopen}, {"fopen64", (void *)l_fopen}, {"fork", (void *)l_fork}, {"popen", (void *)l_popen},
+            {"getdelim", (void *)l_getdelim}, {"mkdtemp", (void *)mkdtemp}, {"floorf", (void *)floorf}, {"ceilf", (void *)ceilf}};
         for (size_t i = 0; i < sizeof table / sizeof *table; i++) if (!strcmp(name, table[i].name)) return table[i].fn;
         static const char *const none[] = {"SDL_", "pa_", "sd_", "dbus_", "XOpen", "XClose", "XFree", "XGet", "XIntern", "glX", "egl", "gl"};
         for (size_t i = 0; i < sizeof none / sizeof *none; i++)

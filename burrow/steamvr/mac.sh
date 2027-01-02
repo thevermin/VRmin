@@ -21,7 +21,6 @@ d=alyx.get_libraries(); alyx.link_libraries(Path(sys.argv[3]), [Path(sys.argv[2]
 for f in Path(sys.argv[3]).iterdir():
     if f.name.startswith(skip): f.unlink()
 P
-ls lib | tr '\n' ' '
 mkdir -p home/config home/log vrmin/bin/linuxarm64; cp "$here/vrmin/driver.vrdrivermanifest" vrmin/; : > vrmin/bin/linuxarm64/driver_vrmin.so
 export VRMIN_SVR_TMP=$(mktemp -d /tmp/svrXXXX) VR_PATHREG_OVERRIDE="$W/home/openvrpaths.vrpath" VRMIN_POSES="$W/poses.dat"
 echo "{\"config\":[\"$W/home/config\"],\"external_drivers\":[\"$W/vrmin\"],\"jsonid\":\"vrpathreg\",\"log\":[\"$W/home/log\"],\"runtime\":[\"$svr\"],\"version\":1}" > "$VR_PATHREG_OVERRIDE"
@@ -33,7 +32,7 @@ sleep 1
 HOME="$W/home" "$H/svr_host" --libdir lib "$svr/bin/linuxarm64/vrserver" --keepalive > server.out 2>&1 & server=$!
 sleep 8
 for kind in 1; do echo "=== game, kind $kind"; HOME="$W/home" "$H/svr_game" --libdir lib "$here/tests/actions.json" $kind 6 > game.out 2>&1 & g=$!
-  sleep 12; ps -o pid,rss,pcpu,args -p $server -p $g; sample $server 1 2>/dev/null | head -60 > sample.txt; kill $g 2>/dev/null; head -c 9000 game.out; done
+  sleep 12; ps -o pid,rss,pcpu,args -p $server -p $g; sample $server 1 2>/dev/null | head -60 > sample.txt; kill $g 2>/dev/null; grep -v "\[dl\]\|klepton. DT" game.out | head -c 9000; done
 echo "=== web"; curl -s -m 5 -i http://127.0.0.1:27062/dashboard/controllerbinding.html | head -4
 kill -INT $server $poses 2>/dev/null; sleep 3; kill -9 $server 2>/dev/null
-ls "$VRMIN_SVR_TMP" | head; cat poses.log; echo "=== server"; head -c 12000 server.out; for f in home/log/*.txt; do [ -f "$f" ] && { echo "--- $f"; head -120 "$f" | cut -c1-230; }; done; cat sample.txt
+ls "$VRMIN_SVR_TMP" | head; cat poses.log; echo "=== server"; grep -v "\[dl\]\|klepton. DT" server.out | head -c 14000; for f in home/log/*.txt; do [ -f "$f" ] && { echo "--- $f"; head -120 "$f" | cut -c1-230; }; done; cat sample.txt
